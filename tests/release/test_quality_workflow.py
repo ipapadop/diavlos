@@ -20,6 +20,13 @@ def test_quality_workflow_contract() -> None:
         "uv run pyright",
         "uv run pytest -q",
         "uv build --no-sources",
+        "workflow_call:",
+        "uv run codespell",
+        "uv run zizmor",
+        "--resolution lowest-direct",
+        "docker.from_env().ping()",
+        "uv run twine check --strict",
+        "py.typed",
     ):
         assert required in workflow
     assert "id-token: write" not in workflow
@@ -30,4 +37,6 @@ def test_quality_workflow_contract() -> None:
 def test_every_workflow_action_is_pinned_to_a_commit() -> None:
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
         for action in re.findall(r"uses:\s*(\S+)", path.read_text()):
+            if action.startswith("$/"):  # a workflow of this repository, at the same commit
+                continue
             assert re.fullmatch(r"[\w.-]+(?:/[\w.-]+)+@[0-9a-f]{40}", action), (path.name, action)

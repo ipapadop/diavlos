@@ -26,8 +26,14 @@ Every change must pass these checks. The `quality` workflow runs them too:
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
-uv run pytest
+uv run codespell
+uv run zizmor --offline .
+uv run pytest --cov=diavlos
 ```
+
+The last command fails if the unit tests cover less than the `fail_under` percentage in
+`pyproject.toml`. The workflow also runs the unit tests with the lowest supported version of each
+dependency, and checks the built package.
 
 Integration tests run real tmux, dtach, Docker, SSH, and SSHFS. They are opt-in. See [Integration
 testing](docs/integration-testing.md) for the prerequisites, then run this command:

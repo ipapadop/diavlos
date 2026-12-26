@@ -8,8 +8,13 @@ permissions:
   contents: read
 
 jobs:
+  quality:
+    if: startsWith(github.event.release.tag_name, 'v')
+    uses: $/.github/workflows/quality.yml
+
   build-and-verify:
     if: startsWith(github.event.release.tag_name, 'v')
+    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -20,7 +25,7 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: "0.12.9"
-          enable-cache: true
+          enable-cache: false # a poisoned cache could reach the published files
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
@@ -34,20 +39,17 @@ jobs:
           echo "PROJECT_VERSION=$PROJECT_VERSION" >> "$GITHUB_ENV"
       - name: Install locked dependencies
         run: uv sync --locked
-      - name: Lint
-        run: uv run ruff check .
-      - name: Verify formatting
-        run: uv run ruff format --check .
-      - name: Run unit tests
-        run: uv run pytest -q
       - name: Build source and wheel distributions
         run: uv build --no-sources
+      - name: Check distribution metadata
+        run: uv run twine check --strict dist/*
       - name: Smoke-test the wheel in a clean environment
         run: |
           SMOKE_ENV="$(mktemp -d)/venv"
           uv venv "$SMOKE_ENV" --python 3.11
           uv pip install --python "$SMOKE_ENV/bin/python" dist/*.whl
           "$SMOKE_ENV/bin/python" -c "from diavlos import Diavlos; assert Diavlos.__name__ == 'Diavlos'"
+          "$SMOKE_ENV/bin/python" -c "from importlib.resources import files; assert (files('diavlos') / 'py.typed').is_file()"
           "$SMOKE_ENV/bin/diavlos-cli" --help
       - name: Store validated distributions
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0

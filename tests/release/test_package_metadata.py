@@ -21,7 +21,7 @@ def test_publishable_project_metadata() -> None:
     ]
     assert project["maintainers"] == project["authors"]
     assert project["scripts"] == {"diavlos-cli": "diavlos.cli:main"}
-    assert project["optional-dependencies"] == {"docker-ssh": ["docker[ssh]>=7.0.0"]}
+    assert project["optional-dependencies"] == {"docker-ssh": ["docker[ssh]>=7.1.0"]}
     assert "ruff>=0.15.0" in document["dependency-groups"]["dev"]
     assert project["urls"] == {
         "Homepage": "https://github.com/ipapadop/diavlos",

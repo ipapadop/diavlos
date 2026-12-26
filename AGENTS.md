@@ -62,6 +62,8 @@ These rules protect the resources of users. The architecture page gives the reas
 | Lint | `uv run ruff check .` |
 | Format | `uv run ruff format .` |
 | Check types | `uv run pyright` |
+| Check spelling | `uv run codespell` |
+| Audit the workflows | `uv run zizmor --offline .` |
 | Run the unit tests | `uv run pytest -q` |
 | Run the integration tests | See [Integration testing](docs/integration-testing.md) |
 | Build the release artifacts | `uv build --no-sources` |
@@ -154,8 +156,10 @@ Before you submit a change:
 
 1. Run `uv run ruff check .`.
 2. Run `uv run ruff format .`.
-3. Run `uv run pyright`.
-4. Run the tests of the code that you changed, then the full suite with `uv run pytest -q`.
+3. Run `uv run pyright` and `uv run codespell`.
+4. Run the tests of the code that you changed, then the full suite with
+   `uv run pytest -q --cov=diavlos`.
 5. If you changed the packaging, run `uv build --no-sources`.
-6. Compare `AGENTS.md`, `README.md`, and `docs/` with your change, and correct what no longer
+6. If you changed `.github/`, run `uv run zizmor --offline .`.
+7. Compare `AGENTS.md`, `README.md`, and `docs/` with your change, and correct what no longer
    matches.

@@ -28,7 +28,7 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-    "docker>=7.0.0",
+    "docker>=7.1.0",  # 7.0.0 can't connect to a daemon with requests 2.32 or later
 ]
 
 [project.scripts]
@@ -41,7 +41,7 @@ Issues = "https://github.com/ipapadop/diavlos/issues"
 
 [project.optional-dependencies]
 docker-ssh = [
-    "docker[ssh]>=7.0.0",
+    "docker[ssh]>=7.1.0",
 ]
 
 [dependency-groups]
@@ -53,6 +53,9 @@ dev = [
     "pytest-cov>=7.1.0",
     "paramiko>=3.0.0",
     "pytest-asyncio>=1.5.0",
+    "codespell>=2.4.0",
+    "twine>=6.0.0",
+    "zizmor>=1.20.0",
 ]
 
 [tool.pyright]
@@ -80,6 +83,16 @@ markers = [
     "docker: tests that require a reachable Docker daemon and a pre-pulled image",
     "sshfs: tests that require FUSE, sshfs, and reverse SSH back to the caller",
 ]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+# Just under the coverage of the unit tests. Raise it when coverage rises.
+fail_under = 95
+
+[tool.codespell]
+skip = "uv.lock,.git,.venv,.ruff_cache,.pytest_cache,dist"
 
 [tool.ruff]
 line-length = 100
