@@ -58,6 +58,7 @@ dev = [
     "codespell>=2.4.0",
     "twine>=6.0.0",
     "zizmor>=1.20.0",
+    "pytest-timeout>=2.3.1",
 ]
 
 [tool.pyright]
@@ -75,6 +76,8 @@ filterwarnings = [
     "error::pytest.PytestUnraisableExceptionWarning",
 ]
 addopts = "--strict-markers"
+# In seconds for each test, so that a hang names the test instead of using up the CI job.
+timeout = 120
 pythonpath = ["."]
 markers = [
     "integration: tests that use real processes, filesystems, daemons, or network services",
