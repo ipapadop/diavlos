@@ -31,9 +31,10 @@ from .exceptions import (
 )
 from .forward import ForwardSpec, ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
 from .manifest import SyncMapping, resolve_manifest
-from .mount import MountAccess, MountSpec, SSHFSConfig
+from .mount import MountAccess, MountSpec, ResolvedMount, SSHFSConfig
 from .registry import SessionRegistry
 from .registry.resources import ResourceState
+from .runtime import RuntimeStatus
 from .session import (
     DtachSession,
     Job,
@@ -83,9 +84,11 @@ __all__: list[str] = [
     "ReconcileReport",
     "RegistryDataError",
     "ResolvedForward",
+    "ResolvedMount",
     "ResolvedReverseForward",
     "ResourceState",
     "ReverseForwardSpec",
+    "RuntimeStatus",
     "SSHFSConfig",
     "SSHTransport",
     "Session",

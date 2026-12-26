@@ -12,7 +12,7 @@ from diavlos.command import Command
 from diavlos.concurrency import call_in_thread, settled
 from diavlos.exceptions import TransportError
 
-from .process import run_process
+from .process import exit_code_of, run_process
 from .transport import Transport
 
 
@@ -46,7 +46,7 @@ class LocalTransport(Transport):
         except (subprocess.CalledProcessError, OSError) as e:
             reason = e.stderr if isinstance(e, subprocess.CalledProcessError) else e
             msg = f"Local command failed: {reason}"
-            raise TransportError(msg) from e
+            raise TransportError(msg, exit_code=exit_code_of(e)) from e
         else:
             return result.stdout
 
@@ -69,7 +69,7 @@ class LocalTransport(Transport):
             await run_process(self._resolve(command), check=True)
         except (subprocess.CalledProcessError, OSError) as e:
             msg = f"Local interactive session failed: {e}"
-            raise TransportError(msg) from e
+            raise TransportError(msg, exit_code=exit_code_of(e)) from e
 
     async def push(self, local_path: str | os.PathLike[str], remote_path: str) -> None:
         """Push (copy) a file or directory locally.

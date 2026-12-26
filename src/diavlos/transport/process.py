@@ -105,6 +105,22 @@ async def run_process(  # noqa: PLR0913
     return subprocess.CompletedProcess(args, returncode, stdout, stderr)
 
 
+def exit_code_of(error: Exception, *, maximum: int = 255) -> int | None:
+    """Return the exit code of the command that a failed `run_process` ran.
+
+    Args:
+        error: The exception that it raised.
+        maximum: The highest exit code that comes from the command itself.
+
+    Returns:
+        The exit code, or `None` if the child didn't start or exit by itself, or if its exit code is
+        above `maximum`.
+    """
+    if isinstance(error, subprocess.CalledProcessError) and 0 < error.returncode <= maximum:
+        return error.returncode
+    return None
+
+
 async def _kill(
     transport: asyncio.SubprocessTransport, child: "_Child", *, group: bool, hang_up: bool
 ) -> None:

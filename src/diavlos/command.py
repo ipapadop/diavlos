@@ -79,5 +79,5 @@ class CommandResult:
         if not self.ok:
             detail = self.stderr.strip() or self.stdout.strip()
             msg = f"Command failed with exit code {self.exit_code}: {detail}"
-            raise SessionExecutionError(msg)
+            raise SessionExecutionError(msg, exit_code=self.exit_code)
         return self

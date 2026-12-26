@@ -66,8 +66,9 @@ def test_command_result_reports_success() -> None:
 
 def test_check_raises_with_detail() -> None:
     """The message carries whichever stream explains the failure."""
-    with pytest.raises(SessionExecutionError, match="exit code 2: boom"):
+    with pytest.raises(SessionExecutionError, match="exit code 2: boom") as error:
         CommandResult("false", 2, "", "boom\n").check()
+    assert error.value.exit_code == 2
 
 
 def test_check_falls_back_to_stdout() -> None:

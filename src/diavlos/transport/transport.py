@@ -73,3 +73,13 @@ class Transport(ABC):
         Raises:
             TransportError: If the transfer fails.
         """
+
+    async def close(self) -> None:  # noqa: B027 - most transports hold nothing
+        """Release what the transport keeps open between calls.
+
+        The default does nothing. The transport stays usable, and a later call opens again what it
+        needs. Sessions aren't affected.
+
+        Raises:
+            TransportError: If something may still be open.
+        """

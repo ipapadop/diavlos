@@ -13,7 +13,7 @@ import pytest
 
 from diavlos import Command
 from diavlos.exceptions import TransportError
-from diavlos.transport import LocalTransport, SSHTransport
+from diavlos.transport import LocalTransport, SSHTransport, Transport
 from diavlos.transport.releasing import releasing
 
 # What every noninteractive ssh and scp call passes so the caller's ssh_config opens nothing.
@@ -733,3 +733,43 @@ async def test_cleanup_timeout_is_for_releases(
 
     limits = [call_args.kwargs["timeout"] for call_args in mock_run.call_args_list]
     assert limits == [while_releasing, otherwise]
+
+
+@pytest.mark.parametrize("method", ["run", "interactive"])
+@pytest.mark.parametrize(("command", "code"), [("exit 3", 3), ("exit 255", 255), ("kill $$", None)])
+async def test_local_exit_code(method: str, command: str, code: int | None) -> None:
+    with pytest.raises(TransportError) as error:
+        await getattr(LocalTransport(), method)(command)
+
+    assert error.value.exit_code == code
+
+
+@pytest.mark.parametrize("method", ["run", "interactive"])
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (subprocess.CalledProcessError(3, "ssh", stderr=""), 3),
+        (subprocess.CalledProcessError(255, "ssh", stderr=""), None),
+        (subprocess.CalledProcessError(-9, "ssh", stderr=""), None),
+        (OSError("no ssh"), None),
+    ],
+)
+@patch("diavlos.transport.ssh_transport.run_process")
+async def test_ssh_exit_code(
+    mock_run: MagicMock, method: str, failure: Exception, code: int | None
+) -> None:
+    """For a failed connection, ssh exits with 255, so that isn't the command's exit code."""
+    mock_run.side_effect = failure
+
+    with pytest.raises(TransportError) as error:
+        await getattr(SSHTransport("remote-host", multiplex=False), method)("true")
+
+    assert error.value.exit_code == code
+
+
+async def test_any_transport_can_be_closed() -> None:
+    transport: Transport = LocalTransport()
+
+    await transport.close()
+
+    assert await transport.run("printf ok") == "ok"

@@ -18,6 +18,7 @@ from diavlos.exceptions import (
     MountSetupError,
     RegistryDataError,
     SessionCleanupError,
+    SessionExecutionError,
     SessionSetupError,
     SessionStateError,
     SyncFailure,
@@ -121,6 +122,8 @@ _FAILURES = [CleanupFailure("mount", "sshfs", "/target", OSError("busy"))]
             SessionSetupError("failed", cleanup_error=SessionCleanupError("h", _FAILURES)),
             {"handle_id", "cleanup_error"},
         ),
+        (TransportError("failed", exit_code=3), {"exit_code"}),
+        (SessionExecutionError("failed", exit_code=3), {"exit_code"}),
         (
             BatchSyncError("sync failed", [SyncFailure(SyncMapping("/a", "/b"), OSError("x"))]),
             {"errors"},

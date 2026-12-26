@@ -12,7 +12,7 @@ from typing import ClassVar, Literal
 from diavlos.command import Command
 from diavlos.exceptions import TransportError
 
-from .process import run_process
+from .process import exit_code_of, run_process
 from .releasing import release_time_limit
 from .transport import Transport
 
@@ -81,6 +81,9 @@ _ADDRESS_FAMILY_TAGS = {None: "", "inet": "4", "inet6": "6"}
 """What marks the control sockets of each address family, because `%C` doesn't depend on it."""
 
 _GLOB_SPECIAL = re.compile(r"[\\*?\[]")
+_MAX_COMMAND_EXIT_CODE = 254
+"""The highest exit code that ssh passes on; it exits with 255 for failures of its own too."""
+
 _NO_MASTER = re.compile(
     r"^Control socket connect\(.*\): (No such file or directory|Connection refused)\s*$",
     re.MULTILINE,
@@ -310,7 +313,8 @@ class SSHTransport(Transport):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
             detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
             msg = f"SSH command failed: {detail}"
-            raise TransportError(msg) from exc
+            exit_code = exit_code_of(exc, maximum=_MAX_COMMAND_EXIT_CODE)
+            raise TransportError(msg, exit_code=exit_code) from exc
         else:
             return result.stdout
 
@@ -340,7 +344,8 @@ class SSHTransport(Transport):
             )
         except (subprocess.CalledProcessError, OSError) as e:
             msg = f"Interactive SSH session failed: {e}"
-            raise TransportError(msg) from e
+            exit_code = exit_code_of(e, maximum=_MAX_COMMAND_EXIT_CODE)
+            raise TransportError(msg, exit_code=exit_code) from e
 
     async def push(self, local_path: str | os.PathLike[str], remote_path: str) -> None:
         """Push a file or directory via scp.

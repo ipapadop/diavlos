@@ -2,15 +2,21 @@
 """Main diavlos module for managing sessions across multiple hosts."""
 
 import logging
+from collections.abc import Sequence
 from enum import StrEnum
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, overload
 
+# The module, because it imports `DockerSession`, and with it the Docker SDK, on first use only.
+from . import session as session_package
 from .concurrency import map_bounded
+from .container_options import ContainerOptions
 from .exceptions import RegistryDataError, SessionHostError, SessionStateError
+from .forward import ForwardSpec, ReverseForwardSpec
+from .mount import MountSpec, SSHFSConfig
 from .registry import SessionRecordState, SessionRegistry
 from .registry.schema import validate_handle_id
 from .runtime import RuntimeStatus
-from .session import Session, SessionFactory
+from .session import DtachSession, Session, SessionFactory, TmuxSession
 from .session_type import SessionType
 from .transport import SSHTransport, Transport
 
@@ -102,6 +108,59 @@ class Diavlos:
         self.transport = transport
         self.registry = registry if registry is not None else SessionRegistry()
         self.factory = factory
+
+    @overload
+    async def create_session(
+        self,
+        session_type: Literal[SessionType.DOCKER, "docker"],
+        *,
+        image: str,
+        name: str | None = ...,
+        host: str | None = ...,
+        mounts: Sequence[MountSpec] = ...,
+        mount_config: SSHFSConfig | None = ...,
+        forwards: Sequence[ForwardSpec] = ...,
+        reverse_forwards: Sequence[ReverseForwardSpec] = ...,
+        late_mount_root: str | None = ...,
+        stop_timeout: int = ...,
+        options: ContainerOptions | None = ...,
+        user_data: Any = ...,
+    ) -> "session_package.DockerSession": ...
+
+    @overload
+    async def create_session(
+        self,
+        session_type: Literal[SessionType.TMUX, "tmux"],
+        *,
+        session_name: str,
+        workspace: str,
+        host: str | None = ...,
+        mounts: Sequence[MountSpec] = ...,
+        mount_config: SSHFSConfig | None = ...,
+        forwards: Sequence[ForwardSpec] = ...,
+        reverse_forwards: Sequence[ReverseForwardSpec] = ...,
+        user_data: Any = ...,
+    ) -> TmuxSession: ...
+
+    @overload
+    async def create_session(
+        self,
+        session_type: Literal[SessionType.DTACH, "dtach"],
+        *,
+        workspace: str,
+        shell: str = ...,
+        keep_log: bool = ...,
+        host: str | None = ...,
+        mounts: Sequence[MountSpec] = ...,
+        mount_config: SSHFSConfig | None = ...,
+        forwards: Sequence[ForwardSpec] = ...,
+        reverse_forwards: Sequence[ReverseForwardSpec] = ...,
+        stop_timeout: int = ...,
+        user_data: Any = ...,
+    ) -> DtachSession: ...
+
+    @overload
+    async def create_session(self, session_type: SessionType | str, **kwargs: Any) -> Session: ...
 
     async def create_session(self, session_type: SessionType | str, **kwargs: Any) -> Session:
         """Create a session of any type.

@@ -256,13 +256,13 @@ def test_public_exports() -> None:
     assert diavlos.MountSpec is MountSpec
     assert diavlos.SSHFSConfig is SSHFSConfig
     assert diavlos.MountAccess is MountAccess
+    assert diavlos.ResolvedMount is ResolvedMount
 
 
 def test_internal_types_are_not_exported() -> None:
     """Catch mount types only the package itself uses leaking into the public API."""
     import diavlos
 
-    assert "ResolvedMount" not in diavlos.__all__
     assert "MountHealth" not in diavlos.__all__
 
 

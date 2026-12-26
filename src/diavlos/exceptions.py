@@ -162,11 +162,41 @@ class RegistryDataError(DiavlosError):
 
 
 class TransportError(DiavlosError):
-    """Raised when transport or command execution fails."""
+    """Raised when transport or command execution fails.
+
+    Attributes:
+        exit_code: The nonzero exit code of the command, or `None` if none is known, for example
+            because the connection failed. An exit code of 255 over SSH counts as unknown, because
+            ssh also exits with it for its own failures. A failed copy has none.
+    """
+
+    def __init__(self, message: str, *, exit_code: int | None = None) -> None:
+        """Initialize the error with the exit code of a failed command, if there is one.
+
+        Args:
+            message: The description of the failure.
+            exit_code: The nonzero exit code of the command, or `None` if none is known.
+        """
+        super().__init__(message)
+        self.exit_code = exit_code
 
 
 class SessionExecutionError(DiavlosError):
-    """Raised when a command fails in a session, or its result or output can't be read."""
+    """Raised when a command fails in a session, or its result or output can't be read.
+
+    Attributes:
+        exit_code: The nonzero exit code of the command, or `None` if the error isn't about one.
+    """
+
+    def __init__(self, message: str, *, exit_code: int | None = None) -> None:
+        """Initialize the error with the exit code of a failed command, if there is one.
+
+        Args:
+            message: The description of the failure.
+            exit_code: The nonzero exit code of the command, or `None` if the error isn't about one.
+        """
+        super().__init__(message)
+        self.exit_code = exit_code
 
 
 class SessionTimeoutError(DiavlosError):

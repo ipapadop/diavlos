@@ -193,7 +193,7 @@ await session.exec_cmd("pytest -q", cwd="/work/app", env={"CI": "1"})
 ```
 
 A non-zero exit code is a result, not an error. To raise `SessionExecutionError` for it, call
-`CommandResult.check()`.
+`CommandResult.check()`. The `exit_code` of the exception then holds the code.
 
 | Argument | Effect |
 |---|---|

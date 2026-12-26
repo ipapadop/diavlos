@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import inspect
 import logging
-from typing import Any
+from typing import Any, get_overloads
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,7 +24,7 @@ from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.tmux import TmuxRuntime
-from diavlos.session import SessionFactory, TmuxSession
+from diavlos.session import DockerSession, DtachSession, Session, SessionFactory, TmuxSession
 from diavlos.transport import LocalTransport, SSHTransport
 from tests.unit.fakes import PerSessionTransport, ScriptedTransport, registry_mock, tmux_data
 
@@ -941,3 +942,25 @@ async def test_ssh_transport_records_host(monkeypatch: pytest.MonkeyPatch) -> No
     assert diavlos.registry.get_session(session.handle_id)["data"]["host"] == "user@far"
     with pytest.raises(SessionHostError, match="local machine"):
         await diavlos.create_session(SessionType.TMUX, session_name="s", workspace="/w", host=None)
+
+
+@pytest.mark.parametrize("session_class", [DockerSession, TmuxSession, DtachSession])
+def test_create_session_overloads(session_class: type[Session]) -> None:
+    """Each overload must take exactly what `create()` of its session class takes."""
+    signatures = [inspect.signature(overload) for overload in get_overloads(Diavlos.create_session)]
+    [overload] = [
+        signature
+        for signature in signatures
+        if str(signature.return_annotation).strip("'").endswith(session_class.__name__)
+        or signature.return_annotation is session_class
+    ]
+
+    def keywords(signature: inspect.Signature) -> dict[str, tuple[Any, bool]]:
+        return {
+            name: (parameter.annotation, parameter.default is inspect.Parameter.empty)
+            for name, parameter in signature.parameters.items()
+            if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        }
+
+    expected = keywords(inspect.signature(session_class.create))
+    assert keywords(overload) == {**expected, "user_data": (Any, False)}

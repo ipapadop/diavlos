@@ -271,14 +271,12 @@ concurrency](architecture.md#locking-and-concurrency).
 
 | Name | Import from |
 |---|---|
-| `register_session`, `Session`, `SessionFactory`, `SessionRegistry`, `ResourceState`, the exceptions | `diavlos` |
+| `register_session`, `Session`, `SessionFactory`, `SessionRegistry`, `ResourceState`, `RuntimeStatus`, `ResolvedMount`, `MountSpec`, `SSHFSConfig`, `Transport`, the exceptions | `diavlos` |
 | `SpooledSession`, `create_session` | `diavlos.session` |
-| `Runtime`, `RuntimeStatus` | `diavlos.runtime` |
+| `Runtime` | `diavlos.runtime` |
 | `SessionResourceData`, `OwnedResource` | `diavlos.registry` |
-| `ResolvedMount`, `MountSpec`, `SSHFSConfig` | `diavlos.mount` |
 | `session_root_path` | `diavlos.session_root` |
 | `private_directory_command`, `owned_root_command` | `diavlos.private_directory` |
-| `Transport` | `diavlos.transport` |
 
 ## Limits of the example
 

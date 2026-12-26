@@ -83,13 +83,22 @@ Host example.com
 
 The connection of the Docker SDK does not use `ssh`, and ignores both settings.
 
+## Failed commands
+
+If a command fails, `run()` and `interactive()` raise `TransportError`. Its `exit_code` is the exit
+code of the command, or `None` if none is known, for example because the connection failed or a time
+limit expired. The `ssh` client also exits with 255 for its own failures, so over SSH a command that
+exits with 255 has an `exit_code` of `None` too.
+
 ## Shared connections
 
 `SSHTransport` shares one master connection across all commands and transfers. It shares a second
 master across interactive attaches. Only the first call of each kind pays for the TCP and
 authentication handshake.
 
-Each master stays open for 60 seconds after its last call, or until `SSHTransport.close()`:
+Each master stays open for 60 seconds after its last call, or until `close()`. Every transport has
+this method, and for one that keeps nothing open, such as `LocalTransport`, it does nothing.
+After `close()`:
 
 - An idle master ends at once.
 - A master that another process or task is using ends when that call does.
