@@ -20,6 +20,12 @@ from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
 
+READER_CHECK_SECONDS = 5
+"""Seconds that the shell of a session has to read its FIFO before the session counts as ended."""
+
+_NO_READER = "__DIAVLOS_NO_READER__"
+"""What the host prints if nothing reads the FIFO."""
+
 
 class DtachSessionData(SessionResourceData, total=True):
     """Registry data for a dtach session.
@@ -283,9 +289,25 @@ class DtachSession(SpooledSession):
     async def _send_line(self, line: str) -> None:
         """Write one line of shell into the FIFO the session's shell reads from.
 
+        Opening the FIFO blocks while nothing reads it. Over SSH, a cancellation ends only the
+        local `ssh`, so the host itself limits a first open that writes nothing. The write has no
+        limit: cut short, it could leave half a line, and it fails once its reader is gone.
+
         Args:
             line: The shell line to send.
+
+        Raises:
+            SessionExecutionError: If nothing reads the FIFO, because the session has ended.
+            TransportError: If the line can't be written.
         """
-        await self.transport.run(
-            f"printf '%s\\n' {shlex.quote(line)} >> {shlex.quote(self.fifo_path)}"
+        fifo = shlex.quote(self.fifo_path)
+        timeout = shlex.quote(self.runtime_class.timeout_executable)
+        output = await self.transport.run(
+            f"{timeout} {READER_CHECK_SECONDS} sh -c ': >> \"$0\"' {fifo}; case $? in "
+            f"0) printf '%s\\n' {shlex.quote(line)} >> {fifo} ;; "
+            # GNU timeout reports 124, and that of older BusyBox versions the signal it sent.
+            f"124|143) printf {_NO_READER} ;; *) exit 1 ;; esac"
         )
+        if output.strip() == _NO_READER:
+            msg = "Session ended before it took a line: nothing reads its FIFO"
+            raise SessionExecutionError(msg)

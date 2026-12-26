@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
-import shlex
+import os
 import subprocess
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,9 +20,9 @@ from diavlos.mount import ResolvedMount
 from diavlos.private_directory import private_root_command
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import DtachStartCommand, RuntimeStatus
-from diavlos.runtime.dtach import DtachRuntime
+from diavlos.runtime.dtach import DtachPaths, DtachRuntime
 from diavlos.session_type import SessionType
-from diavlos.transport import Transport
+from diavlos.transport import LocalTransport, Transport
 from tests.unit.fakes import registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
@@ -62,40 +62,63 @@ async def test_dtach_session_run_cmd(mock_transport, mock_registry) -> None:
         workspace="/w",
         registry=mock_registry,
     )
+    mock_transport.run.return_value = ""
     await session.run_cmd("ls")
     mock_transport.run.assert_called_once()
     args, _ = mock_transport.run.call_args
-    assert args[0] == "printf '%s\\n' ls >> /tmp/diavlos-session-h1/dtach/fifo"
+    fifo = "/tmp/diavlos-session-h1/dtach/fifo"
+    assert args[0] == (
+        f"timeout 5 sh -c ': >> \"$0\"' {fifo}; case $? in 0) printf '%s\\n' ls >> {fifo} ;; "
+        "124|143) printf __DIAVLOS_NO_READER__ ;; *) exit 1 ;; esac"
+    )
 
 
 @pytest.mark.parametrize(
     "command",
     ["echo 'hi'", "printf -- '-n'", 'say "hello"', "a && rm -rf /", "trailing\\"],
 )
-async def test_run_cmd_is_verbatim(
-    mock_transport,
-    mock_registry,
-    command: str,
-) -> None:
+async def test_run_cmd_is_verbatim(monkeypatch, tmp_path: Path, command: str) -> None:
     """A command reaches the FIFO unchanged, whatever quoting it contains."""
-    session = DtachSession(
-        mock_transport,
-        handle_id="h1",
-        host="user@host",
-        workspace="/w",
-        registry=mock_registry,
-    )
+    fifo = tmp_path / "a fifo"
+    os.mkfifo(fifo)
+    session = _dtach_session(LocalTransport())
+    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
 
-    await session.run_cmd(command)
+    with subprocess.Popen(["tail", "-f", fifo], stdout=subprocess.PIPE) as reader:
+        try:
+            await session.run_cmd(command)
+            assert reader.stdout is not None
+            assert reader.stdout.readline().decode() == f"{command}\n"
+        finally:
+            reader.kill()
 
-    sent = mock_transport.run.call_args.args[0]
-    assert sent == f"printf '%s\\n' {shlex.quote(command)} >> /tmp/diavlos-session-h1/dtach/fifo"
-    assert (
-        subprocess.run(
-            f"{sent.split(' >> ')[0]}", shell=True, capture_output=True, text=True, check=True
-        ).stdout
-        == f"{command}\n"
-    )
+
+@pytest.mark.parametrize("status", [124, 143, None])
+async def test_run_cmd_without_reader(monkeypatch, tmp_path: Path, status: int | None) -> None:
+    """The host itself ends the wait, because over SSH a cancellation doesn't reach it."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    monkeypatch.setattr("diavlos.session.dtach_session.READER_CHECK_SECONDS", 0.1)
+    if status is not None:
+        program = tmp_path / "timeout"
+        program.write_text(f"#!/bin/sh\nexit {status}\n")
+        program.chmod(0o755)
+        monkeypatch.setattr(DtachRuntime, "timeout_executable", str(program))
+    session = _dtach_session(LocalTransport())
+    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
+
+    with pytest.raises(SessionExecutionError, match="nothing reads its FIFO"):
+        await session.run_cmd("true")
+
+
+async def test_run_cmd_without_directory(monkeypatch, tmp_path: Path) -> None:
+    """Any other failure isn't taken for an ended session."""
+    session = _dtach_session(LocalTransport())
+    paths = DtachPaths("socket", str(tmp_path / "missing" / "fifo"), None)
+    monkeypatch.setattr(session, "paths", paths)
+
+    with pytest.raises(TransportError):
+        await session.run_cmd("true")
 
 
 async def test_dtach_session_from_registry_data(mock_transport) -> None:
@@ -412,7 +435,7 @@ async def test_status_propagates_failure(mock_transport, mock_registry) -> None:
     assert caught.value is error
 
 
-def _dtach_session(transport: MagicMock, *, keep_log: bool = False) -> DtachSession:
+def _dtach_session(transport: Transport, *, keep_log: bool = False) -> DtachSession:
     """An active dtach session wired to a transport."""
     return DtachSession(
         transport,
@@ -440,7 +463,7 @@ async def test_ended_session_takes_nothing(monkeypatch: pytest.MonkeyPatch, call
     transport = MagicMock(spec=Transport)
 
     async def run(command: Any) -> str:
-        if str(command).startswith("printf") and ">>" in str(command):
+        if "0) printf '%s\\n'" in str(command):
             await asyncio.Event().wait()
         return ""
 
@@ -462,10 +485,10 @@ async def test_exec_cmd_uses_fifo() -> None:
     sent = [
         call_args.args[0]
         for call_args in transport.run.call_args_list
-        if isinstance(call_args.args[0], str) and call_args.args[0].startswith("printf '%s\\n'")
+        if isinstance(call_args.args[0], str) and "0) printf '%s\\n'" in call_args.args[0]
     ]
     assert len(sent) == 1
-    assert sent[0].endswith(">> /tmp/diavlos-session-handle/dtach/fifo")
+    assert ">> /tmp/diavlos-session-handle/dtach/fifo ;;" in sent[0]
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
 
 

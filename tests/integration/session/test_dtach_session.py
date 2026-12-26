@@ -136,28 +136,39 @@ async def test_dtach_lifecycle(
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
 @pytest.mark.parametrize(
-    ("timeout", "error"), [(1, SessionTimeoutError), (None, SessionExecutionError)]
+    ("call", "arguments", "error"),
+    [
+        ("exec_cmd", {"timeout": 1}, SessionTimeoutError),
+        ("exec_cmd", {}, SessionExecutionError),
+        ("run_cmd", {}, SessionExecutionError),
+        ("start_job", {}, SessionExecutionError),
+    ],
 )
-async def test_exec_cmd_in_ended_session(
+async def test_ended_session_takes_nothing(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    timeout: float | None,
+    call: str,
+    arguments: dict[str, float],
     error: type[Exception],
 ) -> None:
-    """Its FIFO is still there, and opening it waits for a reader that never comes."""
+    """Its FIFO is still there, but no process may keep waiting for a reader on the host."""
     transport: Transport = request.getfixturevalue(transport_fixture)
     workspace = await _workspace(request, transport)
     session = await _create(request, transport, isolated_registry, workspace)
     await transport.run(DtachRuntime._kill_command(session.socket_path))
 
     async with asyncio.timeout(20):
-        with pytest.raises(error, match=r"take a line|took the command"):
-            await session.exec_cmd("true", timeout=timeout)
+        with pytest.raises(error, match=r"take a line|took (a line|the command|job)"):
+            await getattr(session, call)("true", **arguments)
 
-    if isinstance(transport, SSHTransport):
-        # The write still waits on the host, where only a reader ends it.
-        await transport.run(f"timeout 5 cat -- {shlex.quote(session.fifo_path)} >/dev/null")
+    # Bracketed, so that the pattern doesn't match the shell that runs pgrep.
+    pattern = shlex.quote(f"{session.fifo_path[:-4]}[f]ifo")
+
+    async def nothing_waits() -> bool:
+        return await transport.run(f"pgrep -f -- {pattern} || :") == ""
+
+    await waiting.wait_until(nothing_waits, description="the end of the write", timeout=10)
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
