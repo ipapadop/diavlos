@@ -17,7 +17,7 @@ from diavlos.runtime.dtach import DtachRuntime, DtachStartCommand
 from diavlos.runtime.tmux import TmuxConnection, TmuxRuntime
 from diavlos.session import DockerSession, DtachSession, TmuxSession
 from diavlos.transport import SSHTransport, Transport
-from tests.diavlos.fakes import registry_mock
+from tests.unit.fakes import registry_mock
 
 
 def _rendered(transport: MagicMock) -> str:

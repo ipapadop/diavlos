@@ -19,7 +19,7 @@ from diavlos.exceptions import (
 from diavlos.mount import MountAccess, MountHealth, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.sshfs import SSHFSProvider
 from diavlos.transport import Transport
-from tests.diavlos.fakes import SHELLS
+from tests.unit.fakes import SHELLS
 
 TAG = "diavlos-0123456789abcdef0123456789abcdef"
 OTHER_TAG = "diavlos-fedcba9876543210fedcba9876543210"

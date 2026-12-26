@@ -18,8 +18,8 @@ from diavlos.registry import SessionRegistry
 from diavlos.session import SessionFactory, TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport
-from tests.diavlos.forward.fakes import tmux_registry
 from tests.integration import support
+from tests.unit.forward.fakes import tmux_registry
 
 pytestmark = [pytest.mark.integration, pytest.mark.ssh, pytest.mark.tmux]
 

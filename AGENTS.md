@@ -90,14 +90,14 @@ These rules protect the resources of users. The architecture page gives the reas
 - Import names for annotations normally, not under `typing.TYPE_CHECKING`. The only exceptions are
   `diavlos`, `diavlos.session`, and `diavlos.runtime`. They type their Docker re-exports under
   `TYPE_CHECKING`, because `__getattr__` imports these names on first use, so that importing Diavlos
-  skips the Docker SDK. `tests/diavlos/test_static_conventions.py` enforces this rule.
+  skips the Docker SDK. `tests/unit/test_static_conventions.py` enforces this rule.
 
 ### Asyncio
 
 - Define every function that reaches a host with `async def`.
 - Do not block the event loop. Run a child process with `transport.process.run_process`, wait with
   `asyncio.sleep`, and put a Docker SDK call or a file call in `concurrency.call_in_thread`.
-- Start threads only in `concurrency.py`. `tests/diavlos/test_static_conventions.py` enforces this
+- Start threads only in `concurrency.py`. `tests/unit/test_static_conventions.py` enforces this
   rule.
 - Overlap independent work with `concurrency.map_bounded`, not with a thread pool.
 - Wrap a step that acquires something on a host in `concurrency.settled`. Wherever a failure rolls
@@ -125,7 +125,7 @@ These rules protect the resources of users. The architecture page gives the reas
 - Never log command text, command output, environment values, or `user_data`. The message of a
   transport or Docker SDK error can contain them, so log the type name of the error.
 - Never pass `exc_info`, because a traceback also shows the error that a caller handles.
-  `tests/diavlos/test_logging.py` enforces these rules.
+  `tests/unit/test_logging.py` enforces these rules.
 
 ### Style
 
@@ -140,7 +140,7 @@ These rules protect the resources of users. The architecture page gives the reas
 
 - Write or update tests for new behavior, bug fixes, and regression risks.
 - Make the fake of a coroutine a coroutine too: give a mock `spec=`, or use `AsyncMock`.
-- For a mocked registry, use `tests.diavlos.fakes.registry_mock`, because its lock must be real.
+- For a mocked registry, use `tests.unit.fakes.registry_mock`, because its lock must be real.
 
 ### Documentation
 

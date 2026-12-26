@@ -339,7 +339,7 @@ application, see [Concurrency](concurrency.md#concurrency) and
 - Registry access, `Session.close()`, and the `forwards`, `mounts`, and `reverse_forwards`
   properties are synchronous.
 - Nothing else may block the loop.
-- Only `concurrency.py` starts a thread. `tests/diavlos/test_static_conventions.py` enforces this
+- Only `concurrency.py` starts a thread. `tests/unit/test_static_conventions.py` enforces this
   rule.
 
 ### Child processes and threads
@@ -555,10 +555,10 @@ See [Command line](cli.md).
 
 | Path | Purpose |
 |---|---|
-| `diavlos/` | Unit tests for Diavlos, sessions, transports, manifests, and exceptions. |
-| `diavlos/test_static_conventions.py` | Enforces the rules for blocking calls, threads, and `TYPE_CHECKING`. |
-| `diavlos/test_logging.py` | Enforces the logging rules. |
-| `diavlos/session/test_custom_backend.py` | Runs the custom backend example on a real local shell. |
+| `unit/` | Unit tests for Diavlos, sessions, transports, manifests, and exceptions. |
+| `unit/test_static_conventions.py` | Enforces the rules for blocking calls, threads, and `TYPE_CHECKING`. |
+| `unit/test_logging.py` | Enforces the logging rules. |
+| `unit/session/test_custom_backend.py` | Runs the custom backend example on a real local shell. |
 | `integration/` | Opt-in tests against real tmux, dtach, Docker, SSH, and SSHFS. See [Integration testing](integration-testing.md). |
 | `release/` | Contract tests for distribution metadata and workflows. |
 | `test_examples.py` | Runs the interactive example and the forward example against fake sessions. `integration/test_examples.py` runs all examples except the forward example and the custom backend on real sessions. |

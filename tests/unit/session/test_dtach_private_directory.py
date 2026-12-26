@@ -38,7 +38,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session_root import SESSION_ROOT_FIELD, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.diavlos.fakes import SHELLS
+from tests.unit.fakes import SHELLS
 
 ROOT = "/tmp/diavlos-session"
 """Prefix of every session root."""

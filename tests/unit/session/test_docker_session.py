@@ -51,7 +51,7 @@ from diavlos.runtime.docker_late_mounts import LateMountRoot
 from diavlos.runtime.docker_network import ContainerNetwork
 from diavlos.transport import LocalTransport, SSHTransport, Transport
 from diavlos.transport.releasing import release_time_limit
-from tests.diavlos.fakes import registry_mock
+from tests.unit.fakes import registry_mock
 
 
 def test_session_init() -> None:

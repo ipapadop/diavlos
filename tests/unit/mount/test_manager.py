@@ -27,7 +27,7 @@ from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.diavlos.fakes import cancelled_during
+from tests.unit.fakes import cancelled_during
 
 SSHFS_CONFIG = SSHFSConfig(source_host="caller")
 TAGS = ("diavlos-" + "0" * 32, "diavlos-" + "1" * 32)

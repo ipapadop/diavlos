@@ -33,7 +33,7 @@ from diavlos import (
 )
 from diavlos.concurrency import settled, was_abandoned
 from diavlos.registry import SessionRecordState, SessionRegistry
-from tests.diavlos.fakes import PerSessionTransport, tmux_data
+from tests.unit.fakes import PerSessionTransport, tmux_data
 from tests.waiting import wait_until
 
 

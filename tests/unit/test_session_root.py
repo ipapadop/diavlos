@@ -26,7 +26,7 @@ from diavlos.session import Session, SessionLifecycle
 from diavlos.session_root import SESSION_ROOT_FIELD, SessionRoot, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.diavlos.fakes import SHELLS
+from tests.unit.fakes import SHELLS
 
 HANDLE = "handle"
 

@@ -26,9 +26,9 @@ from diavlos.runtime import RuntimeStatus, TmuxNewSessionCommand
 from diavlos.runtime.tmux import TmuxConnection, TmuxRuntime
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.diavlos.fakes import registry_mock
-from tests.diavlos.forward.fakes import tmux_registry
-from tests.diavlos.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
+from tests.unit.fakes import registry_mock
+from tests.unit.forward.fakes import tmux_registry
+from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
 @pytest.fixture

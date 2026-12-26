@@ -24,7 +24,7 @@ from diavlos.forward import (
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.transport import LocalTransport
-from tests.diavlos.forward.fakes import tmux_registry
+from tests.unit.forward.fakes import tmux_registry
 
 
 class RecordingRunner(LocalTransport):

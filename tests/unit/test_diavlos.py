@@ -24,7 +24,7 @@ from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import SessionFactory, TmuxSession
 from diavlos.transport import LocalTransport, SSHTransport
-from tests.diavlos.fakes import PerSessionTransport, ScriptedTransport, registry_mock, tmux_data
+from tests.unit.fakes import PerSessionTransport, ScriptedTransport, registry_mock, tmux_data
 
 
 @patch("diavlos.diavlos.SessionRegistry")

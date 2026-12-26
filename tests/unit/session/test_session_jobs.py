@@ -15,7 +15,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session import Session
 from diavlos.transport import LocalTransport
 from diavlos.transport.releasing import release_time_limit
-from tests.diavlos.fakes import cancelled_during, tmux_data
+from tests.unit.fakes import cancelled_during, tmux_data
 from tests.waiting import wait_until
 
 

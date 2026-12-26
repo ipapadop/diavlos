@@ -24,7 +24,7 @@ from diavlos.session.job_files import (
     validate_job_id,
     write_job_command,
 )
-from tests.diavlos.fakes import SHELLS
+from tests.unit.fakes import SHELLS
 
 
 def _sh(command: str, shell: str = "sh") -> str:

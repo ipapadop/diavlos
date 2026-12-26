@@ -20,7 +20,7 @@ from diavlos.forward.records import parse_reverse_forwards
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.transport import LocalTransport
-from tests.diavlos.forward.fakes import tmux_registry
+from tests.unit.forward.fakes import tmux_registry
 
 CONTROL = f"/run/diavlos-ssh-{os.getuid()}/rfwd-h-1883"
 """The control socket a reverse forward of local port 1883 must be recorded at."""

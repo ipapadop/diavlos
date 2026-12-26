@@ -18,8 +18,8 @@ from diavlos.runtime import RuntimeStatus
 from diavlos.session.session import Session
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.diavlos.fakes import registry_mock, tmux_data
-from tests.diavlos.session.fakes import spooling_transport
+from tests.unit.fakes import registry_mock, tmux_data
+from tests.unit.session.fakes import spooling_transport
 
 
 class MockSession(Session):

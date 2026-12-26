@@ -22,8 +22,8 @@ from diavlos.runtime import DtachStartCommand, RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
-from tests.diavlos.fakes import registry_mock
-from tests.diavlos.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
+from tests.unit.fakes import registry_mock
+from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
 @pytest.fixture

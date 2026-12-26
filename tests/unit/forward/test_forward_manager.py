@@ -20,8 +20,8 @@ from diavlos.forward import ForwardHealth, ForwardManager
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.transport import LocalTransport
-from tests.diavlos.fakes import cancelled_during
-from tests.diavlos.forward.fakes import tmux_registry
+from tests.unit.fakes import cancelled_during
+from tests.unit.forward.fakes import tmux_registry
 
 CONTROL_DIRECTORY = f"/run/diavlos-ssh-{os.getuid()}"
 """Where a forward's control socket must be recorded to be acted on."""
