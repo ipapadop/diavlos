@@ -92,6 +92,8 @@ manager, so the tests cover the tag-named staging points without `allow_root`.
 
 ## Skip and failure policy
 
+A test that runs for more than two minutes fails. `timeout` in `pyproject.toml` sets this limit.
+
 These conditions skip the dependent tests with an actionable reason:
 
 - a missing executable
@@ -108,14 +110,15 @@ event loop of the test. `request.addfinalizer` would only call it.
 
 ## CI
 
-The integration workflow runs all integration tests on an ephemeral GitHub-hosted runner, each week, on
-demand, and for each pull request that changes the workflow. It installs tmux, dtach, and SSHFS, pulls
-the test image, and configures the SSH server of the runner. The runner is thus the SSH host, the
-Docker host, and the caller. The workflow fails if a test is skipped, because a skip means that the
-runner lacks something.
+The integration workflow runs all integration tests on an ephemeral GitHub-hosted runner. It runs for
+each push to `main`, each week, on demand, and for each pull request that changes the workflow.
 
-**Caution:** The workflow must use only a disposable test target, such as the runner itself. Never use a
-developer or production SSH target.
+The workflow installs tmux, dtach, and SSHFS, pulls the test image, and configures the SSH server of
+the runner. The runner is thus the SSH host, the Docker host, and the caller. The workflow fails if a
+test is skipped, because a skip means that the runner lacks something.
+
+**Caution:** The workflow must use only a disposable test target, such as the runner itself. Never
+use a developer or production SSH target.
 
 ## Related pages
 

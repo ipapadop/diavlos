@@ -3,7 +3,9 @@ name: quality
 
 on:
   pull_request:
+  # Not for other branches, because their pull requests already run these checks.
   push:
+    branches: [main]
   # The release workflow runs these checks before it publishes.
   workflow_call:
 
@@ -18,7 +20,7 @@ jobs:
   checks:
     name: python-${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +72,7 @@ jobs:
   lowest-dependencies:
     name: lowest-dependencies
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

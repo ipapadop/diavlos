@@ -3,6 +3,8 @@ name: integration
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   # A change to this file is tested before it is merged.
   pull_request:
     paths:
@@ -13,10 +15,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -41,7 +47,7 @@ jobs:
           chmod 600 ~/.ssh/authorized_keys
           chmod go-w ~
           ssh-keyscan localhost >> ~/.ssh/known_hosts
-          ssh -o BatchMode=yes localhost true
+          ssh -o BatchMode=yes -o ConnectTimeout=10 localhost true
       - name: Prepare SSHFS
         run: |
           echo user_allow_other | sudo tee -a /etc/fuse.conf
@@ -56,6 +62,8 @@ jobs:
           DIAVLOS_TEST_DOCKER_IMAGE: alpine:3.20
           DIAVLOS_TEST_SSH_HOST: localhost
         run: |
+          eval "$(ssh-agent)" # A test forwards the agent.
+          ssh-add -q ~/.ssh/id_ed25519
           export DIAVLOS_TEST_SSHFS_SOURCE_HOST="$USER@localhost"
           export DIAVLOS_TEST_SSHFS_SOURCE_PATH="$RUNNER_TEMP/sshfs-source"
           uv run pytest --run-integration -m integration -rs | tee "$RUNNER_TEMP/tests.log"
