@@ -37,7 +37,8 @@ The last command fails if the unit tests cover less than the `fail_under` percen
 `pyproject.toml`. The workflow also runs the unit tests with the lowest supported version of each
 dependency, and checks the built package.
 
-Integration tests run real tmux, dtach, Docker, SSH, and SSHFS. They are opt-in. See [Integration
+Integration tests run real tmux, dtach, Docker, SSH, and SSHFS. The `integration` workflow runs them
+for each pull request. On your machine, they are opt-in. See [Integration
 testing](docs/integration-testing.md) for the prerequisites, then run this command:
 
 ```shell

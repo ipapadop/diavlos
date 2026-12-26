@@ -111,7 +111,7 @@ event loop of the test. `request.addfinalizer` would only call it.
 ## CI
 
 The integration workflow runs all integration tests on an ephemeral GitHub-hosted runner. It runs for
-each push to `main`, each week, on demand, and for each pull request that changes the workflow.
+each push to a pull request or to `main`, each week, and on demand.
 
 The workflow installs tmux, dtach, and SSHFS, pulls the test image, and configures the SSH server of
 the runner. The runner is thus the SSH host, the Docker host, and the caller. The workflow fails if a
