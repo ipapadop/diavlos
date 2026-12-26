@@ -2,7 +2,6 @@
 import contextlib
 import shlex
 import uuid
-from collections.abc import Callable
 
 import docker
 import pytest
@@ -12,6 +11,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.session import DockerSession, SessionFactory
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, SSHTransport
+from tests import waiting
 from tests.integration import support
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.local]
@@ -22,7 +22,6 @@ async def test_published_port_locally(
     docker_image: str,
     local_transport: LocalTransport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """A local Docker session needs no tunnel: publishing the port is the whole job."""
     token = uuid.uuid4().hex
@@ -45,7 +44,7 @@ async def test_published_port_locally(
             f"while true; do printf 'HTTP/1.0 200 OK\r\n\r\nserved-{token}' | nc -l -p 80; done"
         )
         (await session.exec_cmd(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
-        await wait_until(
+        await waiting.wait_until(
             lambda: f"served-{token}" in support.fetch(forward.local_port),
             description="the published port answering",
             timeout=15.0,
@@ -64,7 +63,6 @@ async def test_forward_added_to_remote(
     ssh_docker_client: docker.DockerClient,
     docker_image: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """A running container cannot publish a port, so the tunnel goes to its address."""
     token = uuid.uuid4().hex
@@ -84,7 +82,7 @@ async def test_forward_added_to_remote(
         )
         (await session.exec_cmd(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
         forward = (await session.add_forwards([ForwardSpec(remote_port=80)]))[0]
-        await wait_until(
+        await waiting.wait_until(
             lambda: f"served-{token}" in support.fetch(forward.local_port),
             description="the added forward answering",
             timeout=15.0,

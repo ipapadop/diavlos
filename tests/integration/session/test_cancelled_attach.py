@@ -8,7 +8,6 @@ import pty
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -18,6 +17,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.session import SessionFactory
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
+from tests import waiting
 
 from .. import support
 
@@ -50,7 +50,6 @@ async def test_a_cancelled_local_attach_ends(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     kind: SessionType,
 ) -> None:
     transport: Transport = request.getfixturevalue(f"local_{kind.value}_transport")
@@ -85,13 +84,13 @@ async def test_a_cancelled_local_attach_ends(
         return len(output.split()) > 1
 
     try:
-        await wait_until(attached, description="the attach")
+        await waiting.wait_until(attached, description="the attach")
         await asyncio.sleep(0.5)
         assert attached()
 
         cancel.touch()
 
-        await wait_until(lambda: not attached(), description="the attached program to end")
+        await waiting.wait_until(lambda: not attached(), description="the attached program to end")
         assert caller.poll() is None
     finally:
         caller.kill()

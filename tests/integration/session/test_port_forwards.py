@@ -5,8 +5,6 @@ import shlex
 import shutil
 import socket
 import subprocess
-import uuid
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -18,40 +16,23 @@ from diavlos.registry import SessionRegistry
 from diavlos.session import SessionFactory, TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport
+from tests import waiting
 from tests.integration import support
 from tests.unit.forward.fakes import tmux_registry
 
 pytestmark = [pytest.mark.integration, pytest.mark.ssh, pytest.mark.tmux]
 
 
-def _free_port() -> int:
-    """Return a port nothing is listening on right now."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 async def test_forwarded_port_is_reachable(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport = ssh_tmux_transport
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-    remote_port = _free_port()
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, workspace = support.tmux_names(request, transport)
+    remote_port = support.free_port()
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
-    await transport.run(f"printf 'served-{token}' > {shlex.quote(workspace)}/index.html")
+    await transport.run(f"printf 'served-{session_name}' > {shlex.quote(workspace)}/index.html")
 
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -69,8 +50,8 @@ async def test_forwarded_port_is_reachable(
     assert forward.tunnelled is True
 
     await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
-    await wait_until(
-        lambda: f"served-{token}" in support.fetch(forward.local_port),
+    await waiting.wait_until(
+        lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
         timeout=15.0,
     )
@@ -92,24 +73,13 @@ async def test_dead_tunnel_is_restored(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """A forward holds no state, so a rebuilt session simply starts it again."""
     transport = ssh_tmux_transport
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-    remote_port = _free_port()
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, workspace = support.tmux_names(request, transport)
+    remote_port = support.free_port()
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
-    await transport.run(f"printf 'served-{token}' > {shlex.quote(workspace)}/index.html")
+    await transport.run(f"printf 'served-{session_name}' > {shlex.quote(workspace)}/index.html")
 
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -123,8 +93,8 @@ async def test_dead_tunnel_is_restored(
     assert isinstance(session, TmuxSession)
     forward = session.forwards[0]
     await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
-    await wait_until(
-        lambda: f"served-{token}" in support.fetch(forward.local_port),
+    await waiting.wait_until(
+        lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
         timeout=15.0,
     )
@@ -139,8 +109,8 @@ async def test_dead_tunnel_is_restored(
     )
     assert isinstance(rebuilt, TmuxSession)
 
-    await wait_until(
-        lambda: f"served-{token}" in support.fetch(rebuilt.forwards[0].local_port),
+    await waiting.wait_until(
+        lambda: f"served-{session_name}" in support.fetch(rebuilt.forwards[0].local_port),
         description="the restored forward answering",
         timeout=15.0,
     )
@@ -151,25 +121,14 @@ async def test_concurrent_connections(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """A forward is a listener, not a connection: every client shares one SSH master."""
     transport = ssh_tmux_transport
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-    remote_port = _free_port()
+    session_name, workspace = support.tmux_names(request, transport)
+    remote_port = support.free_port()
     connections = 10
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
-    await transport.run(f"printf 'served-{token}' > {shlex.quote(workspace)}/index.html")
+    await transport.run(f"printf 'served-{session_name}' > {shlex.quote(workspace)}/index.html")
 
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -184,8 +143,8 @@ async def test_concurrent_connections(
     forward = session.forwards[0]
     # http.server handles each connection on its own thread, so held connections do not queue.
     await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
-    await wait_until(
-        lambda: f"served-{token}" in support.fetch(forward.local_port),
+    await waiting.wait_until(
+        lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
         timeout=15.0,
     )
@@ -205,7 +164,7 @@ async def test_concurrent_connections(
                 chunks.append(chunk)
             responses.append(b"".join(chunks).decode(errors="replace"))
 
-    assert all(f"served-{token}" in response for response in responses)
+    assert all(f"served-{session_name}" in response for response in responses)
     stored = isolated_registry.get_session(session.handle_id)
     assert len(stored["data"]["forwards"]) == 1
     check = subprocess.run(
@@ -222,24 +181,13 @@ async def test_add_remove_while_running(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """A session created without forwards can open one later, and close it again."""
     transport = ssh_tmux_transport
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-    remote_port = _free_port()
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, workspace = support.tmux_names(request, transport)
+    remote_port = support.free_port()
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
-    await transport.run(f"printf 'served-{token}' > {shlex.quote(workspace)}/index.html")
+    await transport.run(f"printf 'served-{session_name}' > {shlex.quote(workspace)}/index.html")
 
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -253,8 +201,8 @@ async def test_add_remove_while_running(
     await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
 
     forward = (await session.add_forwards([ForwardSpec(remote_port=remote_port)]))[0]
-    await wait_until(
-        lambda: f"served-{token}" in support.fetch(forward.local_port),
+    await waiting.wait_until(
+        lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the added forward answering",
         timeout=15.0,
     )
@@ -271,24 +219,13 @@ async def test_ignores_ssh_config_forwards(
     request: pytest.FixtureRequest,
     ssh_config_forward: tuple[SSHTransport, int],
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """Each master would otherwise reopen every LocalForward ssh_config sets for the host."""
     transport, config_port = ssh_config_forward
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-    remote_port = _free_port()
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, workspace = support.tmux_names(request, transport)
+    remote_port = support.free_port()
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
-    await transport.run(f"printf 'served-{token}' > {shlex.quote(workspace)}/index.html")
+    await transport.run(f"printf 'served-{session_name}' > {shlex.quote(workspace)}/index.html")
 
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -303,8 +240,8 @@ async def test_ignores_ssh_config_forwards(
     support.add_finalizer(request, session.terminate)
     forward = session.forwards[0]
     await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
-    await wait_until(
-        lambda: f"served-{token}" in support.fetch(forward.local_port),
+    await waiting.wait_until(
+        lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
         timeout=15.0,
     )

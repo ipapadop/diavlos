@@ -4,7 +4,6 @@ import contextlib
 import shlex
 import stat
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -23,6 +22,7 @@ from diavlos.session import DtachSession, SessionFactory
 from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport, Transport
+from tests import waiting
 
 from .. import support
 
@@ -38,7 +38,6 @@ async def _create(
     request: pytest.FixtureRequest,
     transport: Transport,
     registry: SessionRegistry,
-    wait_until: Callable[..., None],
     workspace: str,
     **kwargs: object,
 ) -> DtachSession:
@@ -68,7 +67,7 @@ async def _create(
             == "yes"
         )
 
-    await wait_until(socket_exists, description="dtach socket creation")
+    await waiting.wait_until(socket_exists, description="dtach socket creation")
     return session
 
 
@@ -89,7 +88,6 @@ async def test_dtach_lifecycle(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport: Transport = request.getfixturevalue(transport_fixture)
     host = transport.host if isinstance(transport, SSHTransport) else None
@@ -97,7 +95,7 @@ async def test_dtach_lifecycle(
     workspace = await _workspace(request, transport)
     result_path = f"{workspace}/result.txt"
 
-    created = await _create(request, transport, isolated_registry, wait_until, workspace)
+    created = await _create(request, transport, isolated_registry, workspace)
     session_root = str(session_root_path(created.handle_id))
     assert created.socket_path == f"{session_root}/dtach/socket"
     quoted_root = shlex.quote(session_root)
@@ -111,7 +109,7 @@ async def test_dtach_lifecycle(
     async def wrote_result() -> bool:
         return await transport.run(f"test -f {shlex.quote(result_path)} && printf yes") == "yes"
 
-    await wait_until(wrote_result, description="dtach command output")
+    await waiting.wait_until(wrote_result, description="dtach command output")
     assert await transport.run(f"cat {shlex.quote(result_path)}") == token
 
     stored = isolated_registry.get_session(created.handle_id)
@@ -130,7 +128,7 @@ async def test_dtach_lifecycle(
         status = await rebuilt.record_runtime_status(rebuilt.runtime_data(), transport)
         return status is RuntimeStatus.ABSENT
 
-    await wait_until(gone, description="dtach process termination")
+    await waiting.wait_until(gone, description="dtach process termination")
     assert rebuilt.handle_id not in isolated_registry.list_sessions()
     with pytest.raises(TransportError):
         await transport.run(f"test -e {shlex.quote(session_root)}")
@@ -144,14 +142,13 @@ async def test_exec_cmd_in_ended_session(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     timeout: float | None,
     error: type[Exception],
 ) -> None:
     """Its FIFO is still there, and opening it waits for a reader that never comes."""
     transport: Transport = request.getfixturevalue(transport_fixture)
     workspace = await _workspace(request, transport)
-    session = await _create(request, transport, isolated_registry, wait_until, workspace)
+    session = await _create(request, transport, isolated_registry, workspace)
     await transport.run(DtachRuntime._kill_command(session.socket_path))
 
     async with asyncio.timeout(20):
@@ -168,11 +165,10 @@ async def test_exec_cmd(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport: Transport = request.getfixturevalue(transport_fixture)
     workspace = await _workspace(request, transport)
-    session = await _create(request, transport, isolated_registry, wait_until, workspace)
+    session = await _create(request, transport, isolated_registry, workspace)
 
     # `exit` in a sourced command would end the session's shell, as typing it would, so a
     # subshell is how a test asks for a specific non-zero status.
@@ -207,14 +203,11 @@ async def test_capture_output(
     request: pytest.FixtureRequest,
     local_dtach_transport: Transport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport = local_dtach_transport
     token = uuid.uuid4().hex
     workspace = await _workspace(request, transport)
-    session = await _create(
-        request, transport, isolated_registry, wait_until, workspace, keep_log=True
-    )
+    session = await _create(request, transport, isolated_registry, workspace, keep_log=True)
     directory = DtachRuntime.session_directory(session.handle_id)
 
     for path, mode in (
@@ -230,7 +223,7 @@ async def test_capture_output(
     async def captured() -> bool:
         return f"captured-{token}" in await session.capture_output()
 
-    await wait_until(captured, description="dtach session output")
+    await waiting.wait_until(captured, description="dtach session output")
 
     await session.terminate()
     # The root, log included, is owned by the session, so none of it outlives it.
@@ -242,17 +235,12 @@ async def test_old_record_spares_new_session(
     request: pytest.FixtureRequest,
     local_dtach_transport: Transport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """An older record whose runtime vanished is released without touching a newer one."""
     transport = local_dtach_transport
     workspace = await _workspace(request, transport)
-    older = await _create(
-        request, transport, isolated_registry, wait_until, workspace, keep_log=True
-    )
-    newer = await _create(
-        request, transport, isolated_registry, wait_until, workspace, keep_log=True
-    )
+    older = await _create(request, transport, isolated_registry, workspace, keep_log=True)
+    newer = await _create(request, transport, isolated_registry, workspace, keep_log=True)
     newer_directory = Path(DtachRuntime.session_directory(newer.handle_id))
     assert DtachRuntime.session_directory(older.handle_id) != newer_directory
 
@@ -262,7 +250,7 @@ async def test_old_record_spares_new_session(
     async def older_gone() -> bool:
         return await older.runtime_status() is RuntimeStatus.ABSENT
 
-    await wait_until(older_gone, description="older dtach process exit")
+    await waiting.wait_until(older_gone, description="older dtach process exit")
     await older.terminate()
 
     assert isolated_registry.get_session(older.handle_id) is None
@@ -293,14 +281,13 @@ async def test_release_ignoring_sigterm(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stopped process cannot act on SIGTERM; release escalates and removes its files."""
     monkeypatch.setattr(DtachRuntime, "_stop_polls", 3)
     transport: Transport = request.getfixturevalue(transport_fixture)
     workspace = await _workspace(request, transport)
-    session = await _create(request, transport, isolated_registry, wait_until, workspace)
+    session = await _create(request, transport, isolated_registry, workspace)
     pid = await _dtach_pid(transport, session.socket_path)
     await transport.run(f"kill -STOP {pid}")
 
@@ -317,13 +304,12 @@ async def test_failed_kill_keeps_record(
     request: pytest.FixtureRequest,
     local_dtach_transport: Transport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no signal delivered, release fails and leaves the session for a retry."""
     transport = local_dtach_transport
     workspace = await _workspace(request, transport)
-    session = await _create(request, transport, isolated_registry, wait_until, workspace)
+    session = await _create(request, transport, isolated_registry, workspace)
     pid = await _dtach_pid(transport, session.socket_path)
     monkeypatch.setattr(DtachRuntime, "signal_command", lambda *_: "true")
     monkeypatch.setattr(DtachRuntime, "_stop_polls", 3)

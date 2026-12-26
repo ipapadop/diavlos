@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
-import contextlib
 import json
 import sys
-import uuid
 from pathlib import Path
 
 import pytest
@@ -16,18 +14,6 @@ from . import support
 pytestmark = [pytest.mark.integration, pytest.mark.local, pytest.mark.tmux]
 
 
-def _tmux_name(request: pytest.FixtureRequest, transport: LocalTransport) -> str:
-    """Return a new session name, whose session is killed after the test if it still runs."""
-    name = f"diavlos-{uuid.uuid4().hex}"
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t ={name}")
-
-    support.add_finalizer(request, cleanup)
-    return name
-
-
 async def test_sessions_outlive_each_command(
     request: pytest.FixtureRequest,
     local_tmux_transport: LocalTransport,
@@ -35,7 +21,7 @@ async def test_sessions_outlive_each_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Every call loads the registry file again, as a separate process does."""
-    names = [_tmux_name(request, local_tmux_transport) for _ in range(2)]
+    names = [support.tmux_names(request, local_tmux_transport)[0] for _ in range(2)]
 
     async def run(*arguments: str) -> tuple[int, str]:
         # Each command starts an event loop of its own, which a thread lets it do here.
@@ -62,7 +48,7 @@ async def test_job_outlives_command(
     request: pytest.FixtureRequest, local_tmux_transport: LocalTransport, tmp_path: Path
 ) -> None:
     """Each command is a process of its own, as in a shell."""
-    name = _tmux_name(request, local_tmux_transport)
+    name = support.tmux_names(request, local_tmux_transport)[0]
 
     async def run(*arguments: str) -> tuple[int | None, str, str]:
         process = await asyncio.create_subprocess_exec(

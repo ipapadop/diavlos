@@ -105,9 +105,6 @@ def test_unsupported_annotations() -> None:
         mode: Literal["ro", "rw"]
 
     class BadSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = BadSchema
 
     with pytest.raises(TypeError, match=r"BadSchema\.mode"):
@@ -123,9 +120,6 @@ def test_generics_validate_by_origin() -> None:
         items: list[str]
 
     class GenericSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = GenericSchema
 
     SessionFactory.register(SessionType.DOCKER, GenericSession)
@@ -151,9 +145,6 @@ def test_register_requires_handle_id_field() -> None:
         host: str | None
 
     class NoHandleSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = NoHandleSchema
 
     with pytest.raises(TypeError, match="must declare a required handle_id: str"):
@@ -166,9 +157,6 @@ def test_register_accepts_typing_optional() -> None:
         host: Optional[str]  # noqa: UP045
 
     class OptionalSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = OptionalSchema
 
     SessionFactory.register(SessionType.DOCKER, OptionalSession)
@@ -181,9 +169,6 @@ async def test_unregistered_create_terminates() -> None:
     session = MagicMock(handle_id="unregistered")
 
     class UnregisteredSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         @classmethod
         async def create(cls, transport, registry, **kwargs):
             return session
@@ -234,9 +219,6 @@ def test_register_rejects_any_annotation() -> None:
         extra: Any
 
     class AnySession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = AnySchema
 
     with pytest.raises(TypeError, match=r"AnySchema\.extra"):
@@ -248,9 +230,6 @@ def test_register_rejects_optional_handle_id() -> None:
         handle_id: str
 
     class OptionalHandleSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = OptionalHandleSchema
 
     with pytest.raises(TypeError, match="required handle_id"):
@@ -270,9 +249,6 @@ def test_optional_schema_fields() -> None:
         pass
 
     class MixedSession(MockDockerSession):
-        def runtime_data(self) -> dict:
-            return {}
-
         registry_schema = MixedSchema
 
     SessionFactory.register(SessionType.DOCKER, MixedSession)

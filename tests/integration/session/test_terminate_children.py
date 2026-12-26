@@ -4,7 +4,6 @@
 import contextlib
 import shlex
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -67,7 +66,6 @@ async def _start(
     transport: Transport,
     registry: SessionRegistry,
     line: str,
-    wait_until: Callable[..., None],
 ) -> tuple[Session, _Child]:
     host = transport.host if isinstance(transport, SSHTransport) else None
     name = {"session_name": f"diavlos-{uuid.uuid4().hex}"} if kind is SessionType.TMUX else {}
@@ -83,7 +81,7 @@ async def _start(
 
     support.add_finalizer(request, cleanup)
     await session.run_cmd(line.format(child.command))
-    await wait_until(child.runs, description="the child process to start")
+    await waiting.wait_until(child.runs, description="the child process to start")
     return session, child
 
 
@@ -93,11 +91,10 @@ async def test_keep_children(
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """Terminate without kill children leaves a process that ignores the hangup."""
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP)
 
     await session.terminate(kill_children=False)
 
@@ -111,11 +108,10 @@ async def test_terminate_ignoring_hangup(
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     line: str,
 ) -> None:
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, line, wait_until)
+    session, child = await _start(request, kind, transport, isolated_registry, line)
 
     await session.terminate()
 
@@ -147,12 +143,11 @@ async def test_retry_kills_leftovers(
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     text: str,
 ) -> None:
     """A retry stops the processes that a failed release left."""
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP)
     connection = _LostConnection(monkeypatch, transport, text)
     with pytest.raises(SessionCleanupError):
         await session.terminate()
@@ -174,10 +169,9 @@ async def test_retry_can_keep_processes(
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP)
     connection = _LostConnection(monkeypatch, transport, "child_end")
     with pytest.raises(SessionCleanupError):
         await session.terminate()
@@ -194,11 +188,10 @@ async def test_separate_session_is_spared(
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """Nothing ties a `setsid` process to the terminal, so it cannot be found."""
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, SETSID, wait_until)
+    session, child = await _start(request, kind, transport, isolated_registry, SETSID)
 
     await session.terminate()
 
@@ -211,11 +204,10 @@ async def test_terminate_session_ignoring_hangup(
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     """Ending a session by its handle does what `terminate()` does by default."""
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP)
 
     await Diavlos(transport, SessionFactory(), isolated_registry).terminate_session(
         session.handle_id
@@ -277,7 +269,6 @@ async def test_busy_mount_is_released(
     local_tmux_transport: Transport,
     sshfs_environment: SSHFSEnvironment,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport = local_tmux_transport
     diavlos = Diavlos(transport, SessionFactory(), isolated_registry)
@@ -300,7 +291,7 @@ async def test_busy_mount_is_released(
 
         support.add_finalizer(request, cleanup)
         await session.run_cmd(f"cd {shlex.quote(target)}; {NOHUP.format(child.command)}")
-        await wait_until(child.runs, description="the child process to start")
+        await waiting.wait_until(child.runs, description="the child process to start")
         return session, child
 
     session, child = await start()

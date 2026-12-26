@@ -164,9 +164,7 @@ async def test_run_ignores_ssh_config_forwards(
     """
     if not os.environ.get("SSH_AUTH_SOCK"):
         pytest.skip("needs a local SSH agent to forward")
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = int(probe.getsockname()[1])
+    port = support.free_port()
     marker = tmp_path / "local-command-ran"
     config = tmp_path / "ssh_config"
     config.write_text(

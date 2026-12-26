@@ -2,8 +2,6 @@
 import contextlib
 import shlex
 import socket
-import uuid
-from collections.abc import Callable
 
 import pytest
 
@@ -12,6 +10,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.session import SessionFactory, TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport
+from tests import waiting
 from tests.integration import support
 
 pytestmark = [pytest.mark.integration, pytest.mark.ssh, pytest.mark.tmux]
@@ -38,19 +37,12 @@ async def test_reaches_caller_service(
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
     caller_service: tuple[int, str],
-    wait_until: Callable[..., None],
 ) -> None:
     """A reverse forward reaches a caller service from the session host."""
     transport = ssh_tmux_transport
     support.require_command(transport.host, "python3", "reverse forward client over SSH")
     local_port, token = caller_service
-    session_name = f"diavlos-{uuid.uuid4().hex}"
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, _ = support.tmux_names(request, transport)
 
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -77,7 +69,7 @@ async def test_reaches_caller_service(
     )
     assert isinstance(rebuilt, TmuxSession)
     assert rebuilt.reverse_forwards[0].remote_port == forward.remote_port
-    await wait_until(
+    await waiting.wait_until(
         lambda: _reaches(transport, forward.remote_port, token),
         description="the restored reverse forward answering",
         timeout=15.0,
@@ -99,13 +91,7 @@ async def test_add_remove_while_running(
     transport = ssh_tmux_transport
     support.require_command(transport.host, "python3", "reverse forward client over SSH")
     local_port, token = caller_service
-    session_name = f"diavlos-{uuid.uuid4().hex}"
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, _ = support.tmux_names(request, transport)
     session = await SessionFactory().create(
         SessionType.TMUX,
         transport,
@@ -139,13 +125,7 @@ async def test_ignores_ssh_config_forwards(
     transport, config_port = ssh_config_forward
     support.require_command(transport.host, "python3", "reverse forward client over SSH")
     local_port, token = caller_service
-    session_name = f"diavlos-{uuid.uuid4().hex}"
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, _ = support.tmux_names(request, transport)
     session = await SessionFactory().create(
         SessionType.TMUX,
         transport,

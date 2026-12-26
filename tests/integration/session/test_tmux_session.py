@@ -3,7 +3,6 @@ import contextlib
 import shlex
 import shutil
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,6 +15,7 @@ from diavlos.session import SessionFactory, TmuxSession
 from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport, Transport
+from tests import waiting
 
 from .. import support
 
@@ -33,7 +33,6 @@ async def test_tmux_lifecycle(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
 ) -> None:
     transport: Transport = request.getfixturevalue(transport_fixture)
     host = transport.host if isinstance(transport, SSHTransport) else None
@@ -72,7 +71,7 @@ async def test_tmux_lifecycle(
     async def wrote_result() -> bool:
         return await transport.run(f"test -f {shlex.quote(result_path)} && printf yes") == "yes"
 
-    await wait_until(wrote_result, description="tmux command output")
+    await waiting.wait_until(wrote_result, description="tmux command output")
     assert await transport.run(f"cat {shlex.quote(result_path)}") == token
     assert (await created.get_context())["home"] == (await transport.run("cd && pwd")).strip()
 
@@ -105,7 +104,6 @@ async def test_tmux_lifecycle(
 async def test_run_cmd_is_verbatim(
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,
-    wait_until: Callable[..., None],
     tmp_path: Path,
     command: str,
     expected: str,
@@ -125,7 +123,7 @@ async def test_run_cmd_is_verbatim(
     try:
         await session.run_cmd(f"PATH={shlex.quote(str(tmp_path))}:$PATH")
         await session.run_cmd(command)
-        await wait_until(
+        await waiting.wait_until(
             lambda: result.exists() and result.read_text() == expected,
             description=f"output of {command!r}",
         )
@@ -147,17 +145,7 @@ async def test_exec_cmd(
 ) -> None:
     transport: Transport = request.getfixturevalue(transport_fixture)
     host = transport.host if isinstance(transport, SSHTransport) else None
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, workspace = support.tmux_names(request, transport)
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
     session = await SessionFactory().create(
         SessionType.TMUX,
@@ -202,8 +190,8 @@ async def test_exec_cmd(
     assert prompt.stdout == "[]\n"
     assert (await session.exec_cmd("echo next", timeout=10)).stdout == "next\n"
 
-    await session.run_cmd(f"printf 'captured-{token}\\n'")
-    assert f"captured-{token}" in await session.capture_output()
+    await session.run_cmd(f"printf 'captured-{session_name}\\n'")
+    assert f"captured-{session_name}" in await session.capture_output()
 
     with pytest.raises(SessionTimeoutError):
         await session.exec_cmd("sleep 30", timeout=0.5)
@@ -219,7 +207,6 @@ async def test_absolute_executable_path(
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,
     monkeypatch: pytest.MonkeyPatch,
-    wait_until: Callable[..., None],
 ) -> None:
     """Pointing the runtime at a known path drives the real binary end to end."""
     resolved = shutil.which("tmux")
@@ -260,7 +247,7 @@ async def test_absolute_executable_path(
     async def in_pane() -> bool:
         return "in-pane" in await session.capture_output()
 
-    await wait_until(in_pane, description="the pane showing a sent command's output")
+    await waiting.wait_until(in_pane, description="the pane showing a sent command's output")
 
     await session.terminate()
     assert isolated_registry.get_session(session.handle_id) is None

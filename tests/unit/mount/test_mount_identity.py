@@ -21,6 +21,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport
+from tests.unit.fakes import tmux_data
 
 OURS = "diavlos-0123456789abcdef0123456789abcdef"
 NEWER = "diavlos-fedcba9876543210fedcba9876543210"
@@ -85,15 +86,11 @@ def _manager(target: Path, tag: str | None) -> tuple[MountManager, SessionRegist
     )
     registry.set_session(
         "handle",
-        {
-            "handle_id": "handle",
-            "host": None,
-            "session_name": "diavlos-test",
-            "workspace": "/workspace",
-            "mounts": [mount.to_dict()],
-            "mount_config": SSHFSConfig(source_host="caller").to_dict(),
-            "session_root": {"path": "/tmp/diavlos-session-handle", "state": "planned"},
-        },
+        tmux_data(
+            "handle",
+            mounts=[mount.to_dict()],
+            mount_config=SSHFSConfig(source_host="caller").to_dict(),
+        ),
         SessionType.TMUX,
     )
     return MountManager(LocalTransport(), registry, "handle"), registry

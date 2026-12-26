@@ -6,11 +6,13 @@ it reached. Mount and forward records hold the same states. Cleanup reads the re
 releases only what they show as acquiring or owned.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import StrEnum
-from typing import NamedTuple, cast
+from typing import NamedTuple, TypeVar, cast
 
 from diavlos.exceptions import DiavlosError, SessionSetupError
+
+_T = TypeVar("_T")
 
 
 class ResourceState(StrEnum):
@@ -102,3 +104,37 @@ def parse_owned_resource(
         msg = f"Invalid persisted {what} state {state!r}"
         raise error_type(msg)
     return OwnedResource(locator, ResourceState(state))
+
+
+def parse_records(
+    raw: object,
+    decode: Callable[[Mapping[str, object]], _T],
+    noun: str,
+    error_type: type[DiavlosError],
+) -> list[_T]:
+    """Decode each member of a serialized ownership collection, in order.
+
+    Args:
+        raw: The serialized collection, or `None` for an unrecorded collection.
+        decode: A function that restores one member from its serialized mapping.
+        noun: The noun for one member in error messages.
+        error_type: The exception raised for a malformed collection.
+
+    Returns:
+        The decoded members.
+
+    Raises:
+        DiavlosError: Of `error_type`, if the collection or a member is malformed.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        msg = f"Registry data requires a list of serialized {noun}s"
+        raise error_type(msg)
+    members: list[_T] = []
+    for item in cast("list[object]", raw):
+        if not isinstance(item, Mapping):
+            msg = f"Each recorded {noun} must be a serialized resolved {noun}"
+            raise error_type(msg)
+        members.append(decode(cast("Mapping[str, object]", item)))
+    return members

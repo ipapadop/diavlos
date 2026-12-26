@@ -3,7 +3,7 @@
 
 import asyncio
 from pathlib import Path
-from typing import Any, Never
+from typing import Never
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -234,11 +234,9 @@ async def test_create_registry_failure_cleanup(
         SessionType.TMUX,
     )
 
-    def fail_set_session(*args, **kwargs) -> None:
-        msg = "registry write failed"
-        raise OSError(msg)
-
-    monkeypatch.setattr(registry, "set_session", fail_set_session)
+    monkeypatch.setattr(
+        registry, "set_session", MagicMock(side_effect=OSError("registry write failed"))
+    )
     mock_transport.run.return_value = "1"
 
     with (
@@ -448,11 +446,9 @@ async def test_registry_failure_prevents_mutation(
     transport.run.return_value = "1"
     monkeypatch.setattr("diavlos.session.lifecycle.MountManager", RecordingMountManager)
 
-    def fail_set_session(*args: Any, **kwargs: Any) -> None:
-        msg = "registry unavailable"
-        raise OSError(msg)
-
-    monkeypatch.setattr(registry, "set_session", fail_set_session)
+    monkeypatch.setattr(
+        registry, "set_session", MagicMock(side_effect=OSError("registry unavailable"))
+    )
 
     with (
         patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"),

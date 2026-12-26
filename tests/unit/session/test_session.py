@@ -368,7 +368,7 @@ async def test_manifest_sync_is_concurrent(tmp_path) -> None:
 
 async def test_manifest_worker_limit(tmp_path) -> None:
     """A worker limit bounds concurrency, so overlapping transfers cannot all meet."""
-    session = BarrierSyncSession(transfers=3, timeout=0.5)
+    session = BarrierSyncSession(transfers=3, timeout=0.05)
 
     with pytest.raises(BatchSyncError) as excinfo:
         await session.sync_from_manifest(str(_manifest(tmp_path, 3)), max_workers=1)

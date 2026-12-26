@@ -193,7 +193,7 @@ def test_cancel_kills_stubborn_child(
     _wait_until(lambda: child.exists() and child.read_text())
 
     started = time.monotonic()
-    assert _sh(cancel_command(paths, 1)) == ""
+    assert _sh(cancel_command(paths, 0)) == ""
 
     assert time.monotonic() - started < 5
     assert _probe(paths)[:3] == ["gone", "1", "-"]

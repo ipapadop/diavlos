@@ -27,6 +27,29 @@ def add_finalizer(
     request.getfixturevalue("await_finalizers").append(finalizer)
 
 
+def tmux_names(request: pytest.FixtureRequest, transport: Transport) -> tuple[str, str]:
+    """Return a new session name and workspace, which are removed after the test."""
+    token = uuid.uuid4().hex
+    session_name = f"diavlos-{token}"
+    workspace = f"/tmp/diavlos-integration-{token}"
+
+    async def cleanup() -> None:
+        with suppress(Exception):
+            await transport.run(f"tmux kill-session -t ={session_name}")
+        with suppress(Exception):
+            await transport.run(f"rm -rf -- {workspace}")
+
+    add_finalizer(request, cleanup)
+    return session_name, workspace
+
+
+def free_port() -> int:
+    """Return a port nothing is listening on right now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
 def probe_ssh_command(host: str, command: str, capability: str) -> None:
     try:
         probe = subprocess.run(

@@ -369,11 +369,7 @@ class Runtime(ABC):
             SessionSetupError: If the recorded ownership metadata or stop timeout is malformed, or
                 the runtime can't be inspected.
         """
-        raw_runtime = data.get("runtime")
-        if raw_runtime is None:
-            runtime = OwnedResource(cls.recorded_locator(data), ResourceState.OWNED)
-        else:
-            runtime = parse_owned_resource(raw_runtime, cls.locator_key, cls.label)
+        runtime = cls._recorded_runtime(data)
         if runtime.state is ResourceState.RELEASED:
             return
         if runtime.needs_release:
@@ -392,6 +388,21 @@ class Runtime(ABC):
                         handle_id,
                     )
         cls.persist(registry, handle_id, runtime.released())
+
+    @classmethod
+    def _recorded_runtime(cls, data: dict[str, Any]) -> OwnedResource:
+        """Return the runtime in session data, which counts as owned without a `runtime` field.
+
+        Args:
+            data: The session data from the registry record.
+
+        Raises:
+            SessionSetupError: If the recorded ownership metadata is malformed.
+        """
+        raw = data.get("runtime")
+        if raw is None:
+            return OwnedResource(cls.recorded_locator(data), ResourceState.OWNED)
+        return parse_owned_resource(raw, cls.locator_key, cls.label)
 
     @classmethod
     def own_processes_command(cls, pattern: str) -> str:
@@ -464,11 +475,7 @@ class Runtime(ABC):
             SessionSetupError: If the recorded ownership metadata is malformed; nothing runs.
             TransportError: If the processes can't be looked up.
         """
-        raw_runtime = data.get("runtime")
-        if (
-            raw_runtime is not None
-            and not parse_owned_resource(raw_runtime, cls.locator_key, cls.label).needs_release
-        ):
+        if not cls._recorded_runtime(data).needs_release:
             return []
         return await cls._find_process_sessions(data, transport)
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fakes shared by the tmux and dtach session tests."""
+"""Fakes shared by the session tests."""
 
 import re
 from collections.abc import Sequence
@@ -44,8 +44,7 @@ class RecordingMountManager:
 
     release_error: Exception | None = None
 
-    def __init__(self, _transport, registry: SessionRegistry, handle_id: str, **_) -> None:
-        assert isinstance(registry, EventRegistry)
+    def __init__(self, _transport, registry: Any, handle_id: str, **_) -> None:
         self.registry = registry
         self.handle_id = handle_id
         self.events = registry.events

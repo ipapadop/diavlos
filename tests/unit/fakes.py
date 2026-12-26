@@ -36,11 +36,16 @@ class ScriptedTransport:
         if "__DIAVLOS_TMUX_PRESENT__" in rendered:
             if self.probe_error is not None:
                 raise self.probe_error
-            return "__DIAVLOS_TMUX_PRESENT__" if self.tmux_present else "__DIAVLOS_TMUX_ABSENT__"
+            present = self._present(rendered)
+            return "__DIAVLOS_TMUX_PRESENT__" if present else "__DIAVLOS_TMUX_ABSENT__"
         if "kill-session" in rendered and self.kill_error is not None:
             raise self.kill_error
         self.commands.append(rendered)
         return ""
+
+    def _present(self, probe: str) -> bool:
+        """Answer a presence probe that doesn't fail."""
+        return self.tmux_present
 
 
 class PerSessionTransport(ScriptedTransport):
@@ -52,22 +57,12 @@ class PerSessionTransport(ScriptedTransport):
         self.probes = 0
         self.fail_probes_after: int | None = None
 
-    async def run(self, command: str | Command) -> str:
-        rendered = command.render() if isinstance(command, Command) else command
-        if "__DIAVLOS_TMUX_PRESENT__" in rendered:
-            self.probes += 1
-            if self.probe_error is not None:
-                raise self.probe_error
-            if self.fail_probes_after is not None and self.probes > self.fail_probes_after:
-                msg = "ssh down"
-                raise TransportError(msg)
-            name = rendered.split("-t =", 1)[1].split(":", 1)[0]
-            present = name in self.present
-            return "__DIAVLOS_TMUX_PRESENT__" if present else "__DIAVLOS_TMUX_ABSENT__"
-        if "kill-session" in rendered and self.kill_error is not None:
-            raise self.kill_error
-        self.commands.append(rendered)
-        return ""
+    def _present(self, probe: str) -> bool:
+        self.probes += 1
+        if self.fail_probes_after is not None and self.probes > self.fail_probes_after:
+            msg = "ssh down"
+            raise TransportError(msg)
+        return probe.split("-t =", 1)[1].split(":", 1)[0] in self.present
 
 
 def registry_mock(**configure: Any) -> MagicMock:

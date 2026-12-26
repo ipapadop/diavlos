@@ -20,34 +20,10 @@ from diavlos.registry.resources import ResourceState
 from diavlos.runtime.docker import DockerRuntime
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
+from tests.unit.fakes import tmux_data
+from tests.unit.forward.fakes import MasterRunner
 
 GATEWAY = "172.17.0.1"
-
-
-class MasterRunner:
-    """Caller-side runner that answers SSH commands the way a master would."""
-
-    def __init__(self) -> None:
-        self.commands: list[str] = []
-        self.alive: set[str] = set()
-
-    async def run(self, command: Any) -> str:
-        rendered = str(command)
-        self.commands.append(rendered)
-        control = rendered.split(" -S ", 1)[1].split(" ", 1)[0] if " -S " in rendered else ""
-        if " -M " in rendered:
-            self.alive.add(control)
-        elif "-O check" in rendered and control not in self.alive:
-            msg = "no master"
-            raise TransportError(msg)
-        elif "-O exit" in rendered:
-            self.alive.discard(control)
-        elif "-O forward" in rendered and ":0:" in rendered:
-            return "40621\n"
-        return ""
-
-    def matching(self, fragment: str) -> list[str]:
-        return [command for command in self.commands if fragment in command]
 
 
 @pytest.fixture
@@ -401,14 +377,7 @@ async def test_interrupted_creation_cleanup(
     )
     registry.set_session(
         "h",
-        {
-            "handle_id": "h",
-            "host": "user@host",
-            "session_name": "diavlos-h",
-            "workspace": "/w",
-            "reverse_forwards": [forward.to_dict()],
-            "session_root": {"path": "/tmp/diavlos-session-h", "state": "planned"},
-        },
+        tmux_data(host="user@host", reverse_forwards=[forward.to_dict()]),
         SessionType.TMUX,
         state=SessionRecordState.CREATING,
     )

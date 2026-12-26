@@ -191,7 +191,6 @@ class MountManager:
 
         async with self._lock:
             processed: list[int] = []
-            acquired: set[int] = set()
             handle_directory_claimed = False
             try:
                 self._persist_mounts(mounts)
@@ -225,27 +224,19 @@ class MountManager:
                 if late:
                     await self._claim_late_directory()
 
-                await self._mount_each(mounts, range(len(mounts)), processed, acquired)
+                await self._mount_each(mounts, range(len(mounts)), processed)
             except (Exception, asyncio.CancelledError) as exc:
-                if was_abandoned(exc):
-                    self._log_abandoned()
-                    raise
-                failures: list[dict[str, object]] = []
 
-                async def roll_back() -> None:
+                async def roll_back(failures: list[dict[str, object]]) -> None:
                     """Release the mounts, then the directories they were made in."""
-                    await self._rollback_prepare(mounts, processed, acquired, failures)
+                    await self._rollback_prepare(mounts, processed, failures)
                     if late:
                         await self._release_late_directory(failures)
                     if handle_directory_claimed:
                         await self._release_handle_directory(failures)
 
-                await self._settle_rollback(exc, roll_back(), failures)
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
-                cleanup_error = _rollback_error(failures)
                 msg = f"Could not prepare mounts for session {self.handle_id!r}: {exc}"
-                raise MountSetupError(msg, cleanup_error=cleanup_error) from exc
+                raise await self._rolled_back(exc, roll_back, msg) from exc
             self._log_mounted(mounts)
             return mounts
 
@@ -292,11 +283,7 @@ class MountManager:
             elif config is not None and config != recorded:
                 msg = "This session already mounts with a different SSHFSConfig"
                 raise MountConfigurationError(msg)
-            mounts = (
-                resolve(specs)
-                if resolve is not None
-                else [ResolvedMount(spec, spec.target_path) for spec in specs]
-            )
+            mounts = resolve(specs) if resolve is not None else self._resolve(specs, staged=False)
             if first_config is not None:
                 # Recorded only once the mounts are accepted, so a refused first mount
                 # leaves no configuration behind.
@@ -499,6 +486,11 @@ class MountManager:
         """
         return self.registry.resource_lock(self.handle_id)
 
+    def _recorded(self, field: str) -> object:
+        """Return one field of the session's data, or `None` if it isn't recorded."""
+        record = self.registry.get_session(self.handle_id)
+        return None if record is None else record["data"].get(field)
+
     def _recorded_config(self) -> SSHFSConfig | None:
         """Return the SSHFS configuration the record holds, if any.
 
@@ -508,8 +500,7 @@ class MountManager:
         Raises:
             MountConfigurationError: If the recorded configuration is malformed.
         """
-        record = self.registry.get_session(self.handle_id)
-        config_data = record["data"].get("mount_config") if record is not None else None
+        config_data = self._recorded("mount_config")
         if config_data is None:
             return None
         if not isinstance(config_data, Mapping):
@@ -579,22 +570,17 @@ class MountManager:
         current = [*existing, *mounts]
         first = len(existing)
         processed: list[int] = []
-        acquired: set[int] = set()
         try:
             self._persist_mounts(current)
             await self._mount_provider().check_capabilities()
             await self._claim_targets(current, range(first, len(current)))
             self._persist_mounts(current)
-            await self._mount_each(current, range(first, len(current)), processed, acquired)
+            await self._mount_each(current, range(first, len(current)), processed)
         except (Exception, asyncio.CancelledError) as exc:
-            if was_abandoned(exc):
-                self._log_abandoned()
-                raise
-            failures: list[dict[str, object]] = []
 
-            async def roll_back() -> None:
+            async def roll_back(failures: list[dict[str, object]]) -> None:
                 """Release the new mounts, and stop recording the ones that are gone."""
-                await self._rollback_prepare(current, processed, acquired, failures)
+                await self._rollback_prepare(current, processed, failures)
                 # A mount whose release failed stays recorded, so the session still owns it.
                 self._persist_mounts(
                     [
@@ -604,31 +590,39 @@ class MountManager:
                     ],
                 )
 
-            await self._settle_rollback(exc, roll_back(), failures)
-            if isinstance(exc, asyncio.CancelledError):
-                raise
-            cleanup_error = _rollback_error(failures)
             msg = f"Could not add mounts to session {self.handle_id!r}: {exc}"
-            raise MountSetupError(msg, cleanup_error=cleanup_error) from exc
+            raise await self._rolled_back(exc, roll_back, msg) from exc
         self._log_mounted(current[first:])
         return current[first:]
 
-    async def _settle_rollback(
-        self, error: BaseException, rollback: Awaitable[None], failures: list[dict[str, object]]
-    ) -> None:
-        """Run the rollback of a failed setup to its end.
+    async def _rolled_back(
+        self,
+        error: BaseException,
+        roll_back: Callable[[list[dict[str, object]]], Awaitable[None]],
+        message: str,
+    ) -> MountSetupError:
+        """Roll back a failed setup to its end, and return the error that reports it.
 
         If the setup or this rollback is cancelled, what the rollback couldn't release is
         logged, because the cancellation that is raised doesn't tell.
 
         Args:
-            error: The exception that ended the setup.
-            rollback: An awaitable that releases what the setup made.
-            failures: The cleanup failure records that the rollback appends to.
+            error: The exception that ended the setup. A cancellation is raised again, without a
+                rollback if the step it interrupted may still take effect.
+            roll_back: A function that releases what the setup made, and appends a cleanup failure
+                record to its argument for anything that couldn't be released.
+            message: The message of the error.
+
+        Returns:
+            The error for the caller to raise, with any failure of the rollback.
         """
+        if was_abandoned(error):
+            self._log_abandoned()
+            raise error
+        failures: list[dict[str, object]] = []
         cancelled = isinstance(error, asyncio.CancelledError)
         try:
-            await settled(releasing(rollback))
+            await settled(releasing(roll_back(failures)))
         except asyncio.CancelledError as exc:
             cancelled = True
             if was_abandoned(exc):
@@ -637,7 +631,7 @@ class MountManager:
         except Exception as exc:
             if not cancelled:
                 raise
-            # The caller raises the cancellation, which this error must not replace.
+            # The cancellation is raised below, and this error must not replace it.
             logger.warning(
                 "Session %r: could not finish rolling back its mounts: %s",
                 self.handle_id,
@@ -652,6 +646,12 @@ class MountManager:
                     failure["locator"],
                     type(failure["error"]).__name__,
                 )
+        if cancelled:
+            raise error
+        cleanup_error = (
+            MountCleanupError("Mount setup rollback was incomplete", failures) if failures else None
+        )
+        return MountSetupError(message, cleanup_error=cleanup_error)
 
     def _log_abandoned(self) -> None:
         """Log that a cancelled setup leaves its records, since a step wasn't waited for."""
@@ -755,7 +755,6 @@ class MountManager:
         mounts: list[ResolvedMount],
         indices: Iterable[int],
         processed: list[int],
-        acquired: set[int],
     ) -> None:
         """Mount each chosen mount in order, recording it before and after.
 
@@ -763,7 +762,6 @@ class MountManager:
             mounts: Every mount in the record, updated in place.
             indices: The positions in `mounts` to mount.
             processed: The positions this call started on, appended to for rollback.
-            acquired: The positions this call mounted, added to for rollback.
         """
         for index in indices:
             mounts[index] = self._next_attempt(mounts[index])
@@ -774,7 +772,6 @@ class MountManager:
             # A mount that a cancellation stopped waiting for could still be made on the
             # destination, after a release has looked for it.
             await settled(self._mount_provider().mount(mounts[index]))
-            acquired.add(index)
             mounts[index] = replace(mounts[index], state=ResourceState.OWNED)
             self._persist_mounts(mounts)
 
@@ -1014,7 +1011,6 @@ class MountManager:
         self,
         mounts: list[ResolvedMount],
         processed: Sequence[int],
-        acquired: set[int],
         failures: list[dict[str, object]],
     ) -> None:
         """Release the mounts that a failed setup attempt started to make.
@@ -1022,7 +1018,6 @@ class MountManager:
         Args:
             mounts: The mounts being set up, updated in place as they are released.
             processed: The indices of mounts the attempt started on, in order.
-            acquired: The indices of mounts this attempt successfully mounted.
             failures: The cleanup failure records, appended to for each mount that couldn't be
                 released.
         """
@@ -1030,7 +1025,9 @@ class MountManager:
         for index in reversed(processed):
             mount = mounts[index]
             try:
-                await self._release_mount(provider, mount, known_mounted=index in acquired)
+                await self._release_mount(
+                    provider, mount, known_mounted=mount.state is ResourceState.OWNED
+                )
                 mounts[index] = replace(mount, state=ResourceState.RELEASED)
                 self._persist_mounts(mounts)
             except Exception as exc:
@@ -1070,37 +1067,24 @@ class MountManager:
             return
         await self._require_recovery_empty(mount.host_path)
 
-    def _reconcile_healthy(
-        self,
-        mounts: list[ResolvedMount],
-        index: int,
-    ) -> None:
-        """Resolve ownership state after a healthy mount observation.
+    def _reconcile_healthy(self, mounts: list[ResolvedMount], index: int) -> None:
+        """Record a healthy mount as owned, if an interrupted setup left it unfinished.
 
         Args:
-            mounts: The mounts being reconciled, updated in place.
+            mounts: The mounts being reconciled, updated in place. Each is owned or unfinished,
+                because `_drop_interrupted` keeps no other.
             index: The index of the healthy mount.
-
-        Raises:
-            MountRecoveryError: If a healthy mount conflicts with its recorded state.
         """
         mount = mounts[index]
         if mount.state is ResourceState.OWNED:
             return
-        if mount.state.unfinished:
-            mounts[index] = replace(mount, state=ResourceState.OWNED)
-            self._persist_mounts(mounts)
-            logger.debug(
-                "Session %r: adopted the healthy mount at %r left by an interrupted setup",
-                self.handle_id,
-                mount.host_path,
-            )
-            return
-        msg = (
-            f"Healthy mount at {mount.host_path!r} conflicts with "
-            f"{mount.state.value!r} ownership state"
+        mounts[index] = replace(mount, state=ResourceState.OWNED)
+        self._persist_mounts(mounts)
+        logger.debug(
+            "Session %r: adopted the healthy mount at %r left by an interrupted setup",
+            self.handle_id,
+            mount.host_path,
         )
-        raise MountRecoveryError(msg)
 
     def _persist_mounts(self, mounts: Sequence[ResolvedMount]) -> None:
         """Persist the complete mount state sequence atomically through the registry.
@@ -1165,8 +1149,7 @@ class MountManager:
         Args:
             failures: The cleanup failure records, appended to on failure.
         """
-        record = self.registry.get_session(self.handle_id)
-        raw_late = record["data"].get(self._LATE_DIRECTORY_FIELD) if record is not None else None
+        raw_late = self._recorded(self._LATE_DIRECTORY_FIELD)
         if raw_late is None:
             return
         path = self.late_directory
@@ -1197,10 +1180,7 @@ class MountManager:
         Args:
             failures: The cleanup failure records, appended to on failure.
         """
-        record = self.registry.get_session(self.handle_id)
-        if record is None:
-            return
-        raw_handle = record["data"].get(self._HANDLE_DIRECTORY_FIELD)
+        raw_handle = self._recorded(self._HANDLE_DIRECTORY_FIELD)
         if raw_handle is None:
             return
 
@@ -1294,10 +1274,3 @@ class MountManager:
             msg = "Planned mount handle directory cannot already be Diavlos-created"
             raise MountConfigurationError(msg)
         return False
-
-
-def _rollback_error(failures: list[dict[str, object]]) -> MountCleanupError | None:
-    """Return the error naming what a rollback couldn't release, or `None` if nothing."""
-    if not failures:
-        return None
-    return MountCleanupError("Mount setup rollback was incomplete", failures)

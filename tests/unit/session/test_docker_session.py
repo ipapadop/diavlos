@@ -52,6 +52,8 @@ from diavlos.runtime.docker_network import ContainerNetwork
 from diavlos.transport import LocalTransport, SSHTransport, Transport
 from diavlos.transport.releasing import release_time_limit
 from tests.unit.fakes import registry_mock
+from tests.unit.forward.fakes import MasterRunner
+from tests.unit.session.fakes import RecordingMountManager
 
 
 def test_session_init() -> None:
@@ -213,11 +215,9 @@ async def test_create_records_first(
         SessionType.DOCKER,
     )
 
-    def fail_set_session(*args, **kwargs) -> None:
-        msg = "registry write failed"
-        raise OSError(msg)
-
-    monkeypatch.setattr(registry, "set_session", fail_set_session)
+    monkeypatch.setattr(
+        registry, "set_session", MagicMock(side_effect=OSError("registry write failed"))
+    )
     container.remove.side_effect = RuntimeError("container cleanup failed")
     client.close.side_effect = RuntimeError("client cleanup failed")
 
@@ -487,28 +487,12 @@ class EventRegistry(SessionRegistry):
         self.provider = RecordingProvider(self.events)
 
 
-class RecordingMountManager:
+class RecordingDockerMountManager(RecordingMountManager):
     """Session-level fake exposing Docker mount orchestration events."""
 
-    def __init__(
-        self, _transport: Any, registry: SessionRegistry, handle_id: str, **_: Any
-    ) -> None:
-        assert isinstance(registry, EventRegistry)
-        self.registry = registry
-        self.handle_id = handle_id
-        self.events = registry.events
+    def __init__(self, transport: Any, registry: Any, handle_id: str, **_: Any) -> None:
+        super().__init__(transport, registry, handle_id)
         self.provider = registry.provider
-
-    @staticmethod
-    def validate_specs(_specs: Sequence[MountSpec]) -> None:
-        """Accept typed declarations in these tests."""
-
-    @property
-    def items(self) -> list[ResolvedMount]:
-        """Read the recorded mounts, like the real manager."""
-        record = self.registry.get_session(self.handle_id)
-        raw_mounts = (record["data"].get("mounts") if record is not None else None) or []
-        return [ResolvedMount.from_dict(raw_mount) for raw_mount in raw_mounts]
 
     @property
     def late_directory(self) -> str:
@@ -545,13 +529,6 @@ class RecordingMountManager:
         )
         return mounts
 
-    async def reconcile(self) -> list[ResolvedMount]:
-        """Expose reconciliation on rebuild."""
-        mounts = self.items
-        if mounts:
-            self.events.append("reconcile")
-        return mounts
-
     async def release_all(self) -> None:
         """Expose mount release after the container is removed."""
         self.events.append("unmount")
@@ -574,7 +551,7 @@ def mounted_docker(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, EventReg
         "diavlos.session.docker_session.MountManager",
         "diavlos.session.session.MountManager",
     ):
-        monkeypatch.setattr(target, RecordingMountManager)
+        monkeypatch.setattr(target, RecordingDockerMountManager)
     return client, registry
 
 
@@ -1404,27 +1381,6 @@ async def test_rejected_mount_keeps_record() -> None:
     assert "mounts" not in data
 
 
-class StatefulRunner:
-    """Caller-side runner whose SSH masters live until they are told to exit."""
-
-    def __init__(self, live: Sequence[str] = ()) -> None:
-        self.commands: list[str] = []
-        self.live = set(live)
-
-    async def run(self, command: str) -> str:
-        self.commands.append(command)
-        words = command.split()
-        control_path = words[words.index("-S") + 1]
-        if "-O" not in words:
-            self.live.add(control_path)
-        elif words[words.index("-O") + 1] == "exit":
-            self.live.discard(control_path)
-        elif control_path not in self.live:
-            msg = "no master"
-            raise TransportError(msg)
-        return ""
-
-
 def _tunnelled(connect_host: str, connect_port: int) -> ResolvedForward:
     return ResolvedForward(
         ForwardSpec(remote_port=80),
@@ -1460,7 +1416,7 @@ async def test_reconcile_moves_changed_tunnel(
     moved: tuple[str, int],
 ) -> None:
     """A restarted container can come back elsewhere, while its old tunnel looks healthy."""
-    runner = StatefulRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data("h", {"forwards": [_tunnelled(*recorded).to_dict()]})
@@ -1486,7 +1442,7 @@ async def test_reconcile_keeps_unmoved_tunnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reconcile leaves a tunnel whose target did not move."""
-    runner = StatefulRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data(
@@ -1541,7 +1497,7 @@ async def test_reconcile_stopped_container(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A stopped container still exists, but publishes no port and has no address."""
-    runner = StatefulRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data(

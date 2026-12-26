@@ -617,19 +617,15 @@ class Session(ABC):
             record = self.registry.get_session(self.handle_id)
             data = self.runtime_data() if record is None else record["data"]
 
-            async def release_runtime() -> None:
-                """Release the runtime, and the processes that outlive it unless kept."""
-                if kill_children:
-                    await self._release_with_children(
-                        self.handle_id,
-                        data,
-                        self.transport,
-                        self.registry,
-                        partial(self._release_runtime, data),
-                    )
-                else:
-                    self._record_process_sessions(self.registry, self.handle_id, None)
-                    await self._release_runtime(data)
+            release_runtime = partial(
+                self._release_with_children,
+                self.handle_id,
+                data,
+                self.transport,
+                self.registry,
+                partial(self._release_runtime, data),
+                kill_children=kill_children,
+            )
 
             if record is None:
                 # No record to transition or delete, but the runtime and root may still exist.
@@ -652,8 +648,10 @@ class Session(ABC):
         transport: Transport,
         registry: SessionRegistry,
         release_runtime: Callable[[], Awaitable[None]],
+        *,
+        kill_children: bool = True,
     ) -> None:
-        """Release a runtime, then kill the processes that outlived it.
+        """Release a runtime, then kill the processes that outlived it unless they are kept.
 
         The record names the processes before the runtime is released, so that a retry can
         find them. Before they are known it already says, with `processes_to_kill()`, that they are
@@ -665,7 +663,13 @@ class Session(ABC):
             transport: The transport used to find and kill the processes.
             registry: The registry that may hold a record of the session.
             release_runtime: A callback releasing the runtime.
+            kill_children: `True` to kill the processes; `False` to leave them running, also on a
+                retry.
         """
+        if not kill_children:
+            cls._record_process_sessions(registry, handle_id, None)
+            await release_runtime()
+            return
         record = registry.get_session(handle_id)
         raw = (data if record is None else record["data"]).get(PROCESS_SESSIONS_FIELD)
         recorded = ProcessSessions() if raw is None else ProcessSessions.from_record(raw)
@@ -776,39 +780,31 @@ class Session(ABC):
                 SessionRoot(transport, registry, handle_id),
             )
 
-            async def release_runtime() -> None:
-                """Release the runtime this record names."""
-                await cls.runtime_class.release(transport, registry, handle_id, data)
-
+            release_runtime = partial(
+                cls.runtime_class.release, transport, registry, handle_id, data
+            )
             if record["state"] == SessionRecordState.CREATING:
                 await lifecycle.rollback_creation(handle_id, release_runtime)
-            elif not kill_children:
-
-                async def release_only_runtime() -> None:
-                    """Release the runtime, so that a retry leaves the processes too."""
-                    cls._record_process_sessions(registry, handle_id, None)
-                    await release_runtime()
-
-                await lifecycle.terminate(handle_id, release_only_runtime)
-            elif (
+                return
+            if (
                 record["state"] == SessionRecordState.CLEANUP_PENDING
                 and data.get(PROCESS_SESSIONS_FIELD) is None
             ):
                 # The caller chose to keep child processes, or a creation was rolled back.
-                await lifecycle.terminate(handle_id, release_runtime)
-            else:
-                await lifecycle.terminate(
+                kill_children = False
+            await lifecycle.terminate(
+                handle_id,
+                partial(
+                    cls._release_with_children,
                     handle_id,
-                    partial(
-                        cls._release_with_children,
-                        handle_id,
-                        data,
-                        transport,
-                        registry,
-                        release_runtime,
-                    ),
-                    processes_to_kill(),
-                )
+                    data,
+                    transport,
+                    registry,
+                    release_runtime,
+                    kill_children=kill_children,
+                ),
+                processes_to_kill() if kill_children else None,
+            )
 
     async def sync_from_manifest(
         self,

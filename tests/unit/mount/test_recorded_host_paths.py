@@ -13,6 +13,7 @@ from diavlos.mount.provider import MountProvider
 from diavlos.registry import SessionRegistry
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
+from tests.unit.fakes import tmux_data
 
 STAGING = "/tmp/diavlos-session-handle/mounts"
 TAG = "diavlos-" + "a" * 32
@@ -69,15 +70,11 @@ def _registry(mounts: list[dict[str, object]]) -> SessionRegistry:
     registry = SessionRegistry()
     registry.set_session(
         "handle",
-        {
-            "handle_id": "handle",
-            "host": None,
-            "session_name": "diavlos-test",
-            "workspace": "/workspace",
-            "mounts": mounts,
-            "mount_config": SSHFSConfig(source_host="caller").to_dict(),
-            "session_root": {"path": "/tmp/diavlos-session-handle", "state": "planned"},
-        },
+        tmux_data(
+            "handle",
+            mounts=mounts,
+            mount_config=SSHFSConfig(source_host="caller").to_dict(),
+        ),
         SessionType.TMUX,
     )
     return registry

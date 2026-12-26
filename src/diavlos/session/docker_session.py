@@ -866,7 +866,9 @@ class DockerSession(Session):
             f"mv -- {shlex.quote(str(staging))} {renamed} 2>/dev/null; "
             f"if copy_pid=$(cat {running} 2>/dev/null); then "
             'kill "$copy_pid" 2>/dev/null; copy_polls=0; '
-            f'while [ -e {running} ] && [ "$copy_polls" -lt 50 ]; do '
+            # The shell that removes the file can die before it does, so the copy counts too.
+            f'while [ -e {running} ] && kill -0 "$copy_pid" 2>/dev/null && '
+            '[ "$copy_polls" -lt 50 ]; do '
             "sleep 0.1; copy_polls=$((copy_polls + 1)); "
             'if [ "$copy_polls" -eq 20 ]; then kill -KILL "$copy_pid" 2>/dev/null; fi; '
             f"done; fi; {remove} {renamed} {running}"

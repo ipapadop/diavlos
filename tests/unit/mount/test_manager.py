@@ -27,7 +27,7 @@ from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import cancelled_during
+from tests.unit.fakes import cancelled_during, tmux_data
 
 SSHFS_CONFIG = SSHFSConfig(source_host="caller")
 TAGS = ("diavlos-" + "0" * 32, "diavlos-" + "1" * 32)
@@ -193,14 +193,7 @@ def make_registry(tmp_path: Path, *, handle_id: str = "handle") -> SessionRegist
     registry = SessionRegistry()
     registry.set_session(
         handle_id,
-        {
-            "handle_id": handle_id,
-            "host": None,
-            "session_name": "diavlos-test",
-            "workspace": "/workspace",
-            "mounts": [],
-            "session_root": {"path": f"/tmp/diavlos-session-{handle_id}", "state": "planned"},
-        },
+        tmux_data(handle_id, mounts=[]),
         SessionType.TMUX,
         state=SessionRecordState.CREATING,
     )

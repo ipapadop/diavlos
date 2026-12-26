@@ -19,7 +19,7 @@ from diavlos.exceptions import SessionSetupError, SessionStateError
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
-from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
+from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_root import DTACH_DIRECTORY, session_root_path
 from diavlos.session_type import SessionType
@@ -333,7 +333,7 @@ class DtachRuntime(Runtime):
             transport: The transport used to reach the runtime.
             registry: The registry holding the session record.
             handle_id: The owning session handle.
-            data: The session data to use if the registry holds no record for the handle.
+            data: The session data from the registry record.
 
         Raises:
             SessionSetupError: If the recorded ownership metadata is malformed or names a
@@ -342,23 +342,15 @@ class DtachRuntime(Runtime):
             TransportError: If the process can't be probed or killed, or the directory can't be
                 removed.
         """
-        record = registry.get_session(handle_id)
-        recorded = record["data"] if record is not None else data
         socket = cls.session_paths(handle_id, keep_log=False).socket
-        raw_runtime = recorded.get("runtime")
-        process = (
-            OwnedResource(socket, ResourceState.OWNED)
-            if raw_runtime is None
-            else parse_owned_resource(raw_runtime, cls.locator_key, cls.label)
-        )
+        process = cls._recorded_runtime(data)
         if process.locator != socket:
             msg = (
                 f"Recorded dtach socket {process.locator!r} is not {socket!r}, the path "
                 f"derived from handle {handle_id!r}"
             )
             raise SessionSetupError(msg)
-        located = recorded | {"runtime": process.to_dict(cls.locator_key)}
-        await super().release(transport, registry, handle_id, located)
+        await super().release(transport, registry, handle_id, data)
         # A planned process means creation stopped before it made the dtach directory.
         if process.state is not ResourceState.PLANNED:
             await transport.run(cls._remove_root_command(handle_id))

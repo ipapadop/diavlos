@@ -3,7 +3,6 @@ import contextlib
 import os
 import shlex
 import shutil
-import socket
 import socketserver
 import subprocess
 import threading
@@ -18,7 +17,6 @@ import pytest
 from diavlos.mount import SSHFSConfig
 from diavlos.registry import SessionRegistry
 from diavlos.transport import LocalTransport, SSHTransport
-from tests import waiting
 
 from . import support
 
@@ -31,11 +29,6 @@ async def await_finalizers() -> AsyncIterator[list[Callable[[], Awaitable[object
     async with contextlib.AsyncExitStack() as stack:
         for finalizer in finalizers:
             stack.push_async_callback(finalizer)
-
-
-@pytest.fixture
-def wait_until() -> Callable[..., Awaitable[None]]:
-    return waiting.wait_until
 
 
 @pytest.fixture
@@ -105,9 +98,7 @@ def ssh_config_forward(
     The session's own transport keeps the plain `ssh`, so only Diavlos's tunnels read the
     test config; `~/.ssh/config` is included, never edited.
     """
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = int(probe.getsockname()[1])
+    port = support.free_port()
     config = tmp_path / "ssh_config"
     config.write_text(
         f"Host *\n    LocalForward 127.0.0.1:{port} 127.0.0.1:22\n    Include ~/.ssh/config\n"

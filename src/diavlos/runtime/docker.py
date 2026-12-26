@@ -19,7 +19,7 @@ from diavlos.exceptions import SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
-from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
+from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
@@ -413,32 +413,35 @@ class DockerRuntime(Runtime):
                 `STOP_TIMEOUT_SECONDS`.
         """
 
-        def remove() -> None:
+        def find() -> Container | None:
             try:
-                container = connection.containers.get(locator)
+                return connection.containers.get(locator)
             except NotFound:
                 logger.debug("Container %r is already gone", locator)
-                return
-            remove_container(
-                container, STOP_TIMEOUT_SECONDS if stop_timeout is None else stop_timeout
-            )
+                return None
 
-        await cls._settle_removal(remove, stop_timeout)
+        await cls._remove(find, stop_timeout)
 
     @staticmethod
-    async def _settle_removal(remove: Callable[[], None], stop_timeout: int | None) -> None:
-        """Remove a container, letting the removal end if the caller is cancelled.
+    async def _remove(find: Callable[[], Container | None], stop_timeout: int | None) -> None:
+        """Stop and remove a container, letting the removal end if the caller is cancelled.
 
         A removal left running can make a retry of the release fail while it lasts. Still, a
         cancelled caller waits only for the stop timeout and `SETTLE_SECONDS`, because the SDK
         may wait very long for a host that stopped answering.
 
         Args:
-            remove: A blocking call that stops and removes the container.
+            find: A blocking call that returns the container, or `None` if there is none to remove.
             stop_timeout: The number of seconds the container has to exit on `SIGTERM`; `None` for
                 `STOP_TIMEOUT_SECONDS`.
         """
         seconds = STOP_TIMEOUT_SECONDS if stop_timeout is None else stop_timeout
+
+        def remove() -> None:
+            container = find()
+            if container is not None:
+                remove_container(container, seconds)
+
         await settled(call_in_thread(remove), grace=SETTLE_SECONDS + seconds)
 
     @classmethod
@@ -479,12 +482,8 @@ class DockerRuntime(Runtime):
             SessionSetupError: If the recorded ownership metadata or stop timeout is malformed, or
                 the daemon can't be reached.
         """
-        raw_runtime = data.get("runtime")
-        container_id = str(data.get("container_id", ""))
-        if raw_runtime is None:
-            runtime = OwnedResource(container_id, ResourceState.OWNED)
-        else:
-            runtime = parse_owned_resource(raw_runtime, cls.locator_key, cls.label)
+        runtime = cls._recorded_runtime(data)
+        container_id = cls.recorded_locator(data)
         if runtime.state is ResourceState.RELEASED:
             return
         if runtime.needs_release:
@@ -492,21 +491,16 @@ class DockerRuntime(Runtime):
             # The caller still uses a client it passed in, so only one opened here is closed.
             opened = nullcontext(client) if client is not None else cls.connection(data, transport)
             async with opened as connection:
+                logger.debug(
+                    "Removing container %r of session %r",
+                    container_id or runtime.locator,
+                    handle_id,
+                )
                 if container_id:
-                    logger.debug("Removing container %r of session %r", container_id, handle_id)
                     await cls.kill(connection, container_id, stop_timeout=stop_timeout)
                 else:
-                    grace = STOP_TIMEOUT_SECONDS if stop_timeout is None else stop_timeout
-
-                    def remove_owned() -> None:
-                        container = owned_container(connection, runtime.locator, handle_id)
-                        if container is not None:
-                            logger.debug(
-                                "Removing container %r of session %r", runtime.locator, handle_id
-                            )
-                            remove_container(container, grace)
-
-                    await cls._settle_removal(remove_owned, stop_timeout)
+                    find = partial(owned_container, connection, runtime.locator, handle_id)
+                    await cls._remove(find, stop_timeout)
         cls.persist(registry, handle_id, runtime.released())
 
 
