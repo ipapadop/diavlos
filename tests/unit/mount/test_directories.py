@@ -16,9 +16,7 @@ def directories() -> MountDirectories:
     return MountDirectories(LocalTransport(), "handle")
 
 
-async def test_state_tells_every_kind_of_path_apart(
-    directories: MountDirectories, tmp_path: Path
-) -> None:
+async def test_state_of_each_path_kind(directories: MountDirectories, tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
     (tmp_path / "full").mkdir()
     (tmp_path / "full" / "file").write_text("x")
@@ -42,9 +40,7 @@ async def test_create_makes_one_private_directory(
         await directories.create(str(tmp_path / "missing" / "child"))
 
 
-async def test_remove_owned_removes_only_an_empty_directory(
-    directories: MountDirectories, tmp_path: Path
-) -> None:
+async def test_remove_owned_only_if_empty(directories: MountDirectories, tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
     (tmp_path / "full").mkdir()
     (tmp_path / "full" / "file").write_text("x")
@@ -58,7 +54,9 @@ async def test_remove_owned_removes_only_an_empty_directory(
     assert (tmp_path / "full" / "file").exists()
 
 
-async def test_a_directory_in_the_session_root_is_made_only_once_the_root_is_verified() -> None:
+async def test_directory_needs_verified_root() -> None:
+    """A directory in the session root is made only once the root is verified."""
+
     class Recording(LocalTransport):
         async def run(self, command: str) -> str:
             self.command = command

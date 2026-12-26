@@ -76,14 +76,14 @@ def _record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
     return record["data"]
 
 
-def test_the_socket_fits_a_unix_socket_address_for_the_longest_handle() -> None:
+def test_socket_path_fits() -> None:
     """AF_UNIX paths are limited to 104 bytes on macOS and 108 on Linux."""
     paths = DtachRuntime.session_paths("h" * MAX_HANDLE_ID_LENGTH, keep_log=True)
 
     assert len(paths.socket.encode()) < 104 - 20
 
 
-def test_every_path_is_derived_from_the_handle() -> None:
+def test_paths_derive_from_handle() -> None:
     paths = DtachRuntime.session_paths("handle", keep_log=True)
 
     assert (paths.socket, paths.fifo, paths.log) == (
@@ -94,7 +94,7 @@ def test_every_path_is_derived_from_the_handle() -> None:
     assert DtachRuntime.session_paths("handle", keep_log=False).log is None
 
 
-async def test_two_sessions_get_distinct_private_directories() -> None:
+async def test_sessions_have_own_directories() -> None:
     transport = FakeTransport()
     registry = SessionRegistry()
 
@@ -133,7 +133,7 @@ async def test_a_new_record_names_no_caller_path() -> None:
         "/home/user",
     ],
 )
-async def test_a_forged_record_path_is_refused_before_any_command(path: str) -> None:
+async def test_forged_path_is_refused(path: str) -> None:
     registry = SessionRegistry()
     session = await DtachSession.create(FakeTransport(), registry, workspace="/w")
     data = _record(registry, session.handle_id)
@@ -147,7 +147,8 @@ async def test_a_forged_record_path_is_refused_before_any_command(path: str) -> 
     assert transport.commands == []
 
 
-async def test_status_probes_the_derived_socket_whatever_the_record_says() -> None:
+async def test_status_uses_derived_socket() -> None:
+    """Status probes the derived socket whatever the record says."""
     transport = FakeTransport()
     data = {
         "handle_id": "handle",
@@ -163,7 +164,7 @@ async def test_status_probes_the_derived_socket_whatever_the_record_says() -> No
     assert re.escape(f"{ROOT}-handle/dtach/socket") in transport.commands[0]
 
 
-async def test_a_released_process_keeps_its_directory_for_a_retry() -> None:
+async def test_failed_release_keeps_directory() -> None:
     """A failed kill leaves the directory, so the session is not half removed."""
 
     class FailingKill(FakeTransport):
@@ -186,7 +187,7 @@ async def test_a_released_process_keeps_its_directory_for_a_retry() -> None:
     assert _record(registry, session.handle_id)["runtime"]["state"] == "owned"
 
 
-async def test_a_retried_release_removes_the_directory_again() -> None:
+async def test_retry_removes_directory() -> None:
     """The directory has no state of its own, so a release after the kill still removes it."""
     registry = SessionRegistry()
     session = await DtachSession.create(FakeTransport(), registry, workspace="/w")
@@ -199,7 +200,8 @@ async def test_a_retried_release_removes_the_directory_again() -> None:
     assert transport.commands == [DtachRuntime._remove_root_command(session.handle_id)]
 
 
-async def test_keep_log_tees_into_the_derived_log_and_capture_output_reads_it() -> None:
+async def test_log_is_captured() -> None:
+    """`keep_log` tees into the derived log and `capture_output` reads it."""
     transport = FakeTransport()
     registry = SessionRegistry()
 
@@ -218,14 +220,14 @@ async def test_keep_log_tees_into_the_derived_log_and_capture_output_reads_it() 
     assert rebuilt.log_path == log
 
 
-async def test_capture_output_says_how_to_keep_a_log() -> None:
+async def test_capture_output_without_log() -> None:
     session = await DtachSession.create(FakeTransport(), SessionRegistry(), workspace="/w")
 
     with pytest.raises(SessionExecutionError, match="keep_log=True"):
         await session.capture_output()
 
 
-async def test_the_start_command_uses_the_derived_paths() -> None:
+async def test_start_command_paths() -> None:
     transport = FakeTransport()
 
     session = await DtachSession.create(transport, SessionRegistry(), workspace="/w")
@@ -252,7 +254,8 @@ def local_prefix(local_session_root: Path) -> Path:
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_creation_makes_the_root_directory_fifo_and_log_private(local_prefix: Path) -> None:
+async def test_created_files_are_private(local_prefix: Path) -> None:
+    """Creation makes the root directory FIFO and log private."""
     registry = SessionRegistry()
 
     session = await DtachSession.create(
@@ -273,7 +276,7 @@ async def test_creation_makes_the_root_directory_fifo_and_log_private(local_pref
     assert not session_root.exists()
 
 
-async def test_creation_refuses_a_root_another_user_could_control(local_prefix: Path) -> None:
+async def test_create_refuses_exposed_root(local_prefix: Path) -> None:
     session_root = Path(f"{local_prefix}new-handle")
     session_root.mkdir(mode=0o755)
     session_root.chmod(0o755)
@@ -295,7 +298,7 @@ async def _local_session(registry: SessionRegistry, **kwargs: Any) -> tuple[Dtac
     return session, Path(str(session_root_path(session.handle_id)))
 
 
-async def test_release_does_not_descend_into_what_the_session_did_not_make(
+async def test_release_does_not_descend(
     local_prefix: Path,
 ) -> None:
     """A mount below the root must not be emptied by release; rmdir refuses it instead."""
@@ -312,7 +315,7 @@ async def test_release_does_not_descend_into_what_the_session_did_not_make(
     assert not (session_root / "dtach" / "fifo").exists()
 
 
-async def test_release_leaves_a_root_that_is_not_a_directory_of_this_user(
+async def test_release_spares_foreign_root(
     local_prefix: Path,
 ) -> None:
     """A name re-created after an earlier release holds nothing of the session."""
@@ -333,7 +336,7 @@ async def test_release_leaves_a_root_that_is_not_a_directory_of_this_user(
     assert session_root.is_symlink()
 
 
-async def test_a_record_that_never_touched_the_host_is_released_without_a_command() -> None:
+async def test_untouched_host_runs_nothing() -> None:
     """A creation stopped before acquiring leaves nothing on the host to remove."""
     registry = SessionRegistry()
     session = await DtachSession.create(FakeTransport(), registry, workspace="/w")
@@ -390,9 +393,7 @@ def _fake_dtach(
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize("ignore_term", [False, True])
 @pytest.mark.usefixtures("fast_stop")
-async def test_kill_returns_once_the_process_has_exited(
-    tmp_path: Path, shell: str, *, ignore_term: bool
-) -> None:
+async def test_kill_waits_for_exit(tmp_path: Path, shell: str, *, ignore_term: bool) -> None:
     """SIGTERM ends a process that heeds it; one that ignores it gets SIGKILL."""
     # The grace period lets a process that heeds SIGTERM exit before SIGKILL is sent.
     stop_timeout = 0 if ignore_term else 1
@@ -410,7 +411,7 @@ async def test_kill_returns_once_the_process_has_exited(
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop")
-async def test_kill_fails_while_the_process_survives(
+async def test_kill_fails_while_alive(
     tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A process still running after SIGKILL fails the kill; it is never assumed gone."""
@@ -452,7 +453,7 @@ class ShellTransport(LocalTransport):
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop", "matched_by_another_user")
-async def test_a_process_of_another_user_does_not_block_a_kill(tmp_path: Path, shell: str) -> None:
+async def test_kill_ignores_other_users(tmp_path: Path, shell: str) -> None:
     """Every local user can see the socket path, and start a process that names it."""
     with _fake_dtach(tmp_path, ignore_term=False) as (socket, process):
         transport = ShellTransport(shell)
@@ -466,7 +467,7 @@ async def test_a_process_of_another_user_does_not_block_a_kill(tmp_path: Path, s
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop", "matched_by_another_user")
-def test_a_kill_signals_no_process_of_another_user(tmp_path: Path, shell: str) -> None:
+def test_kill_signals_own_processes(tmp_path: Path, shell: str) -> None:
     """A session user who is root could end it."""
     signaled = tmp_path / "signaled"
     record = f'kill() {{ echo "$2 $3" >>{shlex.quote(str(signaled))}; }}'
@@ -481,7 +482,7 @@ def test_a_kill_signals_no_process_of_another_user(tmp_path: Path, shell: str) -
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-async def test_a_probe_fails_if_the_owner_of_a_process_cannot_be_read(
+async def test_probe_needs_process_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
 ) -> None:
     """A release would leave the process running if the probe called it absent."""
@@ -498,7 +499,7 @@ async def test_a_probe_fails_if_the_owner_of_a_process_cannot_be_read(
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("matched_by_another_user")
-async def test_child_sessions_of_another_user_are_not_found(shell: str) -> None:
+async def test_children_of_other_users(shell: str) -> None:
     """The children of process 1 are not processes that the session started."""
     data = {"handle_id": "no-such-session"}
 
@@ -507,7 +508,7 @@ async def test_child_sessions_of_another_user_are_not_found(shell: str) -> None:
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop")
-async def test_kill_fails_when_sigkill_cannot_be_sent(tmp_path: Path, shell: str) -> None:
+async def test_kill_reports_sigkill_failure(tmp_path: Path, shell: str) -> None:
     """A failed SIGKILL is reported as such, not as a process that survived it."""
     # A function stands in for the `kill` of the shell.
     refuse_kill = '[ "$2" != KILL ]'
@@ -538,7 +539,7 @@ def test_kill_fails_when_the_probe_fails(monkeypatch: pytest.MonkeyPatch) -> Non
     assert done.returncode not in {0, 1}
 
 
-async def test_a_process_that_outlives_release_keeps_the_record_pending() -> None:
+async def test_surviving_process_stays_pending() -> None:
     """Release fails without removing a file, so cleanup can be retried."""
 
     class Survives(FakeTransport):
@@ -563,9 +564,7 @@ async def test_a_process_that_outlives_release_keeps_the_record_pending() -> Non
     assert record["data"]["runtime"]["state"] == "owned"
 
 
-async def test_slow_probes_do_not_extend_the_stop_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_slow_probes_keep_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pgrep = shutil.which(DtachRuntime.pgrep_executable)
     assert pgrep is not None
     slow_pgrep = tmp_path / "slow-pgrep"
@@ -589,9 +588,8 @@ async def test_slow_probes_do_not_extend_the_stop_timeout(
         assert 1 <= elapsed < 3
 
 
-def test_a_probe_timeout_is_reported_without_sending_sigkill(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_probe_timeout_sends_no_sigkill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe timeout is reported without sending SIGKILL."""
     pgrep = tmp_path / "pgrep"
     pgrep.write_text("#!/bin/sh\nexit 124\n")
     pgrep.chmod(0o755)
@@ -617,7 +615,7 @@ def test_a_probe_timeout_is_reported_without_sending_sigkill(
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop")
-async def test_a_zero_stop_timeout_sends_sigkill_at_once(tmp_path: Path, shell: str) -> None:
+async def test_zero_timeout_sends_sigkill(tmp_path: Path, shell: str) -> None:
     """With no grace period, SIGKILL follows SIGTERM without a probe between them."""
     with _fake_dtach(tmp_path, ignore_term=True) as (socket, process):
         done = subprocess.run(

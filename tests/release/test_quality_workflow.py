@@ -34,7 +34,7 @@ def test_quality_workflow_contract() -> None:
         assert f'"{version}"' in workflow
 
 
-def test_every_workflow_action_is_pinned_to_a_commit() -> None:
+def test_actions_are_pinned() -> None:
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
         for action in re.findall(r"uses:\s*(\S+)", path.read_text()):
             if action.startswith("$/"):  # a workflow of this repository, at the same commit

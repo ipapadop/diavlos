@@ -39,7 +39,7 @@ async def test_push_and_pull_round_trip(ssh_transport: SSHTransport, tmp_path: P
             await ssh_transport.run(f"rm -f {shlex.quote(remote_path)}")
 
 
-async def test_failing_command_raises_transport_error(ssh_transport: SSHTransport) -> None:
+async def test_failing_command(ssh_transport: SSHTransport) -> None:
     with pytest.raises(TransportError, match="SSH command failed"):
         await ssh_transport.run("sh -c 'printf expected-failure >&2; exit 23'")
 
@@ -90,7 +90,7 @@ def literal_transport(
 
 
 @pytest.mark.parametrize("template", _HOSTILE_NAMES)
-async def test_push_and_pull_take_remote_paths_literally(
+async def test_literal_remote_paths(
     literal_transport: SSHTransport,
     remote_directory: str,
     tmp_path: Path,
@@ -118,7 +118,7 @@ async def test_push_and_pull_take_remote_paths_literally(
 
 
 @pytest.mark.parametrize("name", ["a:b", "-a"])
-async def test_push_and_pull_take_relative_local_paths_literally(
+async def test_literal_relative_local_paths(
     ssh_transport: SSHTransport,
     remote_directory: str,
     tmp_path: Path,
@@ -137,9 +137,7 @@ async def test_push_and_pull_take_relative_local_paths_literally(
     assert Path(name).read_text() == name
 
 
-async def test_option_like_command_reaches_the_remote_shell(
-    ssh_transport: SSHTransport, tmp_path: Path
-) -> None:
+async def test_option_like_command(ssh_transport: SSHTransport, tmp_path: Path) -> None:
     """OpenSSH parses options after the host; without `--` this runs a local command.
 
     A shared master would skip the proxy command either way, so this connects on its own.
@@ -155,7 +153,7 @@ async def test_option_like_command_reaches_the_remote_shell(
     assert not marker.exists()
 
 
-async def test_run_forwards_nothing_the_ssh_config_sets(
+async def test_run_ignores_ssh_config_forwards(
     ssh_transport: SSHTransport, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The master `run()` opens forwards no agent or port and runs no `LocalCommand`.
@@ -256,9 +254,10 @@ def _masters_running(transport: SSHTransport) -> list[bool]:
     ]
 
 
-async def test_close_ends_idle_masters_and_the_transport_stays_usable(
+async def test_close_ends_idle_masters(
     own_masters: SSHTransport,
 ) -> None:
+    """Close ends idle masters and the transport stays usable."""
     transport = own_masters
     # The remote parent of a command is the sshd process that serves the master's connection.
     connection = (await transport.run("echo $PPID")).strip()
@@ -277,7 +276,7 @@ async def test_close_ends_idle_masters_and_the_transport_stays_usable(
     await waiting.wait_until(ended, description="the closed connection ending on the host")
 
 
-async def test_close_reports_a_master_it_cannot_reach(
+async def test_close_reports_unreachable_master(
     own_masters: SSHTransport, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     transport = own_masters

@@ -9,7 +9,7 @@ from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime import DtachStartCommand, TmuxNewSessionCommand
 
 
-def test_tmux_command_tags_the_session_in_the_same_command_list() -> None:
+def test_tmux_tags_session() -> None:
     """The tag is set in the command list that creates the session, which runs uninterrupted."""
     cmd = TmuxNewSessionCommand(session_name="test", workspace="/ws", owner="h-1")
     assert cmd.render() == (
@@ -24,7 +24,7 @@ def test_dtach_command_render() -> None:
     assert cmd.render() == expected
 
 
-def test_tmux_command_quotes_every_interpolated_value() -> None:
+def test_tmux_quotes_values() -> None:
     """A session name or workspace with shell metacharacters stays one argument."""
     cmd = TmuxNewSessionCommand(session_name="my session; rm -rf /", workspace="/ws dir", owner="h")
 
@@ -34,7 +34,7 @@ def test_tmux_command_quotes_every_interpolated_value() -> None:
     )
 
 
-def test_dtach_command_quotes_every_interpolated_value() -> None:
+def test_dtach_quotes_values() -> None:
     """A socket, FIFO, or shell path with metacharacters stays one argument."""
     cmd = DtachStartCommand(socket="/tmp/a b.sock", fifo="/tmp/a b.fifo", shell="/bin/ba sh")
 
@@ -50,7 +50,7 @@ def test_commands_compare_by_value() -> None:
     assert DtachStartCommand("/s", "/f") != DtachStartCommand("/s", "/g")
 
 
-def test_tmux_command_takes_its_owner_only_by_keyword() -> None:
+def test_tmux_owner_is_keyword_only() -> None:
     """A positional third argument stays the executable rather than becoming the tag."""
     with pytest.raises(TypeError):
         TmuxNewSessionCommand("s", "/ws", "/opt/bin/tmux")  # type: ignore[call-arg]
@@ -64,13 +64,13 @@ def test_command_result_reports_success() -> None:
     assert result.check() is result
 
 
-def test_command_result_check_raises_with_the_failure_detail() -> None:
+def test_check_raises_with_detail() -> None:
     """The message carries whichever stream explains the failure."""
     with pytest.raises(SessionExecutionError, match="exit code 2: boom"):
         CommandResult("false", 2, "", "boom\n").check()
 
 
-def test_command_result_check_falls_back_to_stdout() -> None:
+def test_check_falls_back_to_stdout() -> None:
     """A command that failed quietly on stderr still explains itself."""
     with pytest.raises(SessionExecutionError, match="exit code 1: nope"):
         CommandResult("false", 1, "nope\n", "").check()
@@ -83,13 +83,13 @@ def test_command_results_compare_by_value() -> None:
 
 
 @pytest.mark.parametrize("cwd", ["", "work", "~/work", "./work"])
-def test_a_command_directory_must_be_absolute(cwd: str) -> None:
+def test_directory_must_be_absolute(cwd: str) -> None:
     with pytest.raises(ValueError, match="cwd must be an absolute path"):
         validate_command_scope(cwd, None)
 
 
 @pytest.mark.parametrize("name", ["", "1A", "A-B", "A=B", "A;reboot", "A\n", "É"])
-def test_a_variable_name_must_be_one_a_shell_can_assign(name: str) -> None:
+def test_variable_names(name: str) -> None:
     """The name is written into shell text, so one that is not a name could run as code."""
     with pytest.raises(ValueError, match="invalid variable name") as error:
         validate_command_scope(None, {name: "s3cret"})

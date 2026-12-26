@@ -174,7 +174,8 @@ async def _rebuilt(host: FakeTmuxHost, registry: SessionRegistry, handle_id: str
     return session
 
 
-async def test_create_tags_the_session_in_the_command_that_starts_it(host: FakeTmuxHost) -> None:
+async def test_create_tags_session(host: FakeTmuxHost) -> None:
+    """Create tags the session in the command that starts it."""
     registry = SessionRegistry()
 
     session = await TmuxSession.create(host, registry, session_name="work", workspace="/w")
@@ -183,7 +184,7 @@ async def test_create_tags_the_session_in_the_command_that_starts_it(host: FakeT
     assert await session.runtime_status() is RuntimeStatus.PRESENT
 
 
-async def test_create_records_the_tag_before_starting_the_session() -> None:
+async def test_create_records_tag_first() -> None:
     """A crash after tmux starts leaves a record that already demands the tag."""
     registry = SessionRegistry()
     seen: list[dict[str, Any]] = []
@@ -206,9 +207,7 @@ async def test_create_records_the_tag_before_starting_the_session() -> None:
 
 
 @pytest.mark.parametrize("other_tag", ["", "other-handle"], ids=["untagged", "other-handle"])
-async def test_a_same_named_session_of_another_owner_is_never_touched(
-    host: FakeTmuxHost, other_tag: str
-) -> None:
+async def test_same_name_is_never_touched(host: FakeTmuxHost, other_tag: str) -> None:
     """The record's own session is gone; a user's or another record's has its name."""
     registry = SessionRegistry()
     _record(registry, "mine")
@@ -233,7 +232,7 @@ async def test_a_same_named_session_of_another_owner_is_never_touched(
     assert registry.get_session("mine") is None
 
 
-async def test_get_session_and_reconcile_release_only_the_record(host: FakeTmuxHost) -> None:
+async def test_release_only_the_record(host: FakeTmuxHost) -> None:
     registry = SessionRegistry()
     _record(registry, "mine")
     await host.add_session("work")
@@ -249,7 +248,7 @@ async def test_get_session_and_reconcile_release_only_the_record(host: FakeTmuxH
     assert "work" in host.state["sessions"]
 
 
-async def test_an_own_tagged_session_is_reached_by_its_id(host: FakeTmuxHost) -> None:
+async def test_tagged_session_is_reached_by_id(host: FakeTmuxHost) -> None:
     registry = SessionRegistry()
     _record(registry, "mine")
     session_id = await host.add_session("work", tag="mine")
@@ -266,7 +265,7 @@ async def test_an_own_tagged_session_is_reached_by_its_id(host: FakeTmuxHost) ->
     ]
 
 
-async def test_a_session_whose_record_is_gone_still_demands_the_tag(host: FakeTmuxHost) -> None:
+async def test_missing_record_needs_tag(host: FakeTmuxHost) -> None:
     """Without a record, terminate releases from the session's own data, tag included."""
     session = TmuxSession(
         host,
@@ -284,9 +283,7 @@ async def test_a_session_whose_record_is_gone_still_demands_the_tag(host: FakeTm
 
 
 @pytest.mark.parametrize("version", ["tmux 2.0", "tmux 1.8"])
-async def test_create_refuses_a_tmux_too_old_to_tag_sessions(
-    make_host: Callable[[str], FakeTmuxHost], version: str
-) -> None:
+async def test_old_tmux_is_refused(make_host: Callable[[str], FakeTmuxHost], version: str) -> None:
     host = make_host(version)
     registry = SessionRegistry()
 
@@ -298,9 +295,7 @@ async def test_create_refuses_a_tmux_too_old_to_tag_sessions(
 
 
 @pytest.mark.parametrize("version", ["tmux 2.1", "tmux 3.3a", "tmux next-3.7", "tmux master"])
-async def test_create_accepts_a_tmux_that_tags_sessions(
-    make_host: Callable[[str], FakeTmuxHost], version: str
-) -> None:
+async def test_new_tmux_is_accepted(make_host: Callable[[str], FakeTmuxHost], version: str) -> None:
     host = make_host(version)
 
     session = await TmuxSession.create(host, SessionRegistry(), session_name="work", workspace="/w")

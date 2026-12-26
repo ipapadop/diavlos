@@ -37,6 +37,6 @@ def test_publishable_project_metadata() -> None:
     }
 
 
-def test_metadata_files_exist_and_are_nonempty() -> None:
+def test_metadata_files_exist() -> None:
     assert (ROOT / "README.md").stat().st_size > 0
     assert (ROOT / "LICENSE").stat().st_size > 0

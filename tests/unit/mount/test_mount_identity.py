@@ -105,9 +105,10 @@ def _recorded(registry: SessionRegistry) -> list[ResolvedMount]:
     return [ResolvedMount.from_dict(item) for item in record["data"]["mounts"]]
 
 
-async def test_releasing_an_old_record_leaves_a_newer_mount_at_its_target(
+async def test_release_spares_newer_mount(
     tmp_path: Path, table: MountTable, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Releasing an old record leaves a newer mount at its target."""
     target = tmp_path / "target"
     target.mkdir()
     table.mount(target, NEWER)
@@ -132,9 +133,8 @@ async def test_releasing_an_old_record_leaves_a_newer_mount_at_its_target(
     ]
 
 
-async def test_removing_an_old_record_leaves_a_newer_mount_at_its_target(
-    tmp_path: Path, table: MountTable
-) -> None:
+async def test_remove_spares_newer_mount(tmp_path: Path, table: MountTable) -> None:
+    """Removing an old record leaves a newer mount at its target."""
     target = tmp_path / "target"
     target.mkdir()
     table.mount(target, "alice@elsewhere:/data")
@@ -146,9 +146,8 @@ async def test_removing_an_old_record_leaves_a_newer_mount_at_its_target(
     assert _recorded(registry) == []
 
 
-async def test_reconcile_reports_a_newer_mount_without_touching_it(
-    tmp_path: Path, table: MountTable
-) -> None:
+async def test_reconcile_reports_newer_mount(tmp_path: Path, table: MountTable) -> None:
+    """Reconcile reports a newer mount without touching it."""
     target = tmp_path / "target"
     target.mkdir()
     table.mount(target, NEWER)
@@ -163,9 +162,8 @@ async def test_reconcile_reports_a_newer_mount_without_touching_it(
     assert _recorded(registry) == before
 
 
-async def test_reconcile_drops_a_released_record_whose_path_holds_a_newer_mount(
-    tmp_path: Path, table: MountTable
-) -> None:
+async def test_reconcile_drops_released_record(tmp_path: Path, table: MountTable) -> None:
+    """Reconcile drops a released record whose path holds a newer mount."""
     target = tmp_path / "target"
     target.mkdir()
     table.mount(target, NEWER)
@@ -180,9 +178,8 @@ async def test_reconcile_drops_a_released_record_whose_path_holds_a_newer_mount(
     assert _recorded(registry) == []
 
 
-async def test_releasing_the_mount_with_the_recorded_tag_unmounts_it(
-    tmp_path: Path, table: MountTable
-) -> None:
+async def test_release_unmounts_tagged_mount(tmp_path: Path, table: MountTable) -> None:
+    """Releasing the mount with the recorded tag unmounts it."""
     target = tmp_path / "target"
     target.mkdir()
     table.mount(target, OURS)
@@ -196,9 +193,8 @@ async def test_releasing_the_mount_with_the_recorded_tag_unmounts_it(
     assert _recorded(registry)[0].state is ResourceState.RELEASED
 
 
-async def test_a_recovered_mount_is_recorded_with_a_new_tag_before_it_is_made(
-    tmp_path: Path, table: MountTable
-) -> None:
+async def test_recovery_records_new_tag(tmp_path: Path, table: MountTable) -> None:
+    """A recovered mount is recorded with a new tag before it is made."""
     target = tmp_path / "target"
     target.mkdir()
     manager, registry = _manager(target, OURS)

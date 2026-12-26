@@ -82,9 +82,10 @@ def _reverse_manager(registry: SessionRegistry, runner: RecordingRunner) -> Reve
     return ReverseForwardManager("user@host", registry, "h", runner)
 
 
-async def test_a_control_path_naming_a_victim_file_is_refused_and_the_file_kept(
+async def test_victim_file_is_kept(
     tmp_path: Path,
 ) -> None:
+    """A control path naming a victim file is refused and the file kept."""
     victim = tmp_path / "victim"
     victim.write_text("keep me")
     registry = tmux_registry()
@@ -111,9 +112,8 @@ async def test_a_control_path_naming_a_victim_file_is_refused_and_the_file_kept(
         "diavlos-ssh-{uid}/fwd-h-9001",
     ],
 )
-async def test_a_control_path_diavlos_did_not_build_is_refused_before_any_ssh(
-    tmp_path: Path, control_path: str
-) -> None:
+async def test_foreign_control_path(tmp_path: Path, control_path: str) -> None:
+    """A control path Diavlos did not build is refused before any SSH."""
     directory = _control_directory(tmp_path)
     forged = control_path.format(
         home=tmp_path / "home", directory=directory, base=tmp_path, uid=os.getuid()
@@ -132,7 +132,8 @@ async def test_a_control_path_diavlos_did_not_build_is_refused_before_any_ssh(
     assert runner.commands == []
 
 
-async def test_a_reverse_control_path_diavlos_did_not_build_is_refused(tmp_path: Path) -> None:
+async def test_foreign_reverse_control_path(tmp_path: Path) -> None:
+    """A reverse control path Diavlos did not build is refused."""
     directory = _control_directory(tmp_path)
     registry = tmux_registry()
     registry.update_session_data(
@@ -146,7 +147,7 @@ async def test_a_reverse_control_path_diavlos_did_not_build_is_refused(tmp_path:
     assert runner.commands == []
 
 
-async def test_a_local_session_refuses_a_recorded_control_path(tmp_path: Path) -> None:
+async def test_local_session_control_path(tmp_path: Path) -> None:
     directory = _control_directory(tmp_path)
     registry = tmux_registry()
     registry.update_session_data(
@@ -160,7 +161,7 @@ async def test_a_local_session_refuses_a_recorded_control_path(tmp_path: Path) -
     assert runner.commands == []
 
 
-async def test_closing_refuses_a_file_planted_at_a_well_named_control_path(tmp_path: Path) -> None:
+async def test_planted_file_is_refused(tmp_path: Path) -> None:
     """The name passes decoding, but a regular file is not a socket an SSH master made."""
     planted = _control_directory(tmp_path) / "fwd-h-9001"
     planted.write_text("keep me")
@@ -176,7 +177,8 @@ async def test_closing_refuses_a_file_planted_at_a_well_named_control_path(tmp_p
     assert not any("-O exit" in command for command in runner.commands)
 
 
-async def test_closing_removes_a_stale_control_socket_nothing_answers_on(tmp_path: Path) -> None:
+async def test_stale_socket_is_removed(tmp_path: Path) -> None:
+    """Closing removes a stale control socket nothing answers on."""
     stale = _control_directory(tmp_path) / "fwd-h-9001"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(stale))
@@ -189,7 +191,8 @@ async def test_closing_removes_a_stale_control_socket_nothing_answers_on(tmp_pat
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
 
 
-async def test_closing_tolerates_a_control_socket_that_is_already_gone(tmp_path: Path) -> None:
+async def test_missing_socket_is_accepted(tmp_path: Path) -> None:
+    """Closing tolerates a control socket that is already gone."""
     gone = _control_directory(tmp_path) / "fwd-h-9001"
     registry = tmux_registry()
     registry.update_session_data("h", {"forwards": [_forward_record(str(gone))]})
@@ -199,9 +202,10 @@ async def test_closing_tolerates_a_control_socket_that_is_already_gone(tmp_path:
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
 
 
-async def test_forwards_resolved_by_this_code_round_trip_and_release(
+async def test_resolved_forwards_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Forwards resolved by this code round trip and release."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     registry = tmux_registry()
     runner = RecordingRunner(alive=True)
@@ -218,9 +222,7 @@ async def test_forwards_resolved_by_this_code_round_trip_and_release(
     assert len([command for command in runner.commands if "-O exit" in command]) == 2
 
 
-async def test_a_record_written_under_another_runtime_directory_is_still_releasable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_other_runtime_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A cron job without XDG_RUNTIME_DIR must still close a master its caller started."""
     written_under = tmp_path / "run"
     written_under.mkdir()
@@ -243,9 +245,8 @@ async def test_a_record_written_under_another_runtime_directory_is_still_releasa
     "remote_host",
     ["*", "0.0.0.0", "::", "[::]", "localhost", "224.0.0.1"],  # noqa: S104 -- refused, not bound
 )
-async def test_a_reverse_forward_recorded_on_a_wildcard_is_never_reopened(
-    tmp_path: Path, remote_host: str
-) -> None:
+async def test_wildcard_is_not_reopened(tmp_path: Path, remote_host: str) -> None:
+    """A reverse forward recorded on a wildcard is never reopened."""
     control_path = str(_control_directory(tmp_path) / "rfwd-h-1883")
     registry = tmux_registry()
     registry.update_session_data(
@@ -261,7 +262,8 @@ async def test_a_reverse_forward_recorded_on_a_wildcard_is_never_reopened(
 
 
 @pytest.mark.parametrize("remote_host", ["*", "0.0.0.0", "::"])  # noqa: S104 -- refused
-def test_a_tunnelled_reverse_forward_cannot_be_built_on_a_wildcard(remote_host: str) -> None:
+def test_wildcard_tunnel_is_refused(remote_host: str) -> None:
+    """A tunnelled reverse forward cannot be built on a wildcard."""
     with pytest.raises(ForwardConfigurationError, match="remote_host"):
         ResolvedReverseForward(
             ReverseForwardSpec(1883), 40621, "/run/rfwd-h-1883", remote_host=remote_host
@@ -269,9 +271,8 @@ def test_a_tunnelled_reverse_forward_cannot_be_built_on_a_wildcard(remote_host: 
 
 
 @pytest.mark.parametrize("remote_host", ["127.0.0.1", "::1", "172.17.0.1", "fd00::1"])
-def test_the_addresses_diavlos_records_for_a_reverse_forward_load(
-    tmp_path: Path, remote_host: str
-) -> None:
+def test_recorded_addresses_load(tmp_path: Path, remote_host: str) -> None:
+    """The addresses Diavlos records for a reverse forward load."""
     control_path = str(_control_directory(tmp_path) / "rfwd-h-1883")
     registry = tmux_registry()
     registry.update_session_data(
@@ -283,7 +284,7 @@ def test_the_addresses_diavlos_records_for_a_reverse_forward_load(
     assert forward.remote_host == remote_host
 
 
-def test_a_local_reverse_forward_keeps_the_callers_address() -> None:
+def test_local_keeps_caller_address() -> None:
     """A local session owns no tunnel, so its address is the caller's and is never bound."""
     spec = ReverseForwardSpec(1883, local_host="0.0.0.0")  # noqa: S104 -- never bound
     forward = ResolvedReverseForward(spec, 1883)
@@ -300,9 +301,10 @@ def test_untunnelled_forwards_still_load() -> None:
 
 
 @pytest.mark.parametrize("runtime_dir", ["{tmp}/a/../a", "relative/run"])
-async def test_the_control_directory_is_one_a_later_process_accepts(
+async def test_control_directory_is_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_dir: str
 ) -> None:
+    """The control directory is one a later process accepts."""
     (tmp_path / "a").mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
@@ -316,7 +318,8 @@ async def test_the_control_directory_is_one_a_later_process_accepts(
     assert [forward.state for forward in manager.items] == [ResourceState.OWNED]
 
 
-async def test_a_gateway_no_reverse_forward_can_listen_on_is_a_setup_error() -> None:
+async def test_unusable_gateway_is_setup_error() -> None:
+    """A gateway no reverse forward can listen on is a setup error."""
     from diavlos.exceptions import ForwardSetupError
     from diavlos.runtime.docker_network import ContainerNetwork
 

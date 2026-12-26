@@ -73,9 +73,10 @@ class StateCapturingTransport(LocalTransport):
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_create_records_the_root_acquiring_before_making_it_private(
+async def test_create_records_root_first(
     local_session_root: Path,
 ) -> None:
+    """Create records the root acquiring before making it private."""
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.PLANNED)
     transport = StateCapturingTransport(registry)
@@ -88,7 +89,7 @@ async def test_create_records_the_root_acquiring_before_making_it_private(
     assert stat.S_IMODE(root.lstat().st_mode) == 0o700
 
 
-async def test_create_refuses_a_root_others_can_reach(local_session_root: Path) -> None:
+async def test_create_refuses_exposed_root(local_session_root: Path) -> None:
     """Another user who learned the handle cannot have the session use their directory."""
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.PLANNED)
@@ -120,7 +121,7 @@ async def _created_root(local_session_root: Path, registry: SessionRegistry) -> 
     return Path(f"{local_session_root}{HANDLE}")
 
 
-async def test_release_removes_the_spool_the_staging_and_the_root(local_session_root: Path) -> None:
+async def test_release_removes_root(local_session_root: Path) -> None:
     registry = SessionRegistry()
     root = await _created_root(local_session_root, registry)
     for name in ("exec", "docker"):
@@ -133,7 +134,7 @@ async def test_release_removes_the_spool_the_staging_and_the_root(local_session_
     assert _recorded_state(registry) == "released"
 
 
-async def test_release_never_descends_into_what_was_not_released(local_session_root: Path) -> None:
+async def test_release_does_not_descend(local_session_root: Path) -> None:
     """A mount that could not be released keeps its files; the root is left and reported."""
     registry = SessionRegistry()
     root = await _created_root(local_session_root, registry)
@@ -148,7 +149,7 @@ async def test_release_never_descends_into_what_was_not_released(local_session_r
     assert _recorded_state(registry) == "owned"
 
 
-async def test_release_leaves_a_root_that_is_not_a_directory_of_this_user(
+async def test_release_spares_foreign_root(
     local_session_root: Path,
 ) -> None:
     """A name re-created after /tmp was cleaned holds nothing of the session."""
@@ -168,7 +169,7 @@ async def test_release_leaves_a_root_that_is_not_a_directory_of_this_user(
 
 
 @pytest.mark.parametrize("state", [ResourceState.PLANNED, ResourceState.RELEASED])
-async def test_release_runs_nothing_when_the_record_proves_no_root(state: ResourceState) -> None:
+async def test_release_without_proven_root(state: ResourceState) -> None:
     """A planned root was never made, and a released one is gone."""
     registry = SessionRegistry()
     _seed(registry, state=state)
@@ -179,7 +180,7 @@ async def test_release_runs_nothing_when_the_record_proves_no_root(state: Resour
     transport.run.assert_not_called()
 
 
-async def test_release_refuses_a_record_naming_another_path() -> None:
+async def test_release_refuses_other_path() -> None:
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.OWNED, path="/home/user")
     transport = MagicMock(spec=Transport)
@@ -213,7 +214,8 @@ class FakeMounts:
             raise self.error
 
 
-async def test_cleanup_removes_the_root_after_the_runtime_and_mounts() -> None:
+async def test_cleanup_order() -> None:
+    """Cleanup removes the root after the runtime and mounts."""
     events: list[str] = []
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.OWNED)
@@ -233,7 +235,7 @@ async def test_cleanup_removes_the_root_after_the_runtime_and_mounts() -> None:
 
 
 @pytest.mark.parametrize("failing", ["runtime", "mounts"])
-async def test_cleanup_keeps_the_root_while_anything_in_it_is_unreleased(failing: str) -> None:
+async def test_cleanup_keeps_used_root(failing: str) -> None:
     """A running session may still write into the root, and a mount needs its directory."""
     events: list[str] = []
     registry = SessionRegistry()
@@ -259,9 +261,10 @@ async def test_cleanup_keeps_the_root_while_anything_in_it_is_unreleased(failing
     assert registry.get_session(HANDLE) is not None
 
 
-async def test_cleanup_reports_a_root_it_could_not_remove_and_keeps_the_record(
+async def test_cleanup_reports_unremoved_root(
     local_session_root: Path,
 ) -> None:
+    """Cleanup reports a root it could not remove and keeps the record."""
     registry = SessionRegistry()
     root = await _created_root(local_session_root, registry)
     (root / "mounts" / "0").mkdir(parents=True)
@@ -279,7 +282,7 @@ async def test_cleanup_reports_a_root_it_could_not_remove_and_keeps_the_record(
 
 
 @pytest.mark.parametrize("root_state", [ResourceState.ACQUIRING, ResourceState.OWNED])
-async def test_a_crashed_creation_is_cleaned_up_from_its_record(
+async def test_crashed_creation_cleanup(
     local_session_root: Path, root_state: ResourceState
 ) -> None:
     """A process that died after recording the root leaves enough to remove it."""
@@ -317,7 +320,7 @@ class RecordingTransport(Transport):
         raise NotImplementedError
 
 
-async def test_creation_makes_the_root_before_anything_names_the_handle() -> None:
+async def test_create_makes_root_first() -> None:
     """The root comes first, so nobody who sees the handle can create it ahead of us."""
     transport = RecordingTransport()
     registry = SessionRegistry()
@@ -333,7 +336,7 @@ async def test_creation_makes_the_root_before_anything_names_the_handle() -> Non
     assert record["data"][SESSION_ROOT_FIELD] == {"path": str(root), "state": "owned"}
 
 
-async def test_a_failed_creation_removes_the_root_it_made(local_session_root: Path) -> None:
+async def test_failed_creation_removes_root(local_session_root: Path) -> None:
     class StartFails(LocalTransport):
         async def run(self, command: str | Command) -> str:
             if isinstance(command, DtachStartCommand):
@@ -356,9 +359,7 @@ async def test_a_failed_creation_removes_the_root_it_made(local_session_root: Pa
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_the_root_commands_run_alike_in_bash_dash_and_zsh(
-    local_session_root: Path, shell: str
-) -> None:
+def test_commands_in_each_shell(local_session_root: Path, shell: str) -> None:
     root = Path(f"{local_session_root}{HANDLE}")
     session_root = SessionRoot(MagicMock(spec=Transport), SessionRegistry(), HANDLE)
 
@@ -385,7 +386,7 @@ def _mount_manager(registry: SessionRegistry, transport: Transport) -> MountMana
     return MountManager(transport, registry, HANDLE)
 
 
-def test_mounts_are_staged_in_the_session_root() -> None:
+def test_mounts_are_staged_in_root() -> None:
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.OWNED)
 
@@ -394,7 +395,7 @@ def test_mounts_are_staged_in_the_session_root() -> None:
     assert manager.late_directory == "/tmp/diavlos-session-handle/mounts/late"
 
 
-async def test_a_mount_point_never_re_creates_a_vanished_session_root(
+async def test_vanished_root_is_not_recreated(
     local_session_root: Path,
 ) -> None:
     """An absent parent is reported, not filled in, so cleanup never guesses what it made."""
@@ -408,7 +409,7 @@ async def test_a_mount_point_never_re_creates_a_vanished_session_root(
     assert not Path(f"{local_session_root}{HANDLE}").exists()
 
 
-async def test_a_mount_point_is_made_only_in_a_verified_session_root(
+async def test_mount_point_needs_verified_root(
     local_session_root: Path,
 ) -> None:
     """A root replaced after /tmp was cleaned is refused before anything is made in it."""
@@ -426,7 +427,7 @@ async def test_a_mount_point_is_made_only_in_a_verified_session_root(
     assert list((target / "mounts").iterdir()) == []
 
 
-async def test_release_removes_the_root_when_no_record_exists(local_session_root: Path) -> None:
+async def test_release_without_record(local_session_root: Path) -> None:
     """Releasing without a registry record still removes an owned root and is idempotent."""
     root = Path(f"{local_session_root}{HANDLE}")
     root.mkdir(mode=0o700)
@@ -498,7 +499,7 @@ def _unrecorded_session(
     return _UnrecordedSession(transport, handle_id=handle_id, host=None, registry=SessionRegistry())
 
 
-async def test_terminate_removes_the_session_root_when_the_record_is_absent(
+async def test_terminate_without_record(
     local_session_root: Path,
 ) -> None:
     """Terminating a session whose record is already gone still removes its root."""
@@ -515,7 +516,7 @@ async def test_terminate_removes_the_session_root_when_the_record_is_absent(
     assert not root.exists()
 
 
-async def test_terminate_without_record_keeps_the_root_when_runtime_release_fails(
+async def test_unrecorded_failure_keeps_root(
     local_session_root: Path,
 ) -> None:
     """A runtime that failed to stop may still write into the root."""
@@ -533,7 +534,7 @@ async def test_terminate_without_record_keeps_the_root_when_runtime_release_fail
     assert root.is_dir()
 
 
-async def test_terminate_without_record_never_descends_into_unreleased_entries(
+async def test_unrecorded_does_not_descend(
     local_session_root: Path,
 ) -> None:
     """A non-empty root (such as one with a mount still under it) is left intact and reported."""
@@ -552,7 +553,7 @@ async def test_terminate_without_record_never_descends_into_unreleased_entries(
     assert (mounted / "caller-file").read_text() == "keep me"
 
 
-async def test_release_removes_the_jobs_of_the_session(local_session_root: Path) -> None:
+async def test_release_removes_jobs(local_session_root: Path) -> None:
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.OWNED)
     root = Path(f"{local_session_root}{HANDLE}")

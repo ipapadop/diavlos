@@ -139,7 +139,7 @@ async def test_sync_remote_to_local(mock_transport: MagicMock, tmux_session: Tmu
     mock_transport.pull.assert_called_once_with("/remote/path", "/local/path")
 
 
-async def test_terminate_marks_cleanup_pending_before_killing_runtime(
+async def test_terminate_records_pending_first(
     mock_transport: MagicMock,
     tmp_path,
 ) -> None:
@@ -216,7 +216,7 @@ async def test_tmux_session_from_registry() -> None:
     assert session.session_name == "test-sess"
 
 
-async def test_create_cleans_runtime_and_registry_when_registry_write_fails(
+async def test_create_registry_failure_cleanup(
     mock_transport: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -258,7 +258,7 @@ async def test_create_cleans_runtime_and_registry_when_registry_write_fails(
     )
 
 
-async def test_create_attempts_cleanup_when_tmux_creation_fails(mock_transport: MagicMock) -> None:
+async def test_create_start_failure_cleanup(mock_transport: MagicMock) -> None:
     """A failed creation command rolls the provisional record back."""
     registry = SessionRegistry()
     creation_error = RuntimeError("tmux create failed")
@@ -281,7 +281,7 @@ async def test_create_attempts_cleanup_when_tmux_creation_fails(mock_transport: 
     )
 
 
-async def test_create_rejects_preexisting_tmux_session_without_destroying_it(
+async def test_create_rejects_existing_session(
     mock_transport: MagicMock,
     mock_registry: MagicMock,
 ) -> None:
@@ -303,7 +303,7 @@ async def test_create_rejects_preexisting_tmux_session_without_destroying_it(
     mock_registry.delete_session.assert_not_called()
 
 
-async def test_create_with_mounts_prepares_mount_before_runtime(
+async def test_create_prepares_mounts_first(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -348,7 +348,7 @@ async def test_create_with_mounts_prepares_mount_before_runtime(
     assert session.handle_id == "new-handle"
 
 
-async def test_create_with_mounts_runtime_failure_releases_mounts(
+async def test_create_failure_releases_mounts(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -391,7 +391,7 @@ async def test_create_with_mounts_runtime_failure_releases_mounts(
     assert registry.get_session("new-handle") is None
 
 
-async def test_create_with_mounts_nests_rollback_failure(
+async def test_create_nests_rollback_failure(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -437,7 +437,7 @@ async def test_create_with_mounts_nests_rollback_failure(
     assert record["state"] == "cleanup_pending"
 
 
-async def test_create_with_mounts_registry_failure_prevents_external_mutation(
+async def test_registry_failure_prevents_mutation(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -472,7 +472,7 @@ async def test_create_with_mounts_registry_failure_prevents_external_mutation(
     assert registry.get_session("new-handle") is None
 
 
-async def test_create_with_mounts_requires_typed_sshfs_config(
+async def test_create_requires_typed_config(
     mock_transport: MagicMock,
     mock_registry: MagicMock,
 ) -> None:
@@ -491,7 +491,7 @@ async def test_create_with_mounts_requires_typed_sshfs_config(
     mock_registry.set_session.assert_not_called()
 
 
-async def test_from_registry_rebuilds_and_reconciles_serialized_mounts(
+async def test_rebuild_reconciles_mounts(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -526,7 +526,7 @@ async def test_from_registry_rebuilds_and_reconciles_serialized_mounts(
         ("__DIAVLOS_TMUX_ABSENT__", RuntimeStatus.ABSENT),
     ],
 )
-async def test_runtime_status_requires_positive_tmux_sentinel(
+async def test_status_needs_sentinel(
     tmux_session: TmuxSession,
     mock_transport: MagicMock,
     output: str,
@@ -541,7 +541,7 @@ async def test_runtime_status_requires_positive_tmux_sentinel(
     assert "tmux display-message -p -t =test-session: " in command
 
 
-async def test_runtime_status_propagates_tmux_transport_failure(
+async def test_status_propagates_failure(
     tmux_session: TmuxSession,
     mock_transport: MagicMock,
 ) -> None:
@@ -555,7 +555,7 @@ async def test_runtime_status_propagates_tmux_transport_failure(
     assert caught.value is error
 
 
-async def test_terminate_rejects_invalid_explicit_tmux_runtime_ownership(tmp_path) -> None:
+async def test_terminate_rejects_bad_ownership(tmp_path) -> None:
     """Catch malformed explicit ownership being used to kill a caller runtime."""
     events: list[str] = []
     registry = EventRegistry(events)
@@ -591,7 +591,7 @@ async def test_terminate_rejects_invalid_explicit_tmux_runtime_ownership(tmp_pat
     assert record["state"] == "cleanup_pending"
 
 
-async def test_terminate_releases_a_runtime_whose_record_is_gone(mock_transport: MagicMock) -> None:
+async def test_terminate_without_record(mock_transport: MagicMock) -> None:
     """A deleted record must not strand the tmux session it described."""
     mock_transport.run.side_effect = lambda command: (
         "" if "list-panes" in str(command) else "__DIAVLOS_TMUX_PRESENT__"
@@ -624,7 +624,7 @@ def _tmux_session(transport: MagicMock | LocalTransport) -> TmuxSession:
     )
 
 
-async def test_exec_cmd_reports_the_exit_code_rather_than_raising() -> None:
+async def test_exec_cmd_non_zero_exit() -> None:
     """A failing command is a result, not an error, unlike run_cmd on Docker."""
     transport = spooling_transport(exit_code="7", stdout="out", stderr="err")
 
@@ -634,7 +634,7 @@ async def test_exec_cmd_reports_the_exit_code_rather_than_raising() -> None:
     assert result.ok is False
 
 
-async def test_exec_cmd_after_release_does_not_recreate_the_session_root(
+async def test_exec_cmd_after_release(
     local_session_root,
 ) -> None:
     """Nothing would remove the root again, since the record that named it is gone."""
@@ -647,7 +647,7 @@ async def test_exec_cmd_after_release_does_not_recreate_the_session_root(
     assert not Path(f"{local_session_root}handle").exists()
 
 
-async def test_exec_cmd_counts_the_wait_for_the_session_against_its_timeout() -> None:
+async def test_exec_cmd_wait_counts_to_timeout() -> None:
     """A slow mount holds the same lock, and must not hold up a bounded command."""
     transport = spooling_transport()
     session = _tmux_session(transport)
@@ -660,7 +660,7 @@ async def test_exec_cmd_counts_the_wait_for_the_session_against_its_timeout() ->
     assert transport.run.call_count == 0
 
 
-async def test_exec_cmd_waits_for_a_release_in_progress() -> None:
+async def test_exec_cmd_waits_for_release() -> None:
     """A release that already holds the lock must finish before the record is checked."""
     transport = spooling_transport()
     session = _tmux_session(transport)
@@ -677,7 +677,7 @@ async def test_exec_cmd_waits_for_a_release_in_progress() -> None:
     assert transport.run.call_count == 0
 
 
-async def test_exec_cmd_sends_its_wrapper_through_send_keys() -> None:
+async def test_exec_cmd_uses_send_keys() -> None:
     """The wrapper reaches the session's own shell, so its state persists."""
     transport = spooling_transport()
 
@@ -693,7 +693,7 @@ async def test_exec_cmd_sends_its_wrapper_through_send_keys() -> None:
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
 
 
-async def test_run_cmd_still_only_sends_the_command() -> None:
+async def test_run_cmd_only_sends() -> None:
     """Unlike `exec_cmd()`, `run_cmd()` does not wait for the command or read its result."""
     transport = spooling_transport()
 
@@ -704,7 +704,7 @@ async def test_run_cmd_still_only_sends_the_command() -> None:
     assert transport.run.call_count == 1
 
 
-async def test_capture_output_reads_the_pane_scrollback() -> None:
+async def test_capture_output() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "line one\nline two\n"
 
@@ -717,7 +717,7 @@ async def test_capture_output_reads_the_pane_scrollback() -> None:
     )
 
 
-async def test_capture_output_defaults_to_a_bounded_tail() -> None:
+async def test_capture_output_default_tail() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.return_value = ""
 
@@ -726,7 +726,7 @@ async def test_capture_output_defaults_to_a_bounded_tail() -> None:
     assert " -S -200;" in transport.run.call_args.args[0]
 
 
-async def test_capture_output_rejects_a_nonpositive_limit() -> None:
+async def test_capture_output_rejects_bad_limit() -> None:
     transport = MagicMock(spec=Transport)
 
     with pytest.raises(ValueError, match="lines must be a positive integer"):
@@ -735,7 +735,7 @@ async def test_capture_output_rejects_a_nonpositive_limit() -> None:
     transport.run.assert_not_called()
 
 
-async def test_create_with_forwards_records_and_releases_them() -> None:
+async def test_create_with_forwards() -> None:
     """A session on this machine reaches its own ports, so the forward owns no tunnel."""
     registry = SessionRegistry()
     transport = MagicMock(spec=Transport)
@@ -771,7 +771,7 @@ async def test_create_with_forwards_records_and_releases_them() -> None:
     assert registry.get_session(session.handle_id) is None
 
 
-async def test_create_releases_established_forwards_when_one_cannot_be_started(
+async def test_create_forward_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A forward that cannot bind must leave neither a tunnel nor a record behind."""
@@ -852,7 +852,7 @@ async def test_create_releases_established_forwards_when_one_cannot_be_started(
         "a\\b",
     ],
 )
-async def test_create_rejects_a_name_tmux_would_rewrite_or_misparse(
+async def test_create_rejects_bad_name(
     mock_transport: MagicMock, mock_registry: MagicMock, session_name: str
 ) -> None:
     """A name tmux rewrites or resolves as something else never reaches tmux."""
@@ -869,12 +869,12 @@ async def test_create_rejects_a_name_tmux_would_rewrite_or_misparse(
 
 
 @pytest.mark.parametrize("session_name", ["work", "diavlos-1_a+b,c", "x;y", "naïve"])
-def test_validation_accepts_a_name_tmux_keeps_verbatim(session_name: str) -> None:
+def test_valid_names(session_name: str) -> None:
     """Names tmux stores and resolves unchanged pass validation."""
     TmuxRuntime.validate_session_name(session_name)
 
 
-def test_targeted_command_checks_the_resolved_name_then_targets_its_id() -> None:
+def test_targeted_command() -> None:
     """A client name resolves to the client's session, so the name is compared first."""
     assert TmuxRuntime.targeted_command(
         "work", "send-keys", "echo hi", "Enter", owner="h", pane=True
@@ -887,7 +887,7 @@ def test_targeted_command_checks_the_resolved_name_then_targets_its_id() -> None
     )
 
 
-async def test_probe_reports_a_session_of_another_name_as_absent() -> None:
+async def test_probe_other_name() -> None:
     """A probe is present only when the session tmux resolved carries the recorded name."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "__DIAVLOS_TMUX_ABSENT__"

@@ -26,7 +26,7 @@ OTHER_TAG = "diavlos-fedcba9876543210fedcba9876543210"
 # A remote login shell may be any of these; the ones not installed are skipped.
 
 
-async def test_mount_renders_noninteractive_read_only_command() -> None:
+async def test_mount_command() -> None:
     """Catch an SSHFS mount that can prompt or grants write access by default."""
     transport = MagicMock(spec=Transport)
     provider = SSHFSProvider(
@@ -54,7 +54,7 @@ async def test_mount_renders_noninteractive_read_only_command() -> None:
     )
 
 
-async def test_mount_enforces_host_key_checking_without_file_options() -> None:
+async def test_mount_checks_host_key() -> None:
     """Catch leaving host-key trust to the destination's ssh_config, such as accept-new."""
     transport = MagicMock(spec=Transport)
     provider = SSHFSProvider(transport, SSHFSConfig("alice@caller"))
@@ -110,7 +110,7 @@ async def test_mount_renders_read_write_access() -> None:
         "unrelated=yes",
     ],
 )
-async def test_mount_rejects_unsafe_or_unsupported_sshfs_options_before_execution(
+async def test_mount_rejects_unsafe_options(
     option: str,
 ) -> None:
     """Catch options that bypass host checks or exceed the provider's v1 surface."""
@@ -123,7 +123,7 @@ async def test_mount_rejects_unsafe_or_unsupported_sshfs_options_before_executio
     transport.run.assert_not_called()
 
 
-async def test_provider_without_configuration_unmounts_but_cannot_mount() -> None:
+async def test_provider_without_configuration() -> None:
     """Release needs only the mount path, so it must not need a configuration."""
     transport = MagicMock(spec=Transport)
     provider = SSHFSProvider(transport)
@@ -137,7 +137,7 @@ async def test_provider_without_configuration_unmounts_but_cannot_mount() -> Non
     transport.run.assert_not_called()
 
 
-async def test_mount_allows_case_insensitive_v1_sshfs_options() -> None:
+async def test_mount_options_ignore_case() -> None:
     """Catch rejecting a safe option merely because its name uses a different case."""
     transport = MagicMock(spec=Transport)
     provider = SSHFSProvider(
@@ -151,7 +151,7 @@ async def test_mount_allows_case_insensitive_v1_sshfs_options() -> None:
 
 
 @pytest.mark.parametrize("timeout", [0, -1, 1.5, True])
-def test_provider_rejects_non_positive_or_non_integer_stat_timeout(timeout) -> None:
+def test_stat_timeout_validation(timeout) -> None:
     """Catch a health timeout that cannot form a safe timeout command argument."""
     with pytest.raises(MountConfigurationError, match="positive integer"):
         SSHFSProvider(
@@ -159,7 +159,7 @@ def test_provider_rejects_non_positive_or_non_integer_stat_timeout(timeout) -> N
         )
 
 
-async def test_capabilities_require_sshfs_timeout_and_mount_inspection() -> None:
+async def test_required_capabilities() -> None:
     """Catch accepting a destination that lacks a required SSHFS prerequisite."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "__DIAVLOS_CAPABILITY__:sshfs\n__DIAVLOS_CAPABILITY__:findmnt\n"
@@ -172,7 +172,7 @@ async def test_capabilities_require_sshfs_timeout_and_mount_inspection() -> None
     assert "__DIAVLOS_CAPABILITY__" in transport.run.call_args.args[0]
 
 
-async def test_capabilities_prefer_fusermount3_for_unmount() -> None:
+async def test_prefers_fusermount3() -> None:
     """Catch choosing the legacy unmount tool when fusermount3 is available."""
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = [
@@ -194,7 +194,7 @@ async def test_capabilities_prefer_fusermount3_for_unmount() -> None:
     assert "; then fusermount3 -u -- '/target path'; else " in transport.run.call_args.args[0]
 
 
-async def test_capabilities_accept_fusermount3_without_legacy_fusermount() -> None:
+async def test_fusermount3_alone_is_enough() -> None:
     """Catch a successful preferred-tool probe made to fail by the missing fallback."""
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = [
@@ -286,7 +286,7 @@ async def test_operations_wrap_transport_failures(
     assert excinfo.value.__cause__ is error
 
 
-async def test_capabilities_require_stat_used_by_every_health_check() -> None:
+async def test_stat_is_required() -> None:
     """Without stat, health checks would report every healthy mount as stale."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = (
@@ -321,9 +321,10 @@ async def test_a_tagged_mount_is_named_by_its_tag() -> None:
         ("alice@caller:/source", None, MountHealth.HEALTHY),
     ],
 )
-async def test_health_reports_a_mount_without_the_tag_as_foreign_without_probing_it(
+async def test_untagged_mount_is_foreign(
     sources: str, tag: str | None, expected: MountHealth
 ) -> None:
+    """Health reports a mount without the tag as foreign without probing it."""
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = [
         f"__DIAVLOS_MOUNT_PRESENT__\n{sources}\n",
@@ -336,7 +337,7 @@ async def test_health_reports_a_mount_without_the_tag_as_foreign_without_probing
 
 
 @pytest.mark.parametrize("tag", [None, TAG])
-async def test_a_source_named_like_a_sentinel_cannot_make_a_mount_look_absent(
+async def test_sentinel_like_source(
     tag: str | None,
 ) -> None:
     """Whoever makes a mount names its source, so sources are never read as sentinels."""
@@ -351,7 +352,7 @@ async def test_a_source_named_like_a_sentinel_cannot_make_a_mount_look_absent(
     assert health is (MountHealth.HEALTHY if tag is None else MountHealth.FOREIGN)
 
 
-async def test_health_refuses_a_tagged_mount_stacked_with_another() -> None:
+async def test_stacked_mount_is_refused() -> None:
     """The tagged mount is still there, so it is neither absent nor foreign."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = f"__DIAVLOS_MOUNT_PRESENT__\n{TAG}\n{OTHER_TAG}\n"
@@ -377,7 +378,7 @@ def _fake_programs(tmp_path: Path, findmnt_output: str, findmnt_exit: int) -> Pa
     ("findmnt_output", "findmnt_exit", "unmounted"),
     [(TAG, 0, True), (OTHER_TAG, 0, False), ("", 1, False), (f"{TAG}' '{OTHER_TAG}", 0, False)],
 )
-def test_a_tagged_unmount_checks_the_tag_in_the_same_shell_command(
+def test_unmount_checks_tag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     shell: str,
@@ -404,7 +405,7 @@ def test_a_tagged_unmount_checks_the_tag_in_the_same_shell_command(
 _BUSY = TransportError("fusermount3: failed to unmount /target: Device or resource busy")
 
 
-async def test_unmount_retries_while_another_process_uses_the_mount(
+async def test_unmount_retries_while_busy(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Even one `statfs` call by another process makes the kernel refuse to unmount."""
@@ -421,7 +422,7 @@ async def test_unmount_retries_while_another_process_uses_the_mount(
     assert caplog.messages == ["Unmounted '/target' after 3 attempts; it was in use"]
 
 
-async def test_unmount_gives_up_on_a_mount_that_stays_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_unmount_gives_up_when_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SSHFSProvider, "_BUSY_POLL_SECONDS", 0.001)
     monkeypatch.setattr(SSHFSProvider, "busy_timeout_seconds", 0.02)
     transport = MagicMock(spec=Transport)
@@ -434,7 +435,7 @@ async def test_unmount_gives_up_on_a_mount_that_stays_busy(monkeypatch: pytest.M
     assert transport.run.call_count > 1
 
 
-async def test_unmount_does_not_retry_another_failure() -> None:
+async def test_unmount_other_failure() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = TransportError("does not hold the mount named tag")
 
@@ -449,7 +450,7 @@ async def test_unmount_does_not_retry_another_failure() -> None:
     ("findmnt_output", "findmnt_exit", "expected"),
     [(TAG, 0, f"__DIAVLOS_MOUNT_PRESENT__\n{TAG}\n"), ("", 1, "__DIAVLOS_MOUNT_ABSENT__\n")],
 )
-def test_the_mount_state_command_prints_each_source_after_the_present_sentinel(
+def test_state_command_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     shell: str,
@@ -457,6 +458,7 @@ def test_the_mount_state_command_prints_each_source_after_the_present_sentinel(
     findmnt_exit: int,
     expected: str,
 ) -> None:
+    """The mount state command prints each source after the present sentinel."""
     _fake_programs(tmp_path, findmnt_output, findmnt_exit)
     monkeypatch.setattr(SSHFSProvider, "findmnt_executable", str(tmp_path / "findmnt"))
     command = SSHFSProvider(MagicMock(spec=Transport))._mount_state_command("/target")
@@ -467,7 +469,7 @@ def test_the_mount_state_command_prints_each_source_after_the_present_sentinel(
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_stopping_an_unfinished_mount_ends_only_its_own_processes(shell: str) -> None:
+def test_stop_ends_own_processes(shell: str) -> None:
     """Even one that ignores SIGTERM: left running, it could still make the mount."""
 
     def start(script: str, name: str, tag: str) -> subprocess.Popen[bytes]:

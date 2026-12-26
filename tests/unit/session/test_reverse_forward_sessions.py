@@ -95,7 +95,8 @@ def _listening(address: str) -> MagicMock:
     return transport
 
 
-async def test_a_local_tmux_session_reaches_the_callers_port_without_a_tunnel() -> None:
+async def test_local_tmux_needs_no_tunnel() -> None:
+    """A local tmux session reaches the caller's port without a tunnel."""
     registry = SessionRegistry()
 
     session = await _create_tmux(registry, reverse_forwards=[ReverseForwardSpec(local_port=1883)])
@@ -106,7 +107,8 @@ async def test_a_local_tmux_session_reaches_the_callers_port_without_a_tunnel() 
     assert session.reverse_forwards[0].tunnelled is False
 
 
-async def test_a_remote_tmux_session_records_the_port_its_host_chose(runner: MasterRunner) -> None:
+async def test_remote_tmux_records_port(runner: MasterRunner) -> None:
+    """A remote tmux session records the port its host chose."""
     registry = SessionRegistry()
 
     session = await _create_tmux(
@@ -122,7 +124,7 @@ async def test_a_remote_tmux_session_records_the_port_its_host_chose(runner: Mas
     assert runner.matching("-O forward -R 127.0.0.1:0:127.0.0.1:1883 -- user@host")
 
 
-async def test_terminate_closes_the_reverse_forward(runner: MasterRunner) -> None:
+async def test_terminate_closes_forward(runner: MasterRunner) -> None:
     registry = SessionRegistry()
     session = await _create_tmux(
         registry, host="user@host", reverse_forwards=[ReverseForwardSpec(local_port=1883)]
@@ -137,9 +139,11 @@ async def test_terminate_closes_the_reverse_forward(runner: MasterRunner) -> Non
     assert registry.get_session(session.handle_id) is None
 
 
-async def test_create_rolls_back_when_a_reverse_forward_cannot_open(
+async def test_create_failure_rolls_back(
     monkeypatch: pytest.MonkeyPatch, runner: MasterRunner
 ) -> None:
+    """Create rolls back when a reverse forward cannot open."""
+
     async def refuse(command: Any) -> str:
         if "-O forward" in str(command):
             msg = "remote port forwarding failed"
@@ -159,7 +163,8 @@ async def test_create_rolls_back_when_a_reverse_forward_cannot_open(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_add_and_remove_reverse_forwards_while_the_session_runs(runner: MasterRunner) -> None:
+async def test_add_and_remove(runner: MasterRunner) -> None:
+    """Add and remove reverse forwards while the session runs."""
     session = await _create_tmux(SessionRegistry(), host="user@host")
 
     added = await session.add_reverse_forwards(
@@ -173,16 +178,18 @@ async def test_add_and_remove_reverse_forwards_while_the_session_runs(runner: Ma
     assert runner.alive == set()
 
 
-async def test_remove_reverse_forward_rejects_a_port_no_reverse_forward_reaches(
+async def test_remove_rejects_unknown_port(
     runner: MasterRunner,
 ) -> None:
+    """`remove_reverse_forward` rejects a port no reverse forward reaches."""
     session = await _create_tmux(SessionRegistry(), host="user@host")
 
     with pytest.raises(ForwardConfigurationError, match="No reverse forward"):
         await session.remove_reverse_forward(1883)
 
 
-async def test_rebuilding_restarts_a_dead_tunnel_on_the_recorded_port(runner: MasterRunner) -> None:
+async def test_rebuild_restarts_tunnel(runner: MasterRunner) -> None:
+    """Rebuilding restarts a dead tunnel on the recorded port."""
     registry = SessionRegistry()
     session = await _create_tmux(
         registry, host="user@host", reverse_forwards=[ReverseForwardSpec(local_port=1883)]
@@ -206,9 +213,10 @@ def _remote_docker(monkeypatch: pytest.MonkeyPatch, attrs: dict[str, Any]) -> Ma
     return client
 
 
-async def test_a_remote_docker_session_listens_on_the_container_gateway(
+async def test_docker_listens_on_gateway(
     monkeypatch: pytest.MonkeyPatch, runner: MasterRunner
 ) -> None:
+    """A remote Docker session listens on the container gateway."""
     _remote_docker(monkeypatch, _docker_attrs())
 
     session = await DockerSession.create(
@@ -224,9 +232,7 @@ async def test_a_remote_docker_session_listens_on_the_container_gateway(
     assert runner.matching(f"-R {GATEWAY}:0:127.0.0.1:1883")
 
 
-async def test_a_docker_reverse_forward_bound_to_loopback_fails_creation(
-    monkeypatch: pytest.MonkeyPatch, runner: MasterRunner
-) -> None:
+async def test_docker_loopback_fails(monkeypatch: pytest.MonkeyPatch, runner: MasterRunner) -> None:
     """Without GatewayPorts, sshd binds loopback silently, out of the container's reach."""
     client = _remote_docker(monkeypatch, _docker_attrs())
     registry = SessionRegistry()
@@ -246,7 +252,8 @@ async def test_a_docker_reverse_forward_bound_to_loopback_fails_creation(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_require_gateway_listener_accepts_a_listener_on_the_gateway() -> None:
+async def test_gateway_listener() -> None:
+    """`require_gateway_listener` accepts a listener on the gateway."""
     forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c", remote_host=GATEWAY)
 
     await DockerRuntime.check_reverse_forward(_listening(GATEWAY), forward)
@@ -261,7 +268,7 @@ async def test_require_gateway_listener_accepts_a_listener_on_the_gateway() -> N
         [GATEWAY, "0.0.0.0"],  # noqa: S104 -- ss output
     ],
 )
-async def test_require_gateway_listener_rejects_any_listener_off_the_gateway(
+async def test_listener_off_gateway(
     listeners: list[str],
 ) -> None:
     """A wildcard bind would expose the caller's port to the Docker host's whole network."""
@@ -275,7 +282,8 @@ async def test_require_gateway_listener_rejects_any_listener_off_the_gateway(
         await DockerRuntime.check_reverse_forward(transport, forward)
 
 
-async def test_require_gateway_listener_reports_a_port_nothing_listens_on() -> None:
+async def test_missing_listener() -> None:
+    """`require_gateway_listener` reports a port nothing listens on."""
     forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c", remote_host=GATEWAY)
     transport = MagicMock(spec=Transport)
     transport.run.return_value = ""
@@ -284,7 +292,7 @@ async def test_require_gateway_listener_reports_a_port_nothing_listens_on() -> N
         await DockerRuntime.check_reverse_forward(transport, forward)
 
 
-async def test_require_gateway_listener_follows_the_ss_executable(
+async def test_listener_check_executable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(DockerRuntime, "ss_executable", "/usr/sbin/ss")
@@ -297,9 +305,10 @@ async def test_require_gateway_listener_follows_the_ss_executable(
     transport.run.assert_called_once_with("/usr/sbin/ss -ltnH 'sport = :40621'")
 
 
-async def test_a_local_docker_session_rejects_reverse_forwards_before_creating_anything(
+async def test_local_docker_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A local Docker session rejects reverse forwards before creating anything."""
     client = MagicMock()
     monkeypatch.setattr("diavlos.runtime.docker.docker.from_env", lambda: client)
 
@@ -341,9 +350,10 @@ def _active_docker(host: str | None, transport: MagicMock, attrs: dict[str, Any]
     )
 
 
-async def test_add_reverse_forwards_to_a_running_container_listens_on_its_gateway(
+async def test_add_to_running_container(
     runner: MasterRunner,
 ) -> None:
+    """`add_reverse_forwards` to a running container listens on its gateway."""
     session = _active_docker("user@host", _listening(GATEWAY), _docker_attrs())
 
     added = await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883)])
@@ -351,7 +361,7 @@ async def test_add_reverse_forwards_to_a_running_container_listens_on_its_gatewa
     assert (added[0].remote_host, added[0].remote_port) == (GATEWAY, 40621)
 
 
-async def test_a_local_running_container_rejects_reverse_forwards(runner: MasterRunner) -> None:
+async def test_local_running_container(runner: MasterRunner) -> None:
     session = _active_docker(None, MagicMock(), _docker_attrs())
 
     with pytest.raises(ForwardConfigurationError, match="no SSH connection"):
@@ -360,9 +370,10 @@ async def test_a_local_running_container_rejects_reverse_forwards(runner: Master
     assert runner.commands == []
 
 
-async def test_rebuilding_a_docker_session_moves_a_tunnel_to_a_new_gateway(
+async def test_rebuild_moves_to_new_gateway(
     runner: MasterRunner,
 ) -> None:
+    """Rebuilding a Docker session moves a tunnel to a new gateway."""
     session = _active_docker("user@host", _listening(GATEWAY), _docker_attrs())
     await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883)])
     runner.commands.clear()
@@ -377,7 +388,7 @@ async def test_rebuilding_a_docker_session_moves_a_tunnel_to_a_new_gateway(
     assert runner.matching("-R 172.18.0.1:40621:127.0.0.1:1883")
 
 
-async def test_cleaning_up_an_interrupted_creation_closes_its_reverse_forwards(
+async def test_interrupted_creation_cleanup(
     runner: MasterRunner,
 ) -> None:
     """A crash after a reverse forward started leaves only the record to find it by."""
@@ -409,7 +420,8 @@ async def test_cleaning_up_an_interrupted_creation_closes_its_reverse_forwards(
     assert registry.get_session("h") is None
 
 
-async def test_require_gateway_listener_matches_an_ipv6_gateway_ss_prints_in_brackets() -> None:
+async def test_bracketed_ipv6_gateway() -> None:
+    """`require_gateway_listener` matches an IPv6 gateway ss prints in brackets."""
     forward = ResolvedReverseForward(
         ReverseForwardSpec(1883), 40621, "/run/c", remote_host="fd00::1"
     )
@@ -417,7 +429,7 @@ async def test_require_gateway_listener_matches_an_ipv6_gateway_ss_prints_in_bra
     await DockerRuntime.check_reverse_forward(_listening("[fd00::1]"), forward)
 
 
-async def test_an_injected_reverse_forward_manager_still_checks_the_container_gateway(
+async def test_injected_manager_checks_gateway(
     runner: MasterRunner,
 ) -> None:
     """The reachability check belongs to the session, whoever built its manager."""

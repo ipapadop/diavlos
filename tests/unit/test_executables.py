@@ -45,7 +45,7 @@ def _tmux_session(transport: MagicMock) -> TmuxSession:
     )
 
 
-async def test_tmux_commands_follow_the_runtime_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_tmux_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     """One assignment repoints creation, inspection, and teardown together."""
     monkeypatch.setattr(TmuxRuntime, "executable", "/opt/bin/tmux")
     transport = MagicMock(spec=Transport)
@@ -63,7 +63,7 @@ async def test_tmux_commands_follow_the_runtime_executable(monkeypatch: pytest.M
     assert "\ntmux " not in rendered
 
 
-async def test_tmux_probe_follows_the_executable_and_its_timeout(
+async def test_tmux_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(TmuxRuntime, "executable", "/opt/bin/tmux")
@@ -76,7 +76,7 @@ async def test_tmux_probe_follows_the_executable_and_its_timeout(
     assert "/usr/bin/timeout 5 /opt/bin/tmux display-message" in _rendered(transport)
 
 
-async def test_tmux_session_commands_follow_the_runtime_executable(
+async def test_tmux_session_commands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A session runs the backend its runtime names, not a second copy of the default."""
@@ -95,7 +95,7 @@ async def test_tmux_session_commands_follow_the_runtime_executable(
     assert "/opt/bin/tmux attach" in rendered
 
 
-async def test_a_tmux_runtime_subclass_carries_its_own_executable() -> None:
+async def test_tmux_runtime_subclass() -> None:
     """Overriding by subclass works, so one process can drive two installations."""
 
     class VendoredTmux(TmuxRuntime):
@@ -108,7 +108,7 @@ async def test_a_tmux_runtime_subclass_carries_its_own_executable() -> None:
     assert TmuxRuntime.executable == "tmux"
 
 
-async def test_dtach_commands_follow_the_runtime_executable(
+async def test_dtach_commands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(DtachRuntime, "executable", "/opt/bin/dtach")
@@ -142,7 +142,7 @@ async def _dtach_attach_command() -> str:
     return _rendered(transport)
 
 
-async def test_dtach_process_pattern_follows_the_executable_name(
+async def test_dtach_process_pattern(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A renamed binary must still be found by the pattern that hunts its process."""
@@ -160,14 +160,14 @@ async def test_dtach_process_pattern_follows_the_executable_name(
     assert "[d]tach -n" not in rendered
 
 
-def test_a_bare_executable_name_renders_the_same_pattern_as_before() -> None:
+def test_bare_name_pattern() -> None:
     """The default stays byte-identical, so a session started earlier is still found."""
     assert DtachRuntime._process_pattern("/tmp/s.sock") == (
         r"(^|/)[d]tach -n /tmp/s\.sock([[:space:]]|$)"
     )
 
 
-async def test_docker_commands_follow_the_runtime_executable(
+async def test_docker_commands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The SDK drives the daemon, but the session still shells out for exec and cp."""
@@ -191,7 +191,7 @@ async def test_docker_commands_follow_the_runtime_executable(
     assert "/opt/bin/docker cp" in rendered
 
 
-async def test_ssh_transport_follows_its_executables(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ssh_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SSHTransport, "executable", "/opt/bin/ssh")
     monkeypatch.setattr(SSHTransport, "scp_executable", "/opt/bin/scp")
     transport = SSHTransport("user@host", multiplex=False)
@@ -206,7 +206,7 @@ async def test_ssh_transport_follows_its_executables(monkeypatch: pytest.MonkeyP
     assert invoked == ["/opt/bin/ssh", "/opt/bin/ssh", "/opt/bin/scp"]
 
 
-async def test_port_forwards_follow_the_ssh_transport_executable(
+async def test_port_forwards(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One ssh serves the library, so a forward needs no override of its own."""
@@ -224,7 +224,7 @@ async def test_port_forwards_follow_the_ssh_transport_executable(
     assert "/opt/bin/ssh -F /dev/null -S /run/fwd -O check" in rendered
 
 
-async def test_sshfs_provider_follows_its_executables(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sshfs_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SSHFSProvider, "executable", "/opt/bin/sshfs")
     monkeypatch.setattr(SSHFSProvider, "findmnt_executable", "/opt/bin/findmnt")
     monkeypatch.setattr(SSHFSProvider, "timeout_executable", "/opt/bin/timeout")
@@ -242,7 +242,7 @@ async def test_sshfs_provider_follows_its_executables(monkeypatch: pytest.Monkey
     assert "/opt/bin/findmnt -rn -o SOURCE --mountpoint /dst" in rendered
 
 
-async def test_sshfs_capability_check_asks_about_the_configured_programs(
+async def test_sshfs_capability_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A destination is checked for the programs Diavlos will actually run."""
@@ -260,7 +260,7 @@ async def test_sshfs_capability_check_asks_about_the_configured_programs(
     assert "command -v /opt/bin/fusermount3" in rendered
 
 
-async def test_sshfs_unmount_prefers_the_first_configured_program(
+async def test_sshfs_unmount_prefers_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -278,7 +278,7 @@ async def test_sshfs_unmount_prefers_the_first_configured_program(
     assert "/opt/bin/fusermount -u -- /dst" in rendered
 
 
-async def test_sshfs_unmount_handles_a_single_configured_program(
+async def test_sshfs_unmount_single_program(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A destination with one FUSE unmount program must still be releasable."""
@@ -293,7 +293,7 @@ async def test_sshfs_unmount_handles_a_single_configured_program(
     assert "; then /opt/bin/fusermount3 -u -- /dst; else " in rendered
 
 
-async def test_sshfs_unmount_falls_through_every_configured_program(
+async def test_sshfs_unmount_falls_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """More than two programs must all be tried, in the order they are configured."""
@@ -311,7 +311,7 @@ async def test_sshfs_unmount_falls_through_every_configured_program(
     assert "third -u -- /dst" in rendered
 
 
-async def test_sshfs_unmount_reports_no_configured_program(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sshfs_unmount_without_program(monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty configuration must be reported, not rendered as a broken snippet."""
     monkeypatch.setattr(SSHFSProvider, "unmount_executables", ())
     provider = SSHFSProvider(MagicMock(spec=Transport), SSHFSConfig("caller"))
@@ -339,7 +339,7 @@ async def test_sshfs_unmount_reports_no_configured_program(monkeypatch: pytest.M
         (DtachRuntime, "timeout_executable", lambda t: DtachRuntime.probe(t, "/s.sock")),
     ],
 )
-async def test_executable_paths_containing_spaces_are_quoted(
+async def test_paths_with_spaces_are_quoted(
     monkeypatch: pytest.MonkeyPatch,
     target: type,
     attribute: str,

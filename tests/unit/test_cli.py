@@ -96,7 +96,7 @@ def _handles(file: cli.RegistryFile) -> list[str]:
     return file.read().list_sessions(include_incomplete=True)
 
 
-def test_a_change_is_saved_at_once_in_a_private_file(file: cli.RegistryFile) -> None:
+def test_change_is_saved_privately(file: cli.RegistryFile) -> None:
     with _locked(file) as registry:
         _add(registry, "h")
         assert _handles(file) == ["h"]
@@ -110,9 +110,7 @@ def test_a_missing_file_is_an_empty_registry(file: cli.RegistryFile) -> None:
     assert not file.path.parent.exists()
 
 
-def test_a_failed_save_keeps_the_file_and_the_record(
-    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_failed_save_keeps_file(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> None:
     with _locked(file) as registry:
         _add(registry, "h")
         monkeypatch.setattr(cli.os, "fsync", MagicMock(side_effect=OSError("disk full")))
@@ -138,7 +136,7 @@ def test_a_save_keeps_a_symbolic_link(tmp_path: Path) -> None:
     assert "h" in json.loads(target.read_text())["sessions"]
 
 
-def test_a_change_without_the_lock_is_refused(file: cli.RegistryFile) -> None:
+def test_change_needs_lock(file: cli.RegistryFile) -> None:
     with _locked(file) as registry:
         _add(registry, "h")
 
@@ -165,7 +163,7 @@ def test_concurrent_changes_are_all_kept(file: cli.RegistryFile) -> None:
 
 
 @pytest.mark.parametrize("content", ["{", "[]"])
-def test_an_invalid_file_is_reported_and_kept(
+def test_invalid_file_is_kept(
     file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], content: str
 ) -> None:
     file.path.parent.mkdir()
@@ -177,7 +175,7 @@ def test_an_invalid_file_is_reported_and_kept(
     assert file.path.read_text() == content
 
 
-def test_the_default_file_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(cli.REGISTRY_VARIABLE, raising=False)
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     assert cli.default_registry() == Path("~/.local/state/diavlos/sessions.json")
@@ -189,7 +187,7 @@ def test_the_default_file_comes_from_the_environment(monkeypatch: pytest.MonkeyP
     assert cli.default_registry() == Path("/mine.json")
 
 
-def test_list_asks_each_session_of_its_own_host(
+def test_list_asks_own_hosts(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     capsys: pytest.CaptureFixture[str],
@@ -212,11 +210,12 @@ def test_list_asks_each_session_of_its_own_host(
     ]
 
 
-def test_reconcile_releases_only_what_no_longer_runs_on_its_own_host(
+def test_reconcile_uses_own_hosts(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Reconcile releases only what no longer runs on its own host."""
     hosts.update({None: _host(), "far": _host("b"), "down": _host(error="x")})
     with _locked(file) as registry:
         _add(registry, "a")
@@ -238,7 +237,7 @@ def test_reconcile_releases_only_what_no_longer_runs_on_its_own_host(
     assert _handles(file) == ["b", "c"]
 
 
-def test_reconcile_checks_again_once_it_holds_the_lock(
+def test_reconcile_rechecks_under_lock(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     monkeypatch: pytest.MonkeyPatch,
@@ -261,9 +260,10 @@ def test_reconcile_checks_again_once_it_holds_the_lock(
     assert _handles(file) == ["h"]
 
 
-def test_exec_names_the_command_that_ends_an_incomplete_session(
+def test_exec_incomplete_session(
     file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Exec names the command that ends an incomplete session."""
     with _locked(file) as registry:
         _add(registry, "h", state=SessionRecordState.CREATING)
 
@@ -272,7 +272,7 @@ def test_exec_names_the_command_that_ends_an_incomplete_session(
 
 
 @pytest.mark.parametrize("options", [[], ["--keep-children"]])
-def test_terminate_ends_a_running_session_through_its_host(
+def test_terminate_uses_host(
     file: cli.RegistryFile, hosts: dict[str | None, PerSessionTransport], options: list[str]
 ) -> None:
     hosts["far"] = _host("b")
@@ -288,7 +288,7 @@ def test_terminate_ends_a_running_session_through_its_host(
 
 
 @pytest.mark.parametrize("command", [["list"], ["terminate", "c"]])
-def test_an_error_escapes_control_characters_but_keeps_its_lines(
+def test_error_escapes_control_characters(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     capsys: pytest.CaptureFixture[str],
@@ -340,7 +340,7 @@ def test_a_failed_release_names_what_is_left(
     ],
     ids=["shell-line", "arguments", "inner-dashes"],
 )
-def test_exec_passes_on_the_output_and_status_without_holding_the_lock(
+def test_exec_does_not_hold_lock(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     monkeypatch: pytest.MonkeyPatch,
@@ -348,6 +348,7 @@ def test_exec_passes_on_the_output_and_status_without_holding_the_lock(
     words: list[str],
     command: str,
 ) -> None:
+    """Exec passes on the output and status without holding the lock."""
     hosts[None] = _host()
     with _locked(file) as registry:
         _add(registry, "h")
@@ -411,7 +412,7 @@ def test_create_prints_the_handle(
     assert capsys.readouterr().out == "new\n"
 
 
-def test_attach_exits_with_the_status_of_the_shell(
+def test_attach_exit_status(
     file: cli.RegistryFile,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -432,9 +433,8 @@ def test_attach_exits_with_the_status_of_the_shell(
     assert capsys.readouterr().err == ""
 
 
-def test_exec_limits_the_rebuild_of_a_remote_session_but_not_the_command(
-    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_exec_limits_rebuild_only(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exec limits the rebuild of a remote session but not the command."""
     limits: list[float | None] = []
     session = MagicMock()
     session.__enter__.return_value = session
@@ -463,7 +463,7 @@ def test_exec_needs_a_command(file: cli.RegistryFile, capsys: pytest.CaptureFixt
     assert "command" in capsys.readouterr().err
 
 
-def test_an_interrupt_ends_the_wait_for_the_lock(
+def test_interrupt_ends_lock_wait(
     file: cli.RegistryFile, hosts: dict[str | None, PerSessionTransport]
 ) -> None:
     """A blocking wait would keep the event loop from delivering the interrupt."""
@@ -483,14 +483,15 @@ def test_an_interrupt_ends_the_wait_for_the_lock(
     assert _handles(file) == ["h"]
 
 
-def test_create_refuses_a_relative_workspace_on_a_remote_host(
+def test_create_relative_remote_workspace(
     file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Create refuses a relative workspace on a remote host."""
     assert _run(file, "create", "tmux", "work", "sub", "--host", "far") == cli.FAILURE
     assert "absolute path: 'sub'" in capsys.readouterr().err
 
 
-def test_the_command_line_uses_only_the_public_package() -> None:
+def test_uses_public_package_only() -> None:
     """It is an example, so it must not rely on what an application should not import."""
     tree = ast.parse(Path(cli.__file__).read_text(encoding="utf-8"))
     imported = {
@@ -503,7 +504,7 @@ def test_the_command_line_uses_only_the_public_package() -> None:
 
 
 @pytest.mark.parametrize("interrupts", [1, 2])
-def test_an_interrupted_create_says_what_it_waits_for(
+def test_interrupted_create(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     monkeypatch: pytest.MonkeyPatch,
@@ -627,7 +628,7 @@ def test_jobs_escapes_control_characters(
     assert row.isprintable()
 
 
-def test_jobs_leaves_out_a_job_that_is_removed_meanwhile(
+def test_jobs_skips_removed_job(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
     removed = _job()
@@ -665,7 +666,7 @@ def test_logs_copies_both_streams(
     assert follows == [bool(options)]
 
 
-def test_wait_exits_with_the_status_of_the_job(
+def test_wait_exit_status(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
     job = _job()

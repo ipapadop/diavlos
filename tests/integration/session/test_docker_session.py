@@ -105,7 +105,7 @@ async def test_docker_lifecycle(
 
 
 @pytest.mark.local
-async def test_docker_exec_cmd_against_a_real_container(
+async def test_exec_cmd(
     docker_client: docker.DockerClient,
     docker_image: str,
     local_transport: LocalTransport,
@@ -147,7 +147,7 @@ async def test_docker_exec_cmd_against_a_real_container(
 
 
 @pytest.mark.local
-async def test_container_options_apply_to_every_command(
+async def test_options_apply_to_commands(
     docker_client: docker.DockerClient,
     docker_image: str,
     local_transport: LocalTransport,
@@ -250,7 +250,7 @@ async def test_copy_directory(
     ],
     ids=["network", "command", "argument"],
 )
-async def test_a_refused_container_leaves_nothing_behind(
+async def test_refused_container_cleanup(
     docker_client: docker.DockerClient,
     docker_image: str,
     local_transport: LocalTransport,

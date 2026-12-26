@@ -190,7 +190,7 @@ async def test_docker_session_from_registry_data(mock_from_env, mock_docker_clie
 
 
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_create_records_before_starting_a_container(
+async def test_create_records_first(
     mock_from_env: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -234,7 +234,7 @@ async def test_create_records_before_starting_a_container(
 
 
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_create_closes_client_when_container_run_fails(mock_from_env: MagicMock) -> None:
+async def test_create_failure_closes_client(mock_from_env: MagicMock) -> None:
     """A client is closed, and the provisional record rolled back, if no container starts."""
     client = MagicMock()
     client.containers.run.side_effect = RuntimeError("container run failed")
@@ -252,7 +252,7 @@ async def test_create_closes_client_when_container_run_fails(mock_from_env: Magi
 
 
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_a_client_whose_opening_was_cancelled_is_closed(mock_from_env: MagicMock) -> None:
+async def test_cancelled_open_closes_client(mock_from_env: MagicMock) -> None:
     """The thread that opens it cannot be stopped, so the client arrives after the caller left."""
     client = MagicMock()
     release = threading.Event()
@@ -278,9 +278,7 @@ async def test_a_client_whose_opening_was_cancelled_is_closed(mock_from_env: Mag
 
 @pytest.mark.parametrize("refused", [False, True])
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_create_waits_for_a_container_start_that_cannot_be_stopped(
-    mock_from_env: MagicMock, *, refused: bool
-) -> None:
+async def test_create_waits_for_start(mock_from_env: MagicMock, *, refused: bool) -> None:
     """Cancelled sooner, the container would start after a cleanup that could not find it."""
     client = MagicMock()
     registry = SessionRegistry()
@@ -316,7 +314,7 @@ async def test_create_waits_for_a_container_start_that_cannot_be_stopped(
 
 
 @pytest.mark.parametrize("stuck", [False, True])
-async def test_a_cancelled_removal_ends_before_its_caller_is_cancelled(
+async def test_cancelled_removal_ends_first(
     monkeypatch: pytest.MonkeyPatch, *, stuck: bool
 ) -> None:
     """Left running, it would make a retry fail, but a host may also have stopped answering."""
@@ -349,7 +347,7 @@ async def test_a_cancelled_removal_ends_before_its_caller_is_cancelled(
 
 
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_create_reports_the_daemon_explanation_for_a_missing_image(
+async def test_create_missing_image(
     mock_from_env: MagicMock,
 ) -> None:
     """A missing image is reported by the daemon's reason, not the HTTP request it failed on."""
@@ -371,7 +369,7 @@ async def test_create_reports_the_daemon_explanation_for_a_missing_image(
 
 
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_from_registry_data_closes_new_client_when_construction_fails(
+async def test_rebuild_failure_closes_client(
     mock_from_env: MagicMock,
 ) -> None:
     """Rebuild failures do not leak the client allocated for reconstruction."""
@@ -424,7 +422,7 @@ def _removal_command(staging: str) -> str:
     return f"rm -rf -- {staging}"
 
 
-async def test_sync_local_to_remote_uses_diavlos_staging_path() -> None:
+async def test_upload_staging() -> None:
     transport = MagicMock(spec=Transport)
     session = DockerSession(
         transport=transport,
@@ -445,7 +443,7 @@ async def test_sync_local_to_remote_uses_diavlos_staging_path() -> None:
     transport.run.assert_any_call(_removal_command(staging))
 
 
-async def test_sync_remote_to_local_uses_diavlos_staging_path() -> None:
+async def test_download_staging() -> None:
     transport = MagicMock(spec=Transport)
     session = DockerSession(
         transport=transport,
@@ -595,7 +593,7 @@ async def _create_mounted(registry: SessionRegistry, **kwargs: Any) -> DockerSes
         )
 
 
-async def test_create_binds_resolved_mounts_with_access_modes(mounted_docker) -> None:
+async def test_create_binds_mounts(mounted_docker) -> None:
     """Resolved staging paths are bound at their public targets with their access modes."""
     client, registry = mounted_docker
 
@@ -610,7 +608,7 @@ async def test_create_binds_resolved_mounts_with_access_modes(mounted_docker) ->
     assert registry.get_session("new-handle")["state"] == "active"
 
 
-async def test_create_prepares_mounts_before_the_container(mounted_docker) -> None:
+async def test_create_prepares_mounts_first(mounted_docker) -> None:
     """Mounts must be healthy before the runtime that binds them exists."""
     _, registry = mounted_docker
 
@@ -619,7 +617,7 @@ async def test_create_prepares_mounts_before_the_container(mounted_docker) -> No
     assert registry.events == ["mount", "runtime"]
 
 
-async def test_create_uses_deterministic_container_name(mounted_docker) -> None:
+async def test_create_container_name(mounted_docker) -> None:
     """A recorded name lets cleanup find a container whose id was never stored."""
     client, registry = mounted_docker
 
@@ -649,7 +647,7 @@ async def test_create_uses_deterministic_container_name(mounted_docker) -> None:
     ],
 )
 @patch("diavlos.runtime.docker.docker.from_env")
-async def test_create_rejects_untyped_mount_configuration_before_connecting(
+async def test_create_rejects_untyped_config(
     mock_from_env: MagicMock, kwargs: dict[str, Any], message: str
 ) -> None:
     """Invalid mounts are rejected even when no Docker daemon is available."""
@@ -665,7 +663,7 @@ async def test_create_rejects_untyped_mount_configuration_before_connecting(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_create_mount_failure_leaves_no_container_or_record(mounted_docker) -> None:
+async def test_create_mount_failure(mounted_docker) -> None:
     """A failed mount preparation must not start a container."""
     client, registry = mounted_docker
     registry.prepare_error = SessionSetupError("mount failed")
@@ -678,7 +676,7 @@ async def test_create_mount_failure_leaves_no_container_or_record(mounted_docker
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_create_container_failure_releases_mounts_and_record(mounted_docker) -> None:
+async def test_create_container_failure(mounted_docker) -> None:
     """A failed container run releases the mounts the attempt acquired."""
     client, registry = mounted_docker
     client.containers.run.side_effect = RuntimeError("container run failed")
@@ -691,7 +689,7 @@ async def test_create_container_failure_releases_mounts_and_record(mounted_docke
     client.close.assert_called_once_with()
 
 
-async def test_terminate_removes_container_before_releasing_mounts(mounted_docker) -> None:
+async def test_terminate_order(mounted_docker) -> None:
     """Mounts are released only after the container binding them is gone."""
     client, registry = mounted_docker
     session = await _create_mounted(registry)
@@ -707,7 +705,7 @@ async def test_terminate_removes_container_before_releasing_mounts(mounted_docke
     assert registry.get_session("new-handle") is None
 
 
-async def test_from_registry_data_verifies_bound_mounts(mounted_docker) -> None:
+async def test_rebuild_verifies_mounts(mounted_docker) -> None:
     """Rebuilding a mounted session checks the health of every bound mount."""
     _, registry = mounted_docker
     await _create_mounted(registry)
@@ -721,7 +719,7 @@ async def test_from_registry_data_verifies_bound_mounts(mounted_docker) -> None:
 
 
 @pytest.mark.parametrize("health", [MountHealth.ABSENT, MountHealth.STALE, MountHealth.FOREIGN])
-async def test_from_registry_data_reports_a_mount_the_container_cannot_see(
+async def test_rebuild_reports_unseen_mount(
     mounted_docker,
     health: MountHealth,
 ) -> None:
@@ -735,7 +733,7 @@ async def test_from_registry_data_reports_a_mount_the_container_cannot_see(
         await DockerSession.from_registry_data(data, MagicMock(spec=Transport), registry)
 
 
-async def test_record_runtime_status_reports_missing_container(mounted_docker) -> None:
+async def test_status_of_missing_container(mounted_docker) -> None:
     """A removed container is reported absent without changing anything."""
     client, registry = mounted_docker
     await _create_mounted(registry)
@@ -765,7 +763,7 @@ def _creating_record(registry: SessionRegistry, name: str) -> dict[str, Any]:
     return registry.get_session("h")
 
 
-async def test_cleanup_record_removes_container_claimed_by_name(mounted_docker) -> None:
+async def test_cleanup_removes_named_container(mounted_docker) -> None:
     """A crash before the container id is recorded still cleans up by name."""
     client, registry = mounted_docker
     record = _creating_record(registry, "diavlos-h")
@@ -793,7 +791,8 @@ def _session(**overrides: Any) -> DockerSession:
     return DockerSession(**(fields | overrides))
 
 
-async def test_terminate_cannot_leave_the_processes_of_a_container_running() -> None:
+async def test_terminate_requires_kill_children() -> None:
+    """Terminate cannot leave the processes of a container running."""
     session = _session()
 
     with pytest.raises(ValueError, match="kill_children"):
@@ -819,7 +818,7 @@ async def test_terminate_closes_the_docker_client() -> None:
     client.close.assert_called_once_with()
 
 
-async def test_terminate_closes_the_docker_client_even_when_release_fails() -> None:
+async def test_terminate_failure_closes_client() -> None:
     """A failed release still closes the client instead of leaking the connection."""
     client = MagicMock()
     registry = registry_mock()
@@ -832,13 +831,13 @@ async def test_terminate_closes_the_docker_client_even_when_release_fails() -> N
     client.close.assert_called_once_with()
 
 
-def test_session_refuses_a_handle_that_would_move_its_staging_root() -> None:
+def test_unsafe_handle_is_refused() -> None:
     """A tampered handle cannot make a transfer create or remove a directory elsewhere."""
     with pytest.raises(RegistryDataError, match="handle"):
         _session(handle_id="x/../../../home/u")
 
 
-def test_session_context_manager_closes_the_docker_client() -> None:
+def test_context_manager_closes_client() -> None:
     """Using a session as a context manager closes its client on exit."""
     client = MagicMock()
 
@@ -856,7 +855,7 @@ def test_close_swallows_client_failures() -> None:
     _session(docker_client=client).close()
 
 
-def test_context_vars_expose_the_container_id() -> None:
+def test_context_has_container_id() -> None:
     """Manifest paths can substitute `{container_id}` for a Docker session."""
     session = _session()
 
@@ -866,7 +865,7 @@ def test_context_vars_expose_the_container_id() -> None:
     }
 
 
-async def test_interactive_shell_quotes_the_container_id() -> None:
+async def test_interactive_shell_quotes_id() -> None:
     """A container id is never interpolated into the shell unquoted."""
     transport = MagicMock(spec=Transport)
     session = _session(transport=transport, container_id="weird id;rm -rf /")
@@ -879,7 +878,7 @@ async def test_interactive_shell_quotes_the_container_id() -> None:
     )
 
 
-async def test_sync_quotes_paths_and_removes_the_staging_directory_on_failure() -> None:
+async def test_failed_sync_removes_staging() -> None:
     """A failed transfer still leaves no staging directory behind on the host."""
     transport = MagicMock(spec=Transport)
     transport.push.side_effect = RuntimeError("push failed")
@@ -901,7 +900,7 @@ async def test_run_cmd_wraps_docker_sdk_failures() -> None:
         await session.run_cmd("ls")
 
 
-async def test_concurrent_syncs_stage_into_separate_directories() -> None:
+async def test_concurrent_syncs_are_separate() -> None:
     """Two transfers of one session must not share, overwrite, or remove each other's staging."""
     transport = MagicMock(spec=Transport)
     session = _session(transport=transport)
@@ -941,7 +940,7 @@ async def test_upload_staging_name(
     )
 
 
-async def test_a_transfer_never_removes_the_shared_staging_root() -> None:
+async def test_transfer_keeps_staging_root() -> None:
     """Removing the root per transfer would race a concurrent transfer creating its own."""
     transport = MagicMock(spec=Transport)
     session = _session(transport=transport)
@@ -968,7 +967,7 @@ def _docker_session(container: MagicMock) -> DockerSession:
     )
 
 
-async def test_exec_cmd_runs_through_a_shell_and_separates_the_streams() -> None:
+async def test_exec_cmd_separates_streams() -> None:
     """A pipeline or redirection means in Docker what it means in the other backends."""
     container = MagicMock()
     container.exec_run.return_value = (0, (b"out", b"err"))
@@ -981,7 +980,7 @@ async def test_exec_cmd_runs_through_a_shell_and_separates_the_streams() -> None
     assert (result.exit_code, result.stdout, result.stderr) == (0, "out", "err")
 
 
-async def test_get_context_reads_home_through_a_shell_in_the_container() -> None:
+async def test_context_reads_home() -> None:
     """The container has a home of its own, and only a shell expands `$HOME`."""
     container = MagicMock()
     container.exec_run.return_value = (0, (b"/home/app", None))
@@ -993,14 +992,15 @@ async def test_get_context_reads_home_through_a_shell_in_the_container() -> None
     assert argv[:2] == ["/bin/sh", "-c"]
 
 
-async def test_get_context_falls_back_when_the_container_has_no_home() -> None:
+async def test_context_without_home() -> None:
+    """`get_context` falls back when the container has no home."""
     container = MagicMock()
     container.exec_run.return_value = (2, (None, b"HOME: parameter not set"))
 
     assert (await _docker_session(container).get_context())["home"] == "/root"
 
 
-async def test_exec_cmd_reports_a_non_zero_exit_rather_than_raising() -> None:
+async def test_exec_cmd_non_zero_exit() -> None:
     """Unlike run_cmd, exec_cmd leaves the verdict to the caller."""
     container = MagicMock()
     container.exec_run.return_value = (3, (None, b"boom"))
@@ -1013,7 +1013,8 @@ async def test_exec_cmd_reports_a_non_zero_exit_rather_than_raising() -> None:
 
 
 @pytest.mark.parametrize("timeout", [None, 5])
-async def test_exec_cmd_gives_docker_the_directory_and_environment(timeout: float | None) -> None:
+async def test_exec_cmd_scope(timeout: float | None) -> None:
+    """`exec_cmd` gives Docker the directory and environment."""
     container = MagicMock()
     container.exec_run.return_value = (0, (None, None))
 
@@ -1026,7 +1027,8 @@ async def test_exec_cmd_gives_docker_the_directory_and_environment(timeout: floa
     )
 
 
-async def test_exec_cmd_refuses_a_relative_directory_before_running() -> None:
+async def test_exec_cmd_rejects_relative_cwd() -> None:
+    """`exec_cmd` refuses a relative directory before running."""
     container = MagicMock()
 
     with pytest.raises(ValueError, match="absolute"):
@@ -1043,7 +1045,7 @@ async def test_exec_cmd_reports_a_daemon_failure() -> None:
         await _docker_session(container).exec_cmd("true")
 
 
-async def test_exec_cmd_times_out_while_the_exec_keeps_running() -> None:
+async def test_exec_cmd_timeout() -> None:
     """A timeout reports that Diavlos stopped waiting, not that the work was stopped."""
     running = threading.Event()
     container = MagicMock()
@@ -1061,7 +1063,8 @@ async def test_exec_cmd_times_out_while_the_exec_keeps_running() -> None:
         running.set()
 
 
-async def test_exec_cmd_with_a_timeout_returns_a_result_that_arrives_in_time() -> None:
+async def test_exec_cmd_result_in_time() -> None:
+    """`exec_cmd` with a timeout returns a result that arrives in time."""
     container = MagicMock()
     container.exec_run.return_value = (0, (b"quick", None))
 
@@ -1070,7 +1073,7 @@ async def test_exec_cmd_with_a_timeout_returns_a_result_that_arrives_in_time() -
     assert (result.exit_code, result.stdout, result.stderr) == (0, "quick", "")
 
 
-async def test_capture_output_reads_the_container_logs() -> None:
+async def test_capture_output() -> None:
     container = MagicMock()
     container.logs.return_value = b"first\nsecond\n"
 
@@ -1079,7 +1082,7 @@ async def test_capture_output_reads_the_container_logs() -> None:
     container.logs.assert_called_once_with(tail=20)
 
 
-async def test_capture_output_reports_a_daemon_failure() -> None:
+async def test_capture_output_daemon_failure() -> None:
     container = MagicMock()
     container.logs.side_effect = docker.errors.APIError("down")
 
@@ -1087,7 +1090,7 @@ async def test_capture_output_reports_a_daemon_failure() -> None:
         await _docker_session(container).capture_output()
 
 
-async def test_capture_output_rejects_a_nonpositive_limit() -> None:
+async def test_capture_output_rejects_bad_limit() -> None:
     container = MagicMock()
 
     with pytest.raises(ValueError, match="lines must be a positive integer"):
@@ -1107,7 +1110,7 @@ def _container_attrs(
     return {"NetworkSettings": {"Networks": {"default": {"IPAddress": address}}, "Ports": ports}}
 
 
-async def test_a_remote_forward_tunnels_to_the_port_the_docker_host_publishes(
+async def test_remote_forward_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Docker picks a free port on its own host, so the tunnel goes wherever it chose."""
@@ -1137,7 +1140,7 @@ async def test_a_remote_forward_tunnels_to_the_port_the_docker_host_publishes(
     assert session.forwards[0].target == ("127.0.0.1", 49153)
 
 
-async def test_a_local_forward_is_published_at_its_local_port(
+async def test_local_forward_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No tunnel runs to a local container, so the published port is the offered one."""
@@ -1155,7 +1158,7 @@ async def test_a_local_forward_is_published_at_its_local_port(
     assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": ("127.0.0.1", 9111)}
 
 
-async def test_a_local_forward_is_published_at_a_free_port_by_default(
+async def test_local_forward_free_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The container's port is not the caller's, so its number may be taken here."""
@@ -1176,7 +1179,7 @@ async def test_a_local_forward_is_published_at_a_free_port_by_default(
 
 
 @pytest.mark.parametrize("host", [None, "user@host"])
-async def test_create_rejects_a_forward_to_another_host(
+async def test_create_rejects_other_host_forward(
     monkeypatch: pytest.MonkeyPatch, host: str | None
 ) -> None:
     """A Docker forward reaches a port of the container, never another address."""
@@ -1199,9 +1202,10 @@ async def test_create_rejects_a_forward_to_another_host(
     runner.run.assert_not_called()
 
 
-async def test_create_keeps_the_mounts_of_the_options_beside_the_late_mount_directory(
+async def test_create_keeps_option_mounts(
     mounted_docker,
 ) -> None:
+    """Create keeps the mounts of the options beside the late mount directory."""
     client, registry = mounted_docker
     volume = docker.types.Mount("/cache", "cache")
     options = ContainerOptions(extra={"mounts": [volume]})
@@ -1214,7 +1218,7 @@ async def test_create_keeps_the_mounts_of_the_options_beside_the_late_mount_dire
     assert options.extra["mounts"] == [volume]
 
 
-async def test_create_binds_the_late_mount_directory_read_only_with_rslave_propagation(
+async def test_create_binds_late_directory(
     mounted_docker,
 ) -> None:
     """A later mount must reach the container, which must not replace its mount point."""
@@ -1229,7 +1233,7 @@ async def test_create_binds_the_late_mount_directory_read_only_with_rslave_propa
 
 
 @pytest.mark.parametrize("root", ["relative", "/", "/mnt/late/", "/mnt/../late", "/work/late"])
-async def test_create_rejects_an_unusable_late_mount_root(mounted_docker, root: str) -> None:
+async def test_create_rejects_bad_late_root(mounted_docker, root: str) -> None:
     client, registry = mounted_docker
 
     with pytest.raises(MountConfigurationError, match="late_mount_root"):
@@ -1238,7 +1242,8 @@ async def test_create_rejects_an_unusable_late_mount_root(mounted_docker, root: 
     client.containers.run.assert_not_called()
 
 
-async def test_create_with_a_late_mount_root_needs_a_configuration(mounted_docker) -> None:
+async def test_late_root_needs_configuration(mounted_docker) -> None:
+    """Create with a late mount root needs a configuration."""
     client, registry = mounted_docker
 
     with pytest.raises(MountConfigurationError, match="late mounts require a typed SSHFSConfig"):
@@ -1286,7 +1291,8 @@ def _late_mount_manager() -> MagicMock:
     return manager
 
 
-async def test_add_mounts_makes_each_mount_under_the_late_directory() -> None:
+async def test_add_mounts() -> None:
+    """`add_mounts` makes each mount under the late directory."""
     manager = _late_mount_manager()
     session = _active_docker(mount_manager=manager)
 
@@ -1296,7 +1302,8 @@ async def test_add_mounts_makes_each_mount_under_the_late_directory() -> None:
 
 
 @pytest.mark.parametrize("target", ["/work", "/mnt/late", "/mnt/late/a/b"])
-async def test_add_mounts_rejects_a_target_not_directly_under_the_root(target: str) -> None:
+async def test_add_mounts_rejects_outside_target(target: str) -> None:
+    """`add_mounts` rejects a target not directly under the root."""
     manager = _late_mount_manager()
     session = _active_docker(mount_manager=manager)
 
@@ -1304,14 +1311,16 @@ async def test_add_mounts_rejects_a_target_not_directly_under_the_root(target: s
         await session.add_mounts([MountSpec("/src", target)])
 
 
-async def test_add_mounts_needs_a_session_created_with_a_late_mount_root() -> None:
+async def test_add_mounts_needs_late_root() -> None:
+    """`add_mounts` needs a session created with a late mount root."""
     session = _active_docker(late_mount_root=None, mount_manager=_late_mount_manager())
 
     with pytest.raises(MountConfigurationError, match="late_mount_root"):
         await session.add_mounts([MountSpec("/src", "/mnt/late/src")])
 
 
-async def test_remove_mount_rejects_a_mount_bound_when_the_container_started() -> None:
+async def test_remove_mount_rejects_bound_mount() -> None:
+    """`remove_mount` rejects a mount bound when the container started."""
     manager = _late_mount_manager()
     session = _active_docker(mount_manager=manager)
 
@@ -1321,7 +1330,7 @@ async def test_remove_mount_rejects_a_mount_bound_when_the_container_started() -
     manager.remove.assert_not_called()
 
 
-async def test_add_forwards_tunnels_to_the_container_address(
+async def test_add_forwards(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A running container cannot publish a port, but its host reaches it directly."""
@@ -1344,7 +1353,8 @@ async def test_add_forwards_tunnels_to_the_container_address(
     assert opened[1].endswith("-O forward -L 127.0.0.1:9001:172.17.0.2:80 -- user@host")
 
 
-async def test_add_forwards_rejects_a_container_without_an_address() -> None:
+async def test_add_forwards_needs_address() -> None:
+    """`add_forwards` rejects a container without an address."""
     session = _active_docker()
     session.docker_client.containers.get.return_value = MagicMock(
         attrs={"NetworkSettings": {"Networks": {}}}
@@ -1354,14 +1364,15 @@ async def test_add_forwards_rejects_a_container_without_an_address() -> None:
         await session.add_forwards([ForwardSpec(remote_port=80)])
 
 
-async def test_a_local_docker_session_cannot_add_forwards() -> None:
+async def test_local_add_forwards_is_refused() -> None:
     session = _active_docker(host=None)
 
     with pytest.raises(ForwardSetupError, match="declared when it is created"):
         await session.add_forwards([ForwardSpec(remote_port=80)])
 
 
-async def test_remove_forward_rejects_a_port_the_container_publishes_locally() -> None:
+async def test_remove_forward_rejects_published() -> None:
+    """`remove_forward` rejects a port the container publishes locally."""
     forward = ResolvedForward(ForwardSpec(remote_port=80), 9001, state=ResourceState.OWNED)
     manager = MagicMock(items=[forward])
     session = _active_docker(host=None, forward_manager=manager)
@@ -1372,7 +1383,7 @@ async def test_remove_forward_rejects_a_port_the_container_publishes_locally() -
     manager.remove.assert_not_called()
 
 
-async def test_add_forwards_rejects_a_forward_to_another_host() -> None:
+async def test_add_forwards_rejects_other_host() -> None:
     session = _active_docker()
 
     with pytest.raises(ForwardConfigurationError, match="target_host"):
@@ -1381,7 +1392,7 @@ async def test_add_forwards_rejects_a_forward_to_another_host() -> None:
     assert "forwards" not in session.registry.get_session("h")["data"]
 
 
-async def test_a_rejected_first_mount_leaves_the_record_alone() -> None:
+async def test_rejected_mount_keeps_record() -> None:
     """A session that takes no late mounts records no configuration for one it refused."""
     session = _active_docker(late_mount_root=None)
 
@@ -1442,7 +1453,7 @@ def _tunnelled(connect_host: str, connect_port: int) -> ResolvedForward:
         ),
     ],
 )
-async def test_reconcile_moves_a_tunnel_whose_container_target_changed(
+async def test_reconcile_moves_changed_tunnel(
     monkeypatch: pytest.MonkeyPatch,
     recorded: tuple[str, int],
     attrs: dict[str, Any],
@@ -1471,9 +1482,10 @@ async def test_reconcile_moves_a_tunnel_whose_container_target_changed(
     assert recorded_forward["state"] == "owned"
 
 
-async def test_reconcile_leaves_a_tunnel_whose_target_did_not_move(
+async def test_reconcile_keeps_unmoved_tunnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Reconcile leaves a tunnel whose target did not move."""
     runner = StatefulRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
@@ -1505,7 +1517,8 @@ async def test_reconcile_restores_a_late_mount() -> None:
     manager.reconcile.assert_called_once_with()
 
 
-async def test_reconcile_still_refuses_to_restore_a_mount_bound_at_start() -> None:
+async def test_reconcile_refuses_bound_mount() -> None:
+    """Reconcile still refuses to restore a mount bound at start."""
     manager = _late_mount_manager()
     manager.health_all.side_effect = lambda mounts: [MountHealth.STALE for _ in mounts]
     session = _active_docker(mount_manager=manager)
@@ -1524,7 +1537,7 @@ async def test_reconcile_still_refuses_to_restore_a_mount_bound_at_start() -> No
     manager.reconcile.assert_not_called()
 
 
-async def test_reconcile_keeps_a_tunnel_a_stopped_container_reports_no_target_for(
+async def test_reconcile_stopped_container(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A stopped container still exists, but publishes no port and has no address."""
@@ -1554,7 +1567,7 @@ async def test_reconcile_keeps_a_tunnel_a_stopped_container_reports_no_target_fo
     ]
 
 
-async def test_reconcile_reports_mounts_recorded_without_a_configuration() -> None:
+async def test_reconcile_needs_configuration() -> None:
     """A corrupt record is not a mount the container lost."""
     session = _active_docker()
     tag = ResolvedMount.new_tag()
@@ -1577,7 +1590,7 @@ def _named_container(name: str, labels: dict[str, str] | None = None) -> MagicMo
     return container
 
 
-async def test_create_rollback_leaves_a_container_that_already_held_the_name(
+async def test_rollback_keeps_existing_container(
     mounted_docker,
 ) -> None:
     """A name conflict must not let rollback stop and remove the container holding it."""
@@ -1595,7 +1608,7 @@ async def test_create_rollback_leaves_a_container_that_already_held_the_name(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_create_labels_the_container_with_its_handle(mounted_docker) -> None:
+async def test_create_labels_container(mounted_docker) -> None:
     """The label is what proves a container found by name belongs to a session."""
     client, registry = mounted_docker
 
@@ -1614,7 +1627,7 @@ async def test_create_labels_the_container_with_its_handle(mounted_docker) -> No
     ],
     ids=["unlabelled", "another-handle", "id-prefix-match"],
 )
-async def test_cleanup_record_leaves_a_container_it_cannot_prove_it_owns(
+async def test_cleanup_spares_unproven_container(
     mounted_docker, caplog, actual_name: str, labels: dict[str, str]
 ) -> None:
     """Only a container with the recorded name and the handle's label is removed by name."""
@@ -1641,7 +1654,7 @@ async def test_cleanup_record_leaves_a_container_it_cannot_prove_it_owns(
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_host_staging_is_private_on_a_real_shell(local_session_root) -> None:
+async def test_staging_is_private(local_session_root) -> None:
     """Staged copies must not be reachable by other users of the Docker host."""
     root = Path(f"{local_session_root}test-handle")
     staging_root = root / "docker"
@@ -1654,7 +1667,7 @@ async def test_host_staging_is_private_on_a_real_shell(local_session_root) -> No
     assert list(staging_root.iterdir()) == []
 
 
-async def test_host_staging_refuses_a_symlinked_root(local_session_root) -> None:
+async def test_staging_refuses_symlinked_root(local_session_root) -> None:
     """A root another user planted would let them redirect what a transfer stages."""
     target = local_session_root.parent / "target"
     target.mkdir(mode=0o700)
@@ -1668,7 +1681,7 @@ async def test_host_staging_refuses_a_symlinked_root(local_session_root) -> None
     assert list(target.iterdir()) == []
 
 
-async def test_host_staging_after_release_does_not_recreate_the_session_root(
+async def test_staging_after_release(
     local_session_root,
 ) -> None:
     """Nothing would remove the root again, since the record that named it is gone."""
@@ -1682,9 +1695,7 @@ async def test_host_staging_after_release_does_not_recreate_the_session_root(
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_host_staging_removes_a_root_that_a_copy_recreated_after_release(
-    local_session_root, *, cancelled: bool
-) -> None:
+async def test_staging_removes_recreated_root(local_session_root, *, cancelled: bool) -> None:
     """A copy creates missing parents, and no record names them if the removal is cut short."""
     registry = _active_registry()
     transport = LocalTransport()
@@ -1716,7 +1727,7 @@ async def test_host_staging_removes_a_root_that_a_copy_recreated_after_release(
     assert not root.exists()
 
 
-async def test_host_staging_removes_its_directory_when_creation_fails() -> None:
+async def test_staging_failure_removes_directory() -> None:
     """A creation that ran remotely but reported a failure must not leak its directory."""
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = [TransportError("timed out"), ""]
@@ -1729,7 +1740,7 @@ async def test_host_staging_removes_its_directory_when_creation_fails() -> None:
     transport.run.assert_called_with(_removal_command(staging))
 
 
-async def test_host_staging_logs_what_it_cannot_remove(caplog: pytest.LogCaptureFixture) -> None:
+async def test_staging_failure_log(caplog: pytest.LogCaptureFixture) -> None:
     """A failed removal does not fail the copy, so only the log can report what is left."""
     transport = MagicMock(spec=Transport)
     session = _session(transport=transport, registry=(registry := _active_registry()))
@@ -1794,7 +1805,7 @@ async def test_host_staging_logs_what_it_cannot_remove(caplog: pytest.LogCapture
         ),
     ],
 )
-async def test_a_lost_daemon_connection_raises_a_diavlos_exception(
+async def test_lost_daemon(
     call: Callable[[docker.DockerClient], object], error: type[DiavlosError]
 ) -> None:
     """The SDK raises a `requests` exception, not a Docker one, when it cannot connect."""
@@ -1807,7 +1818,7 @@ async def test_a_lost_daemon_connection_raises_a_diavlos_exception(
         client.close()
 
 
-async def test_get_context_does_not_guess_a_home_when_the_daemon_is_lost() -> None:
+async def test_context_when_daemon_is_lost() -> None:
     """A guessed home would copy the files of a manifest to the wrong directory."""
     client = docker.DockerClient(base_url="tcp://127.0.0.1:1", version="1.43")
     try:
@@ -1817,13 +1828,13 @@ async def test_get_context_does_not_guess_a_home_when_the_daemon_is_lost() -> No
         client.close()
 
 
-def test_an_unreachable_remote_host_raises_a_diavlos_exception() -> None:
+def test_unreachable_host() -> None:
     """The SDK lets paramiko's exception through when the SSH connection fails."""
     with pytest.raises(SessionSetupError, match="Could not reach the Docker daemon"):
         docker_client("user@127.0.0.1:1")
 
 
-def test_remote_client_without_paramiko_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_paramiko_names_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     """A remote daemon the SDK cannot reach for want of paramiko says how to install it."""
 
     def unreachable(**_kwargs: Any) -> None:
@@ -1837,7 +1848,7 @@ def test_remote_client_without_paramiko_names_the_extra(monkeypatch: pytest.Monk
         docker_client("user@host")
 
 
-def test_remote_client_with_paramiko_keeps_the_plain_message(
+def test_paramiko_keeps_plain_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Another failure to reach a remote daemon does not blame a missing extra."""
@@ -1870,7 +1881,7 @@ async def _create_plain(
 
 
 @pytest.mark.parametrize(("kwargs", "expected"), [({}, 1), ({"stop_timeout": 4}, 4)])
-async def test_terminate_stops_the_container_with_the_recorded_timeout(
+async def test_terminate_uses_recorded_timeout(
     monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], expected: int
 ) -> None:
     """The stop timeout chosen at creation is recorded and used to release the container."""
@@ -1883,7 +1894,7 @@ async def test_terminate_stops_the_container_with_the_recorded_timeout(
     container.stop.assert_called_once_with(timeout=expected)
 
 
-async def test_a_later_process_releases_with_the_recorded_timeout(
+async def test_later_release_uses_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cleanup from the record alone, as `cleanup_session()` does, uses the same timeout."""
@@ -1897,7 +1908,7 @@ async def test_a_later_process_releases_with_the_recorded_timeout(
 
 
 @pytest.mark.parametrize("stop_timeout", [-1, 1.5, True, "3"])
-async def test_create_rejects_an_unusable_stop_timeout(
+async def test_create_rejects_bad_timeout(
     monkeypatch: pytest.MonkeyPatch, stop_timeout: object
 ) -> None:
     """A stop timeout is a whole number of seconds, zero or more."""
@@ -1909,7 +1920,7 @@ async def test_create_rejects_an_unusable_stop_timeout(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_release_refuses_a_negative_recorded_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_release_rejects_negative_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tampered timeout is refused before the daemon is asked to stop anything."""
     registry = SessionRegistry()
     session, container = await _create_plain(monkeypatch, registry)
@@ -1922,7 +1933,7 @@ async def test_release_refuses_a_negative_recorded_timeout(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize("paused", ["sh", "rm"])
-async def test_a_copy_that_starts_during_its_removal_leaves_nothing(
+async def test_copy_during_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, paused: str
 ) -> None:
     """At any point in one, the other can run: one of them must notice the other.
@@ -1956,7 +1967,7 @@ async def test_a_copy_that_starts_during_its_removal_leaves_nothing(
     assert list(staging.parent.iterdir()) == []
 
 
-async def test_a_cancelled_copy_leaves_no_container_data_on_the_host(
+async def test_cancelled_copy_leaves_no_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_session_root: Path
 ) -> None:
     """The command runs on at the host without its ssh, and `docker cp` makes what is missing."""

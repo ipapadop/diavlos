@@ -16,7 +16,8 @@ def test_round_trips_through_its_record() -> None:
     assert parse_owned_resource(record, "path", "dtach socket") == resource
 
 
-def test_released_marks_the_state_without_losing_the_locator() -> None:
+def test_released_keeps_locator() -> None:
+    """Released marks the state without losing the locator."""
     released = OwnedResource("diavlos-1", ResourceState.ACQUIRING).released()
 
     assert released == OwnedResource("diavlos-1", ResourceState.RELEASED)
@@ -31,7 +32,7 @@ def test_released_marks_the_state_without_losing_the_locator() -> None:
         (ResourceState.RELEASED, False),
     ],
 )
-def test_needs_release_covers_only_acquired_states(state: ResourceState, expected: bool) -> None:  # noqa: FBT001
+def test_needs_release(state: ResourceState, expected: bool) -> None:  # noqa: FBT001
     """Cleanup must touch a resource that may exist, and only such a resource."""
     assert OwnedResource("locator", state).needs_release is expected
 
@@ -52,7 +53,7 @@ def test_rejects_malformed_records(raw: Any, match: str) -> None:
         parse_owned_resource(raw, "path", "dtach socket")
 
 
-def test_reports_failures_as_the_callers_error_type() -> None:
+def test_failure_error_type() -> None:
     """The mount package reports its own records as configuration errors."""
     with pytest.raises(MountConfigurationError):
         parse_owned_resource(None, "path", "mount handle directory", MountConfigurationError)

@@ -57,7 +57,7 @@ def test_public_api_exports_diavlos_names() -> None:
     assert diavlos.DiavlosError is DiavlosError
 
 
-def test_session_setup_error_preserves_lifecycle_context() -> None:
+def test_setup_error_context() -> None:
     """Catch setup errors that omit a recovery handle or cleanup failure."""
     cleanup_error = SessionCleanupError("handle-1", [{"phase": "mount"}])
     error = SessionSetupError(
@@ -70,7 +70,7 @@ def test_session_setup_error_preserves_lifecycle_context() -> None:
     assert error.cleanup_error is cleanup_error
 
 
-def test_session_cleanup_error_exposes_all_cleanup_failures() -> None:
+def test_cleanup_error_failures() -> None:
     """Catch cleanup failures that drop the handle or individual failures."""
     failures: list[dict[str, object]] = [
         {"phase": "mount", "resource_type": "sshfs", "locator": "/target"}
@@ -82,7 +82,7 @@ def test_session_cleanup_error_exposes_all_cleanup_failures() -> None:
     assert error.failures == failures
 
 
-def test_mount_errors_preserve_manager_cleanup_context() -> None:
+def test_mount_error_context() -> None:
     """Mount setup and cleanup aggregates must retain every recovery detail."""
     failures: list[dict[str, object]] = [
         {

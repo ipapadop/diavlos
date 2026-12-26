@@ -73,7 +73,7 @@ def _recorded_registry() -> SessionRegistry:
     return registry
 
 
-async def test_session_runtime_status_asks_its_runtime() -> None:
+async def test_runtime_status() -> None:
     """A session inspects its runtime through the runtime class it declares."""
 
     class StubRuntime:
@@ -91,7 +91,7 @@ async def test_session_runtime_status_asks_its_runtime() -> None:
     assert await InspectableSession().runtime_status() is RuntimeStatus.PRESENT
 
 
-async def test_session_reconcile_mounts_delegates_to_its_mount_manager() -> None:
+async def test_reconcile_mounts() -> None:
     """The manager reads and rewrites the record; the session keeps no copy."""
     reconciled = ResolvedMount(
         MountSpec("/caller", "/session"),
@@ -124,7 +124,7 @@ async def test_session_reconcile_mounts_delegates_to_its_mount_manager() -> None
     assert session.mounts == [reconciled]
 
 
-async def test_session_reconcile_mounts_without_mounts_needs_no_provider() -> None:
+async def test_reconcile_without_mounts() -> None:
     """Catch no-mount sessions requiring a provider or configuration to be usable."""
     session = MockSession(handle_id="handle", registry=_recorded_registry())
 
@@ -133,7 +133,7 @@ async def test_session_reconcile_mounts_without_mounts_needs_no_provider() -> No
     assert session.mounts == []
 
 
-async def test_session_terminate_owned_resources_routes_through_shared_lifecycle() -> None:
+async def test_terminate_uses_lifecycle() -> None:
     """Catch backend helpers deleting records without crash-safe pending state."""
     events: list[str] = []
 
@@ -170,7 +170,7 @@ async def test_session_terminate_owned_resources_routes_through_shared_lifecycle
     assert events == ["state:cleanup_pending", "runtime:release", "registry:delete"]
 
 
-async def test_session_get_context_includes_backend_variables() -> None:
+async def test_context_variables() -> None:
     """A backend adds its own variables through the `_context_vars` hook."""
 
     class ContainerSession(MockSession):
@@ -187,7 +187,7 @@ async def test_session_get_context_includes_backend_variables() -> None:
     assert context["home"] == "/home/user"
 
 
-async def test_session_get_context_reads_home_without_using_the_session_shell(monkeypatch) -> None:
+async def test_context_avoids_session_shell(monkeypatch) -> None:
     """`run_cmd()` may only confirm a send, and `exec_cmd()` waits for a busy shell."""
 
     class LineSession(MockSession):
@@ -203,7 +203,7 @@ async def test_session_get_context_reads_home_without_using_the_session_shell(mo
 
 
 @pytest.mark.parametrize("home", [None, ""])
-async def test_session_get_context_falls_back_without_a_home(monkeypatch, caplog, home) -> None:
+async def test_context_without_home(monkeypatch, caplog, home) -> None:
     """An empty home would turn `{home}/x` into `/x`."""
     if home is None:
         monkeypatch.delenv("HOME")
@@ -223,7 +223,7 @@ async def test_session_get_context_falls_back_without_a_home(monkeypatch, caplog
     ]
 
 
-async def test_session_get_context_refuses_an_undecodable_home() -> None:
+async def test_context_undecodable_home() -> None:
     """The replaced text names another directory, which a sync would write to."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "/home/a\N{REPLACEMENT CHARACTER}b"
@@ -232,7 +232,7 @@ async def test_session_get_context_refuses_an_undecodable_home() -> None:
         await MockSession(transport).get_context()
 
 
-async def test_session_get_context_unexpected_error_propagates() -> None:
+async def test_context_unexpected_error() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = RuntimeError("unexpected failure")
 
@@ -357,7 +357,7 @@ def _manifest(tmp_path, count: int) -> Path:
     return manifest_path
 
 
-async def test_sync_from_manifest_transfers_concurrently(tmp_path) -> None:
+async def test_manifest_sync_is_concurrent(tmp_path) -> None:
     """Independent transfers must overlap instead of running one after another."""
     session = BarrierSyncSession(transfers=3)
 
@@ -366,7 +366,7 @@ async def test_sync_from_manifest_transfers_concurrently(tmp_path) -> None:
     assert sorted(dest for _, dest in session.sync_calls) == ["/r/0", "/r/1", "/r/2"]
 
 
-async def test_sync_from_manifest_honours_a_worker_limit(tmp_path) -> None:
+async def test_manifest_worker_limit(tmp_path) -> None:
     """A worker limit bounds concurrency, so overlapping transfers cannot all meet."""
     session = BarrierSyncSession(transfers=3, timeout=0.5)
 
@@ -376,7 +376,7 @@ async def test_sync_from_manifest_honours_a_worker_limit(tmp_path) -> None:
     assert len(excinfo.value.errors) == 3
 
 
-async def test_sync_from_manifest_reports_failures_in_manifest_order(tmp_path) -> None:
+async def test_manifest_failure_order(tmp_path) -> None:
     """Concurrent completion must not reorder the reported failures."""
     manifest_path = tmp_path / "sync.json"
     manifest_path.write_text(
@@ -397,7 +397,7 @@ async def test_sync_from_manifest_reports_failures_in_manifest_order(tmp_path) -
     assert [error.mapping.dest for error in excinfo.value.errors] == ["/r/first", "/r/second"]
 
 
-async def test_sync_from_manifest_rejects_a_nonpositive_worker_limit(tmp_path) -> None:
+async def test_manifest_rejects_bad_limit(tmp_path) -> None:
     """A worker limit that could never run a transfer is refused."""
     session = MockSyncSession()
 
@@ -407,7 +407,7 @@ async def test_sync_from_manifest_rejects_a_nonpositive_worker_limit(tmp_path) -
     assert session.sync_calls == []
 
 
-async def test_sync_from_manifest_accepts_an_empty_manifest(tmp_path) -> None:
+async def test_empty_manifest(tmp_path) -> None:
     """A manifest with nothing to transfer does nothing."""
     session = MockSyncSession()
 
@@ -431,7 +431,7 @@ class SlowSyncSession(MockSyncSession):
         await super().sync_local_to_remote(src, dest)
 
 
-async def test_sync_from_manifest_drops_pending_transfers_when_cancelled(tmp_path) -> None:
+async def test_cancelled_manifest_sync(tmp_path) -> None:
     """A cancellation, which is how an interrupt arrives, must not wait for the manifest."""
     session = SlowSyncSession()
     batch = asyncio.create_task(
@@ -470,7 +470,7 @@ def _backend_session(backend: str) -> Session:
 
 @pytest.mark.parametrize("backend", ["tmux", "dtach", "docker"])
 @pytest.mark.parametrize("method", ["run_cmd", "exec_cmd"])
-async def test_a_command_is_logged_without_its_text(caplog, backend: str, method: str) -> None:
+async def test_command_log(caplog, backend: str, method: str) -> None:
     """A command can hold a secret, such as a token in its arguments."""
     session = _backend_session(backend)
 

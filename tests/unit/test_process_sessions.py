@@ -56,7 +56,7 @@ def stubborn() -> Generator[subprocess.Popen[str]]:
     process.wait()
 
 
-async def test_a_process_that_survives_sigkill_is_reported(
+async def test_sigkill_survivor_is_reported(
     monkeypatch: pytest.MonkeyPatch, stubborn: subprocess.Popen[str]
 ) -> None:
     monkeypatch.setattr(TmuxRuntime, "pkill_executable", "true")
@@ -66,9 +66,10 @@ async def test_a_process_that_survives_sigkill_is_reported(
         await TmuxRuntime.kill_process_sessions(LocalTransport(), [stubborn.pid], 0)
 
 
-async def test_a_process_that_ignores_sigterm_is_killed_after_the_stop_timeout(
+async def test_sigkill_after_stop_timeout(
     stubborn: subprocess.Popen[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A process that ignores SIGTERM is killed after the stop timeout."""
     # A probe takes time of its own, which must not postpone the SIGKILL.
     pgrep = tmp_path / "pgrep"
     pgrep.write_text('#!/bin/sh\nsleep 0.4\nexec pgrep "$@"\n')
@@ -83,7 +84,7 @@ async def test_a_process_that_ignores_sigterm_is_killed_after_the_stop_timeout(
     assert stubborn.wait(5) == -signal.SIGKILL
 
 
-async def test_a_failing_signal_program_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_failing_signal_program(monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing `pkill` must not read as "no process is left"."""
     monkeypatch.setattr(TmuxRuntime, "pkill_executable", "/nonexistent/pkill")
 
@@ -91,7 +92,7 @@ async def test_a_failing_signal_program_is_reported(monkeypatch: pytest.MonkeyPa
         await TmuxRuntime.kill_process_sessions(LocalTransport(), [2**22 + 1], 0)
 
 
-async def test_each_program_is_given_one_session_id() -> None:
+async def test_one_session_id_per_program() -> None:
     """BusyBox rejects a list of IDs with the status that means "no match"."""
     transport = MagicMock(spec=Transport)
 
@@ -100,9 +101,10 @@ async def test_each_program_is_given_one_session_id() -> None:
     assert "11,22" not in transport.run.call_args.args[0]
 
 
-async def test_a_host_without_pkill_is_refused_before_anything_is_stopped(
+async def test_missing_pkill_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A host without pkill is refused before anything is stopped."""
     monkeypatch.setattr(TmuxRuntime, "pkill_executable", "/nonexistent/pkill")
     monkeypatch.setattr(TmuxRuntime, "probe", AsyncMock(return_value=RuntimeStatus.PRESENT))
     data = {"handle_id": "h", "session_name": "diavlos-h"}
@@ -120,20 +122,21 @@ async def test_no_session_id_runs_nothing() -> None:
     transport.run.assert_not_called()
 
 
-async def test_a_container_has_no_processes_to_find() -> None:
+async def test_container_has_no_processes() -> None:
     transport = MagicMock(spec=Transport)
 
     assert await DockerRuntime.process_sessions({"container_id": "abc"}, transport) == []
     transport.run.assert_not_called()
 
 
-async def test_a_dtach_session_that_already_ended_has_no_processes_to_find() -> None:
+async def test_ended_dtach_has_no_processes() -> None:
+    """A dtach session that already ended has no processes to find."""
     data = {"handle_id": "no-such-handle"}
 
     assert await DtachRuntime.process_sessions(data, LocalTransport()) == []
 
 
-async def test_a_cancelled_release_still_kills_what_outlived_the_runtime(
+async def test_cancelled_release_kills_leftovers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Once the runtime is gone, only the record names them, also if a try before spared them."""
@@ -182,9 +185,7 @@ async def test_a_cancelled_release_still_kills_what_outlived_the_runtime(
 
 
 @pytest.mark.parametrize("from_record", [False, True])
-async def test_the_first_save_of_a_release_says_that_processes_are_to_be_killed(
-    *, from_record: bool
-) -> None:
+async def test_first_save_marks_processes(*, from_record: bool) -> None:
     """If nothing after it is saved, a retry could not tell that they were not to be kept."""
     saves: list[str] = []
 
@@ -212,9 +213,10 @@ async def test_the_first_save_of_a_release_says_that_processes_are_to_be_killed(
     assert left["data"]["process_sessions"] == ProcessSessions().to_dict()
 
 
-async def test_a_recorded_session_is_found_again_while_its_process_runs(
+async def test_recorded_session_while_running(
     stubborn: subprocess.Popen[str],
 ) -> None:
+    """A recorded session is found again while its process runs."""
     transport = LocalTransport()
     seen = await ProcessSessions.seen_now(transport, [stubborn.pid])
     recorded = ProcessSessions.from_record(seen.to_dict())
@@ -231,7 +233,7 @@ async def test_a_recorded_session_is_found_again_while_its_process_runs(
     await wait_until(ended, description="the recorded session to end")
 
 
-async def test_a_host_without_proc_is_refused_with_the_way_out(
+async def test_missing_proc_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A retry there could not tell a recorded process from a later one with its ID."""
@@ -246,7 +248,7 @@ async def test_a_host_without_proc_is_refused_with_the_way_out(
     [({"seen_at": 1}, True), ({"boot_id": "another"}, False)],
     ids=["younger-processes", "rebooted"],
 )
-async def test_a_session_that_took_a_recorded_id_is_left_alone(
+async def test_reused_id_is_left_alone(
     stubborn: subprocess.Popen[str],
     caplog: pytest.LogCaptureFixture,
     change: dict[str, Any],
@@ -273,7 +275,7 @@ async def test_a_session_that_took_a_recorded_id_is_left_alone(
         {"ids": [5], "boot_id": "b", "seen_at": "1"},
     ],
 )
-def test_a_malformed_record_of_process_sessions_is_refused(raw: object) -> None:
+def test_malformed_record_is_refused(raw: object) -> None:
     """The IDs go into a command that kills."""
     with pytest.raises(SessionSetupError, match="process sessions"):
         ProcessSessions.from_record(raw)

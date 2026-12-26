@@ -8,11 +8,11 @@ from diavlos.forward.records import parse_forwards
 
 
 @pytest.mark.parametrize("raw", [None, []])
-def test_parse_forwards_accepts_an_empty_collection(raw: object) -> None:
+def test_parse_empty(raw: object) -> None:
     assert parse_forwards(raw) == []
 
 
-def test_parse_forwards_preserves_recorded_tunnel_target() -> None:
+def test_parse_keeps_tunnel_target() -> None:
     record = {
         "spec": {"remote_port": 80, "local_port": 8080, "target_host": "127.0.0.1"},
         "local_port": 8080,
@@ -29,12 +29,13 @@ def test_parse_forwards_preserves_recorded_tunnel_target() -> None:
 
 
 @pytest.mark.parametrize("raw", [{}, "forwards", False, 0, [None], [False], [[]], ["forward"]])
-def test_parse_forwards_rejects_malformed_collections(raw: object) -> None:
+def test_parse_rejects_malformed(raw: object) -> None:
     with pytest.raises(ForwardConfigurationError):
         parse_forwards(raw)
 
 
-def test_parse_forwards_rejects_a_malformed_member_after_a_valid_one() -> None:
+def test_parse_rejects_malformed_member() -> None:
+    """`parse_forwards` rejects a malformed member after a valid one."""
     raw = [{"spec": {"remote_port": 80}, "local_port": 8080}, {}]
 
     with pytest.raises(ForwardConfigurationError):

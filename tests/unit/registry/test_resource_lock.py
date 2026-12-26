@@ -10,7 +10,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
 
 
-async def test_another_task_waits_until_the_last_hold_is_given_up() -> None:
+async def test_waits_for_last_hold() -> None:
     """Also one that the holder started, which does not share its hold."""
     lock = ResourceLock()
     events: list[str] = []
@@ -32,7 +32,7 @@ async def test_another_task_waits_until_the_last_hold_is_given_up() -> None:
 
 
 @pytest.mark.parametrize("eager", [False, True])
-async def test_a_settled_step_uses_the_hold_of_its_caller(*, eager: bool) -> None:
+async def test_settled_step_uses_caller_hold(*, eager: bool) -> None:
     """Its caller waits for it, so it would wait for itself. A task that it starts may not."""
     if eager:
         factory = getattr(asyncio, "eager_task_factory", None)
@@ -51,7 +51,7 @@ async def test_a_settled_step_uses_the_hold_of_its_caller(*, eager: bool) -> Non
         await settled(settled(step()))
 
 
-async def test_the_lock_is_freed_when_its_holder_fails() -> None:
+async def test_failure_frees_lock() -> None:
     lock = ResourceLock()
 
     async def fail() -> None:
@@ -68,7 +68,7 @@ async def test_the_lock_is_freed_when_its_holder_fails() -> None:
     lock.release()
 
 
-async def test_a_task_cannot_release_a_lock_it_does_not_hold() -> None:
+async def test_release_requires_hold() -> None:
     lock = ResourceLock()
 
     with pytest.raises(RuntimeError, match="not held"):
@@ -82,7 +82,7 @@ async def test_a_task_cannot_release_a_lock_it_does_not_hold() -> None:
         lock.release()
 
 
-async def test_a_waiter_that_is_cancelled_does_not_take_the_lock() -> None:
+async def test_cancelled_waiter() -> None:
     lock = ResourceLock()
 
     async with lock:
@@ -98,7 +98,7 @@ async def test_a_waiter_that_is_cancelled_does_not_take_the_lock() -> None:
     lock.release()
 
 
-def test_every_object_of_one_session_shares_its_lock() -> None:
+def test_lock_is_shared_by_session() -> None:
     registry = SessionRegistry()
 
     assert registry.resource_lock("a") is registry.resource_lock("a")
@@ -128,9 +128,7 @@ async def test_a_wait_for_the_lock_can_be_limited() -> None:
 
 @pytest.mark.parametrize("steps", range(5))
 @pytest.mark.parametrize("timeout", [None, 5])
-async def test_a_task_cancelled_while_it_takes_the_lock_leaves_it_free(
-    steps: int, timeout: float | None
-) -> None:
+async def test_cancelled_acquisition(steps: int, timeout: float | None) -> None:
     """Whichever step of taking it the cancellation meets."""
     lock = ResourceLock()
 

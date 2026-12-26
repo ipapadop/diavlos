@@ -77,14 +77,16 @@ def _forward(local_port: int = 8080, *, tunnelled: bool = True, **kwargs: Any) -
     )
 
 
-def test_validate_specs_rejects_two_forwards_on_one_local_port() -> None:
+def test_specs_reject_shared_local_port() -> None:
+    """`validate_specs` rejects two forwards on one local port."""
     specs = [ForwardSpec(remote_port=80, local_port=9000), ForwardSpec(80, local_port=9000)]
 
     with pytest.raises(ForwardConfigurationError, match="same local port"):
         ForwardManager.validate_specs(specs)
 
 
-def test_resolve_keeps_a_requested_port_and_finds_one_otherwise() -> None:
+def test_resolve_chooses_port() -> None:
+    """Resolve keeps a requested port and finds one otherwise."""
     manager = ForwardManager("user@host", tmux_registry(), "h", FakeRunner())
 
     resolved = manager.resolve([ForwardSpec(80, local_port=9111), ForwardSpec(443)])
@@ -95,7 +97,7 @@ def test_resolve_keeps_a_requested_port_and_finds_one_otherwise() -> None:
     assert all("fwd-h-" in forward.control_path for forward in resolved)
 
 
-def test_resolve_for_a_local_session_owns_no_tunnel() -> None:
+def test_resolve_local_owns_no_tunnel() -> None:
     """A session on this machine already reaches its own ports."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
@@ -108,7 +110,7 @@ def test_resolve_for_a_local_session_owns_no_tunnel() -> None:
 @pytest.mark.parametrize(
     "spec", [ForwardSpec(80, local_port=9111), ForwardSpec(5432, target_host="db")]
 )
-def test_resolve_for_a_local_session_rejects_what_needs_a_tunnel(spec: ForwardSpec) -> None:
+def test_resolve_local_rejects_tunnel(spec: ForwardSpec) -> None:
     """Without a tunnel, nothing would listen on the port the forward names."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
@@ -116,7 +118,7 @@ def test_resolve_for_a_local_session_rejects_what_needs_a_tunnel(spec: ForwardSp
         manager.resolve([spec])
 
 
-def test_resolve_accepts_another_local_port_for_a_published_forward() -> None:
+def test_resolve_published_other_port() -> None:
     """A local container publishes its port at whichever local port the forward names."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
@@ -125,7 +127,7 @@ def test_resolve_accepts_another_local_port_for_a_published_forward() -> None:
     assert resolved[0].local_port == 9111
 
 
-def test_resolve_for_a_local_session_offers_the_port_itself() -> None:
+def test_resolve_local_keeps_port() -> None:
     """Without a tunnel, nothing listens on any port but the session's own."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
@@ -135,14 +137,16 @@ def test_resolve_for_a_local_session_offers_the_port_itself() -> None:
     assert [forward.spec for forward in resolved] == [ForwardSpec(8123), ForwardSpec(8124)]
 
 
-def test_resolve_for_a_local_session_rejects_the_same_port_twice() -> None:
+def test_resolve_local_rejects_duplicate() -> None:
+    """Resolve for a local session rejects the same port twice."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
     with pytest.raises(ForwardConfigurationError, match="same local port"):
         manager.resolve([ForwardSpec(8123), ForwardSpec(8123)])
 
 
-async def test_start_opens_one_master_per_forward_and_records_ownership() -> None:
+async def test_start_records_each_master() -> None:
+    """Start opens one master per forward and records ownership."""
     runner = FakeRunner()
     registry = tmux_registry()
     manager = ForwardManager("user@host", registry, "h", runner)
@@ -169,7 +173,7 @@ async def test_start_opens_one_master_per_forward_and_records_ownership() -> Non
     assert recorded[0]["local_port"] == 9111
 
 
-async def test_start_tunnels_to_the_connect_target_when_one_is_set() -> None:
+async def test_start_uses_connect_target() -> None:
     """A Docker host publishes the container port elsewhere, so the tunnel goes there."""
     runner = FakeRunner()
     manager = ForwardManager("user@host", tmux_registry(), "h", runner)
@@ -186,7 +190,8 @@ async def test_start_tunnels_to_the_connect_target_when_one_is_set() -> None:
     assert runner.forwarded[0].endswith("-L 127.0.0.1:9111:127.0.0.1:9111 -- user@host")
 
 
-async def test_start_releases_what_it_started_when_one_forward_fails() -> None:
+async def test_start_failure_releases_started() -> None:
+    """Start releases what it started when one forward fails."""
     runner = FakeRunner()
     registry = tmux_registry()
     manager = ForwardManager("user@host", registry, "h", runner)
@@ -211,7 +216,7 @@ async def test_start_releases_what_it_started_when_one_forward_fails() -> None:
     )
 
 
-async def test_start_of_a_local_session_starts_nothing() -> None:
+async def test_start_local_runs_nothing() -> None:
     runner = FakeRunner()
     manager = ForwardManager(None, tmux_registry(), "h", runner)
 
@@ -221,13 +226,14 @@ async def test_start_of_a_local_session_starts_nothing() -> None:
     assert runner.commands == []
 
 
-async def test_health_all_reports_a_master_that_is_gone() -> None:
+async def test_health_reports_dead_master() -> None:
     manager = ForwardManager("user@host", tmux_registry(), "h", FakeRunner(alive=False))
 
     assert await manager.health_all([_forward()]) == [ForwardHealth.ABSENT]
 
 
-async def test_health_all_treats_an_untunnelled_forward_as_healthy() -> None:
+async def test_health_of_untunnelled_forward() -> None:
+    """`health_all` treats an untunnelled forward as healthy."""
     runner = FakeRunner(alive=False)
     manager = ForwardManager(None, tmux_registry(), "h", runner)
 
@@ -235,7 +241,7 @@ async def test_health_all_treats_an_untunnelled_forward_as_healthy() -> None:
     assert runner.commands == []
 
 
-async def test_reconcile_leaves_a_healthy_forward_alone() -> None:
+async def test_reconcile_keeps_healthy_forward() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
@@ -245,14 +251,14 @@ async def test_reconcile_leaves_a_healthy_forward_alone() -> None:
     assert runner.opened == []
 
 
-async def test_reconcile_without_forwards_records_nothing() -> None:
+async def test_reconcile_without_forwards() -> None:
     registry = tmux_registry()
 
     assert await _manager(registry=registry).reconcile() == []
     assert "forwards" not in registry.get_session("h")["data"]
 
 
-async def test_redirect_moves_only_a_forward_whose_target_changed() -> None:
+async def test_redirect_moves_changed_only() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     _record(
@@ -277,7 +283,7 @@ async def test_redirect_moves_only_a_forward_whose_target_changed() -> None:
     assert [record["state"] for record in recorded] == ["owned", "owned"]
 
 
-async def test_release_all_asks_each_master_to_exit() -> None:
+async def test_release_exits_each_master() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
@@ -288,7 +294,7 @@ async def test_release_all_asks_each_master_to_exit() -> None:
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
 
 
-async def test_release_all_accepts_a_master_that_is_already_gone() -> None:
+async def test_release_accepts_dead_master() -> None:
     runner = FakeRunner(alive=False)
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
@@ -298,7 +304,7 @@ async def test_release_all_accepts_a_master_that_is_already_gone() -> None:
     assert not any("-O exit" in command for command in runner.commands)
 
 
-async def test_release_all_reports_what_it_could_not_close() -> None:
+async def test_release_reports_failures() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
@@ -320,7 +326,7 @@ async def test_release_all_reports_what_it_could_not_close() -> None:
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "owned"
 
 
-async def test_release_all_skips_a_forward_that_was_never_started() -> None:
+async def test_release_skips_unstarted() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.PLANNED))
@@ -330,7 +336,7 @@ async def test_release_all_skips_a_forward_that_was_never_started() -> None:
     assert runner.commands == []
 
 
-async def test_release_all_without_forwards_records_nothing() -> None:
+async def test_release_without_forwards() -> None:
     registry = tmux_registry()
 
     await _manager(registry=registry).release_all()
@@ -338,7 +344,7 @@ async def test_release_all_without_forwards_records_nothing() -> None:
     assert "forwards" not in registry.get_session("h")["data"]
 
 
-def test_items_reads_the_forwards_from_the_record() -> None:
+def test_items_reads_record() -> None:
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
 
@@ -349,7 +355,7 @@ def test_items_is_empty_without_a_record() -> None:
     assert _manager(registry=SessionRegistry()).items == []
 
 
-async def test_items_sees_changes_made_through_another_manager() -> None:
+async def test_items_sees_other_manager() -> None:
     """The record, not the object, holds the forwards."""
     registry = tmux_registry()
     first = _manager(registry=registry)
@@ -361,7 +367,7 @@ async def test_items_sees_changes_made_through_another_manager() -> None:
 
 
 @pytest.mark.parametrize("raw_forwards", [{}, False, [None], [[]]])
-def test_items_rejects_malformed_forward_collections(raw_forwards: object) -> None:
+def test_items_rejects_malformed(raw_forwards: object) -> None:
     registry = tmux_registry()
     registry.data["sessions"]["h"]["data"]["forwards"] = raw_forwards
 
@@ -369,7 +375,8 @@ def test_items_rejects_malformed_forward_collections(raw_forwards: object) -> No
         _ = _manager(registry=registry).items
 
 
-def test_resolve_rejects_a_local_port_the_session_already_forwards() -> None:
+def test_resolve_rejects_forwarded_port() -> None:
+    """Resolve rejects a local port the session already forwards."""
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
 
@@ -377,7 +384,7 @@ def test_resolve_rejects_a_local_port_the_session_already_forwards() -> None:
         _manager(registry=registry).resolve([ForwardSpec(80, local_port=9001)])
 
 
-def test_resolve_finds_a_port_outside_the_ones_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_avoids_taken_ports(monkeypatch: pytest.MonkeyPatch) -> None:
     candidates = iter([9001, 9002])
 
     class FakeSocket:
@@ -402,7 +409,8 @@ def test_resolve_finds_a_port_outside_the_ones_taken(monkeypatch: pytest.MonkeyP
     assert resolved[0].local_port == 9002
 
 
-async def test_start_keeps_the_existing_forwards_ahead_in_the_record() -> None:
+async def test_start_appends_to_record() -> None:
+    """Start keeps the existing forwards ahead in the record."""
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
 
@@ -416,7 +424,7 @@ async def test_start_keeps_the_existing_forwards_ahead_in_the_record() -> None:
     ]
 
 
-async def test_start_replaces_a_planned_record_of_the_same_port() -> None:
+async def test_start_replaces_planned_record() -> None:
     """Creation records its forwards planned before the runtime starts."""
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.PLANNED))
@@ -427,7 +435,7 @@ async def test_start_replaces_a_planned_record_of_the_same_port() -> None:
     assert [(record["local_port"], record["state"]) for record in recorded] == [(9001, "owned")]
 
 
-async def test_start_leaves_the_existing_forwards_alone_when_one_fails() -> None:
+async def test_start_failure_keeps_existing() -> None:
     """Only the forwards this call started are closed, and only they leave the record."""
     runner = FakeRunner()
     registry = tmux_registry()
@@ -443,7 +451,7 @@ async def test_start_leaves_the_existing_forwards_alone_when_one_fails() -> None
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_remove_closes_one_forward_and_keeps_the_others(*, cancelled: bool) -> None:
+async def test_remove_closes_one(*, cancelled: bool) -> None:
     """A removal cancelled halfway would leave a record that opens the forward again."""
     runner = FakeRunner()
     registry = tmux_registry()
@@ -466,7 +474,7 @@ async def test_remove_closes_one_forward_and_keeps_the_others(*, cancelled: bool
     assert [r["local_port"] for r in registry.get_session("h")["data"]["forwards"]] == [9001]
 
 
-async def test_remove_rejects_a_port_the_session_does_not_forward() -> None:
+async def test_remove_rejects_unknown_port() -> None:
     registry = tmux_registry()
     _record(registry, _forward(9001))
 
@@ -474,7 +482,8 @@ async def test_remove_rejects_a_port_the_session_does_not_forward() -> None:
         await _manager(registry=registry).remove(9002)
 
 
-async def test_remove_keeps_recording_a_forward_it_could_not_close() -> None:
+async def test_remove_failure_keeps_record() -> None:
+    """Remove keeps recording a forward it could not close."""
     runner = FakeRunner()
     registry = tmux_registry()
 
@@ -495,7 +504,7 @@ async def test_remove_keeps_recording_a_forward_it_could_not_close() -> None:
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "owned"
 
 
-async def test_reconcile_drops_forwards_that_were_never_started_or_already_closed() -> None:
+async def test_reconcile_drops_unstarted() -> None:
     """An interrupted addition or removal must not bring a tunnel back."""
     runner = FakeRunner(alive=False)
     registry = tmux_registry()
@@ -514,7 +523,8 @@ async def test_reconcile_drops_forwards_that_were_never_started_or_already_close
     assert [r["local_port"] for r in registry.get_session("h")["data"]["forwards"]] == [9001]
 
 
-async def test_start_brackets_an_ipv6_target_so_ssh_can_split_the_binding() -> None:
+async def test_start_brackets_ipv6() -> None:
+    """Start brackets an IPv6 target so SSH can split the binding."""
     runner = FakeRunner()
     manager = ForwardManager("user@host", tmux_registry(), "h", runner)
 
@@ -523,7 +533,7 @@ async def test_start_brackets_an_ipv6_target_so_ssh_can_split_the_binding() -> N
     assert runner.forwarded[0].endswith("-L '127.0.0.1:9111:[::1]:80' -- user@host")
 
 
-async def test_every_ssh_command_ends_options_before_the_host() -> None:
+async def test_ssh_options_end_before_host() -> None:
     """OpenSSH parses options after the host, so the host and anything after are operands."""
     runner = FakeRunner()
     registry = tmux_registry()
@@ -549,7 +559,7 @@ async def test_rejects_a_host_ssh_would_misread(host: str) -> None:
     assert runner.opened == []
 
 
-async def test_a_host_ssh_would_misread_does_not_block_releasing_no_tunnels() -> None:
+async def test_bad_host_releases_no_tunnels() -> None:
     """Only building an ssh command checks the host, so cleanup of a record still runs."""
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.PLANNED))
@@ -559,7 +569,7 @@ async def test_a_host_ssh_would_misread_does_not_block_releasing_no_tunnels() ->
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
 
 
-async def test_every_control_command_skips_the_callers_ssh_config() -> None:
+async def test_control_ignores_ssh_config() -> None:
     runner = FakeRunner()
     manager = ForwardManager("user@host", tmux_registry(), "h", runner)
 
@@ -575,7 +585,8 @@ async def test_every_control_command_skips_the_callers_ssh_config() -> None:
     assert all(command.startswith("ssh -F /dev/null -S ") for command in control)
 
 
-async def test_start_closes_the_master_when_its_forward_cannot_be_opened() -> None:
+async def test_start_failure_closes_master() -> None:
+    """Start closes the master when its forward cannot be opened."""
     runner = FakeRunner()
     registry = tmux_registry()
     manager = ForwardManager("user@host", registry, "h", runner)
@@ -597,7 +608,7 @@ async def test_start_closes_the_master_when_its_forward_cannot_be_opened() -> No
     assert registry.get_session("h")["data"]["forwards"] == []
 
 
-async def test_reconcile_restarts_a_live_master_not_recorded_owned() -> None:
+async def test_reconcile_restarts_unowned_master() -> None:
     """A master interrupted before its forward was added answers a check without one."""
     runner = FakeRunner()
     registry = tmux_registry()
@@ -613,7 +624,7 @@ async def test_reconcile_restarts_a_live_master_not_recorded_owned() -> None:
     assert restored[0].state is ResourceState.OWNED
 
 
-async def test_reconcile_records_a_restart_acquiring_until_its_forward_is_added() -> None:
+async def test_reconcile_records_acquiring() -> None:
     """A master restarted without its forward must not stay recorded owned."""
     runner = FakeRunner(alive=False)
     registry = tmux_registry()
@@ -634,7 +645,8 @@ async def test_reconcile_records_a_restart_acquiring_until_its_forward_is_added(
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "acquiring"
 
 
-def test_manager_refuses_a_handle_that_would_move_its_control_sockets() -> None:
+def test_manager_refuses_unsafe_handle() -> None:
+    """Manager refuses a handle that would move its control sockets."""
     with pytest.raises(RegistryDataError, match="handle"):
         ForwardManager("user@host", SessionRegistry(), "x/../../y", FakeRunner())
 
@@ -665,9 +677,10 @@ async def test_start_logs_each_tunnel_it_opened(caplog: pytest.LogCaptureFixture
     ]
 
 
-async def test_a_failed_start_logs_only_what_its_rollback_could_not_close(
+async def test_failed_start_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A failed start logs only what its rollback could not close."""
     caplog.set_level(logging.DEBUG, logger="diavlos")
     runner = FakeRunner()
     registry = tmux_registry()
@@ -690,9 +703,10 @@ async def test_a_failed_start_logs_only_what_its_rollback_could_not_close(
     assert SENSITIVE not in caplog.text
 
 
-async def test_an_unfinished_rollback_does_not_claim_what_stays_recorded(
+async def test_unfinished_rollback_log(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An unfinished rollback does not claim what stays recorded."""
     caplog.set_level(logging.DEBUG, logger="diavlos")
     runner = FakeRunner()
     manager = _manager(runner=runner)
@@ -727,9 +741,10 @@ async def test_an_unfinished_rollback_does_not_claim_what_stays_recorded(
     assert SENSITIVE not in caplog.text
 
 
-async def test_a_master_left_running_without_its_forwarding_is_logged(
+async def test_master_without_forward_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A master left running without its forwarding is logged."""
     caplog.set_level(logging.DEBUG, logger="diavlos")
     runner = FakeRunner(alive=False)
     registry = tmux_registry()
@@ -760,9 +775,10 @@ async def test_a_master_left_running_without_its_forwarding_is_logged(
     assert SENSITIVE not in caplog.text
 
 
-async def test_reconcile_logs_what_it_restored_without_the_error_of_the_check(
+async def test_reconcile_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Reconcile logs what it restored without the error of the check."""
     caplog.set_level(logging.DEBUG, logger="diavlos")
     runner = FakeRunner()
     registry = tmux_registry()
@@ -782,7 +798,7 @@ async def test_reconcile_logs_what_it_restored_without_the_error_of_the_check(
     assert SENSITIVE not in caplog.text
 
 
-async def test_redirect_and_remove_log_the_tunnel_they_changed(
+async def test_redirect_and_remove_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, logger="diavlos")

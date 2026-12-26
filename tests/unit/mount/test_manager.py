@@ -290,13 +290,13 @@ def test_rejects_nested_targets() -> None:
     ("first", "second"),
     [("/mnt", "/mnt/"), ("/a/../mnt", "/mnt")],
 )
-def test_rejects_duplicate_normalized_targets(first: str, second: str) -> None:
+def test_rejects_duplicate_targets(first: str, second: str) -> None:
     """Equivalent target spellings must not bypass duplicate detection."""
     with pytest.raises(MountConfigurationError, match="duplicate"):
         MountManager.validate_specs([MountSpec("/a", first), MountSpec("/b", second)])
 
 
-async def test_validation_happens_before_destination_inspection(tmp_path: Path) -> None:
+async def test_validation_precedes_inspection(tmp_path: Path) -> None:
     """An invalid declaration set must cause no destination-side operation."""
     provider = RecordingProvider()
     manager, transport, _ = make_manager(tmp_path, provider)
@@ -312,7 +312,7 @@ async def test_validation_happens_before_destination_inspection(tmp_path: Path) 
     assert transport.commands == []
 
 
-async def test_prepare_host_mount_tracks_created_directory_and_write_ahead_state(
+async def test_prepare_tracks_created_directory(
     tmp_path: Path,
 ) -> None:
     """Creating a missing target must persist ownership before mkdir and mount."""
@@ -339,7 +339,7 @@ async def test_prepare_host_mount_tracks_created_directory_and_write_ahead_state
     assert persisted_mounts(registry) == result
 
 
-async def test_prepare_host_mount_preserves_caller_owned_empty_directory(tmp_path: Path) -> None:
+async def test_prepare_keeps_caller_directory(tmp_path: Path) -> None:
     """An existing empty directory must never be recorded as Diavlos-created."""
     provider = RecordingProvider()
     manager, transport, _ = make_manager(tmp_path, provider, ["empty"])
@@ -352,7 +352,7 @@ async def test_prepare_host_mount_preserves_caller_owned_empty_directory(tmp_pat
 
 
 @pytest.mark.parametrize("unsafe_state", ["nonempty", "symlink"])
-async def test_prepare_inspects_every_target_before_first_mutation(
+async def test_prepare_inspects_before_mutation(
     tmp_path: Path,
     unsafe_state: str,
 ) -> None:
@@ -398,7 +398,7 @@ async def test_prepare_rejects_occupied_mountpoint(tmp_path: Path, health: Mount
     assert provider.unmounted == []
 
 
-async def test_docker_paths_use_only_fixed_root_handle_and_tag(tmp_path: Path) -> None:
+async def test_docker_paths(tmp_path: Path) -> None:
     """Caller-controlled mount text must never enter a Docker host staging path."""
     provider = RecordingProvider()
     manager, transport, _ = make_manager(
@@ -426,7 +426,7 @@ async def test_docker_paths_use_only_fixed_root_handle_and_tag(tmp_path: Path) -
     assert transport.handle_states_at_staging_create == [ResourceState.ACQUIRING]
 
 
-def test_docker_rejects_unsafe_handle_before_mutation(tmp_path: Path) -> None:
+def test_docker_rejects_unsafe_handle(tmp_path: Path) -> None:
     """A traversal handle must not escape the fixed Docker staging root."""
     provider = RecordingProvider()
     # The registry refuses such a handle, so the manager is built for one it never stored.
@@ -439,7 +439,7 @@ def test_docker_rejects_unsafe_handle_before_mutation(tmp_path: Path) -> None:
     assert transport.commands == []
 
 
-def test_each_session_stages_in_a_directory_of_its_own(tmp_path: Path) -> None:
+def test_own_staging_directory(tmp_path: Path) -> None:
     """A root shared by every session belongs to whichever user creates it first."""
     first, _, _ = make_manager(tmp_path, RecordingProvider(), handle_id="first")
     second, _, _ = make_manager(tmp_path, RecordingProvider(), handle_id="second")
@@ -449,7 +449,7 @@ def test_each_session_stages_in_a_directory_of_its_own(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("existing", ["empty", "symlink", "not_directory", "nonempty"])
-async def test_docker_rejects_preexisting_handle_directory(tmp_path: Path, existing: str) -> None:
+async def test_docker_rejects_existing_directory(tmp_path: Path, existing: str) -> None:
     """A staging directory that exists, private or not, was not made for this session."""
     provider = RecordingProvider()
     manager, transport, _ = make_manager(tmp_path, provider, [existing])
@@ -460,7 +460,7 @@ async def test_docker_rejects_preexisting_handle_directory(tmp_path: Path, exist
     assert transport.created == []
 
 
-async def test_docker_ambiguous_handle_creation_is_cleaned_up(tmp_path: Path) -> None:
+async def test_docker_ambiguous_creation(tmp_path: Path) -> None:
     """A handle mkdir that succeeds before reporting failure must be removed safely."""
     provider = RecordingProvider()
     handle_root = "/tmp/diavlos-session-handle/mounts"
@@ -480,7 +480,7 @@ async def test_docker_ambiguous_handle_creation_is_cleaned_up(tmp_path: Path) ->
     assert persisted_handle_directory(registry)["state"] == ResourceState.RELEASED.value
 
 
-async def test_docker_ambiguous_handle_creation_aggregates_removal_failure(tmp_path: Path) -> None:
+async def test_docker_ambiguous_removal_failure(tmp_path: Path) -> None:
     """An ambiguous handle mkdir must retain cleanup attribution if rmdir also fails."""
     provider = RecordingProvider()
     handle_root = "/tmp/diavlos-session-handle/mounts"
@@ -517,7 +517,7 @@ async def test_prepare_rolls_back_in_reverse_order(tmp_path: Path) -> None:
     assert provider.unmounted == ["/second", "/first"]
 
 
-async def test_prepare_rollback_removes_only_diavlos_created_directories(tmp_path: Path) -> None:
+async def test_rollback_removes_created_only(tmp_path: Path) -> None:
     """Rollback must retain caller-owned targets while removing owned empty directories."""
     provider = RecordingProvider(fail_mount_index=2)
     manager, transport, _ = make_manager(
@@ -537,7 +537,7 @@ async def test_prepare_rollback_removes_only_diavlos_created_directories(tmp_pat
     assert transport.removed == ["/first"]
 
 
-async def test_prepare_aggregates_rollback_failure_with_original_error(tmp_path: Path) -> None:
+async def test_rollback_failure_is_aggregated(tmp_path: Path) -> None:
     """Rollback failures must not replace the setup failure or stop later cleanup."""
     provider = RecordingProvider(
         fail_mount_index=2,
@@ -567,7 +567,7 @@ async def test_prepare_aggregates_rollback_failure_with_original_error(tmp_path:
     assert provider.unmounted == ["/second", "/first"]
 
 
-async def test_prepare_rollback_inspects_mount_with_ambiguous_failure(tmp_path: Path) -> None:
+async def test_rollback_inspects_ambiguous_mount(tmp_path: Path) -> None:
     """A mount that succeeded before reporting failure must still be normally unmounted."""
     provider = RecordingProvider(fail_mount_after_index=0)
     manager, _, registry = make_manager(tmp_path, provider, ["empty"])
@@ -595,9 +595,7 @@ async def test_reconcile_healthy_mount_is_a_noop(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("state", [ResourceState.ACQUIRING, ResourceState.RESTORING])
-async def test_reconcile_healthy_unfinished_mount_promotes_owned_state(
-    tmp_path: Path, state: ResourceState
-) -> None:
+async def test_reconcile_promotes_healthy_mount(tmp_path: Path, state: ResourceState) -> None:
     """Health proof must close the crash window after mount but before the OWNED save."""
     mounts = resolved("/target", state=state)
     provider = RecordingProvider(MountHealth.HEALTHY)
@@ -614,9 +612,7 @@ async def test_reconcile_healthy_unfinished_mount_promotes_owned_state(
 
 
 @pytest.mark.parametrize("health", [MountHealth.ABSENT, MountHealth.STALE, MountHealth.FOREIGN])
-async def test_reconcile_gives_up_a_mount_whose_addition_never_ended(
-    tmp_path: Path, health: MountHealth
-) -> None:
+async def test_reconcile_gives_up_unended_add(tmp_path: Path, health: MountHealth) -> None:
     """Made again, a source that cannot be reached would fail every rebuild of the session."""
     kept = resolved("/kept")
     unfinished = resolved("/target", state=ResourceState.ACQUIRING, directory_created=True)
@@ -636,7 +632,7 @@ async def test_reconcile_gives_up_a_mount_whose_addition_never_ended(
     assert transport.removed == ([] if health is MountHealth.FOREIGN else ["/target"])
 
 
-async def test_reconcile_refuses_healthy_mount_without_ownership(tmp_path: Path) -> None:
+async def test_reconcile_refuses_unowned_mount(tmp_path: Path) -> None:
     """A healthy mount must not be adopted from a state that never owns it."""
     mounts = resolved("/target", state=ResourceState.RELEASED)
     provider = RecordingProvider(MountHealth.HEALTHY)
@@ -647,7 +643,7 @@ async def test_reconcile_refuses_healthy_mount_without_ownership(tmp_path: Path)
         await manager.reconcile()
 
 
-async def test_reconcile_drops_a_planned_mount_without_touching_its_target(tmp_path: Path) -> None:
+async def test_reconcile_drops_planned_mount(tmp_path: Path) -> None:
     """A planned mount was never made, so whatever is at its target is not the session's."""
     owned = resolved("/kept")
     planned = resolved("/target", state=ResourceState.PLANNED)
@@ -664,7 +660,7 @@ async def test_reconcile_drops_a_planned_mount_without_touching_its_target(tmp_p
     assert provider.unmounted == []
 
 
-async def test_reconcile_absent_mount_remounts_only_over_empty_directory(tmp_path: Path) -> None:
+async def test_reconcile_remounts_over_empty(tmp_path: Path) -> None:
     """Safe absence must write ahead and restore the mount without replacing its directory."""
     mounts = resolved("/target")
     provider = RecordingProvider(MountHealth.ABSENT)
@@ -682,7 +678,7 @@ async def test_reconcile_absent_mount_remounts_only_over_empty_directory(tmp_pat
 
 
 @pytest.mark.parametrize("directory_state", ["absent", "symlink", "not_directory", "nonempty"])
-async def test_reconcile_refuses_unsafe_underlying_directory(
+async def test_reconcile_refuses_unsafe_directory(
     tmp_path: Path,
     directory_state: str,
 ) -> None:
@@ -700,9 +696,7 @@ async def test_reconcile_refuses_unsafe_underlying_directory(
 
 
 @pytest.mark.parametrize("state", [ResourceState.OWNED, ResourceState.RESTORING])
-async def test_reconcile_stale_mount_normally_unmounts_then_remounts(
-    tmp_path: Path, state: ResourceState
-) -> None:
+async def test_reconcile_remounts_stale_mount(tmp_path: Path, state: ResourceState) -> None:
     """Stale recovery must use a normal unmount before inspecting and remounting.
 
     Only an interrupted restore is stopped: ending the program of a mount in use detaches it.
@@ -724,7 +718,7 @@ async def test_reconcile_stale_mount_normally_unmounts_then_remounts(
     assert len(transport.commands) == 1
 
 
-async def test_reconcile_stale_mount_refuses_nonempty_post_unmount_target(tmp_path: Path) -> None:
+async def test_reconcile_stale_nonempty_target(tmp_path: Path) -> None:
     """Stale recovery must stop rather than hiding files exposed by unmount."""
     mounts = resolved("/target")
     provider = RecordingProvider(MountHealth.STALE)
@@ -738,7 +732,7 @@ async def test_reconcile_stale_mount_refuses_nonempty_post_unmount_target(tmp_pa
     assert provider.mounted == []
 
 
-async def test_reconcile_stale_mount_does_not_force_failed_unmount(tmp_path: Path) -> None:
+async def test_reconcile_stale_failed_unmount(tmp_path: Path) -> None:
     """A failed normal unmount must surface without a force/lazy retry or remount."""
     mounts = resolved("/target")
     provider = RecordingProvider(
@@ -757,7 +751,7 @@ async def test_reconcile_stale_mount_does_not_force_failed_unmount(tmp_path: Pat
     assert transport.commands == []
 
 
-async def test_release_all_attempts_every_mount_in_reverse_and_aggregates_failures(
+async def test_release_in_reverse_order(
     tmp_path: Path,
 ) -> None:
     """One unmount failure must not prevent later reverse-order cleanup attempts."""
@@ -785,7 +779,7 @@ async def test_release_all_attempts_every_mount_in_reverse_and_aggregates_failur
     ]
 
 
-async def test_release_all_treats_absent_resource_as_released(tmp_path: Path) -> None:
+async def test_release_accepts_absent_mount(tmp_path: Path) -> None:
     """An already absent resource must be released idempotently without unmounting."""
     mounts = resolved("/target", state=ResourceState.ACQUIRING)
     provider = RecordingProvider(MountHealth.ABSENT)
@@ -798,7 +792,7 @@ async def test_release_all_treats_absent_resource_as_released(tmp_path: Path) ->
     assert persisted_mounts(registry)[0].state is ResourceState.RELEASED
 
 
-async def test_release_all_treats_missing_owned_directory_as_released(tmp_path: Path) -> None:
+async def test_release_accepts_missing_directory(tmp_path: Path) -> None:
     """A retry after external removal must not fail because the owned directory is gone."""
     registry = make_registry(tmp_path)
     missing_path = str(tmp_path / "already-removed")
@@ -823,7 +817,7 @@ async def test_release_all_treats_missing_owned_directory_as_released(tmp_path: 
     assert persisted_mounts(registry)[0].state is ResourceState.RELEASED
 
 
-async def test_release_all_proves_owned_directory_absent_before_skipping_rmdir(
+async def test_release_proves_directory_absent(
     tmp_path: Path,
 ) -> None:
     """A proven-absent owned directory must release without invoking rmdir."""
@@ -843,7 +837,7 @@ async def test_release_all_proves_owned_directory_absent_before_skipping_rmdir(
     assert persisted_mounts(registry)[0].state is ResourceState.RELEASED
 
 
-async def test_release_all_retains_separate_rmdir_failure_without_postcheck(tmp_path: Path) -> None:
+async def test_release_keeps_rmdir_failure(tmp_path: Path) -> None:
     """A genuine rmdir failure must remain aggregated and retryable after emptiness proof."""
     mounts = resolved("/target", directory_created=True)
     provider = RecordingProvider(MountHealth.ABSENT)
@@ -864,7 +858,7 @@ async def test_release_all_retains_separate_rmdir_failure_without_postcheck(tmp_
     assert persisted_mounts(registry)[0].state is ResourceState.OWNED
 
 
-async def test_release_all_removes_only_diavlos_owned_empty_directories(tmp_path: Path) -> None:
+async def test_release_removes_owned_only(tmp_path: Path) -> None:
     """Successful release must retain every caller-owned directory."""
     mounts = [
         ResolvedMount(
@@ -890,7 +884,7 @@ async def test_release_all_removes_only_diavlos_owned_empty_directories(tmp_path
     assert all(mount.state is ResourceState.RELEASED for mount in persisted_mounts(registry))
 
 
-async def test_release_all_skips_already_released_resources(tmp_path: Path) -> None:
+async def test_release_skips_released(tmp_path: Path) -> None:
     """Retrying cleanup must not inspect or release a persisted released resource."""
     mounts = resolved("/target", state=ResourceState.RELEASED, directory_created=True)
     provider = RecordingProvider(MountHealth.HEALTHY)
@@ -904,7 +898,7 @@ async def test_release_all_skips_already_released_resources(tmp_path: Path) -> N
     assert transport.removed == []
 
 
-async def test_release_all_best_effort_removes_docker_handle_directory(tmp_path: Path) -> None:
+async def test_release_removes_handle_directory(tmp_path: Path) -> None:
     """Docker cleanup must remove the owned mount directories, then their parent directory."""
     mounts = [
         ResolvedMount(
@@ -940,7 +934,7 @@ async def test_release_all_best_effort_removes_docker_handle_directory(tmp_path:
     ]
 
 
-async def test_release_all_aggregates_docker_handle_directory_failure(tmp_path: Path) -> None:
+async def test_release_handle_directory_failure(tmp_path: Path) -> None:
     """A leaked owned handle directory must keep cleanup pending for retry."""
     handle_root = "/tmp/diavlos-session-handle/mounts"
     mounts = [
@@ -972,7 +966,7 @@ async def test_release_all_aggregates_docker_handle_directory_failure(tmp_path: 
     assert persisted_handle_directory(registry)["state"] == ResourceState.OWNED.value
 
 
-async def test_release_all_does_not_remove_unclaimed_preexisting_docker_handle(
+async def test_release_keeps_unclaimed_directory(
     tmp_path: Path,
 ) -> None:
     """PLANNED metadata must prevent deletion of a rejected caller-owned handle directory."""
@@ -996,7 +990,7 @@ async def test_release_all_does_not_remove_unclaimed_preexisting_docker_handle(
     assert persisted_handle_directory(registry)["state"] == ResourceState.RELEASED.value
 
 
-async def test_release_all_cleans_persisted_acquiring_docker_handle(tmp_path: Path) -> None:
+async def test_release_cleans_acquiring_handle(tmp_path: Path) -> None:
     """An interrupted claimed handle mkdir must be cleaned from persisted ownership state."""
     handle_root = "/tmp/diavlos-session-handle/mounts"
     mounts = [
@@ -1018,7 +1012,7 @@ async def test_release_all_cleans_persisted_acquiring_docker_handle(tmp_path: Pa
     assert persisted_handle_directory(registry)["state"] == ResourceState.RELEASED.value
 
 
-async def test_release_all_proves_acquiring_handle_absent_before_skipping_rmdir(
+async def test_release_proves_handle_absent(
     tmp_path: Path,
 ) -> None:
     """An absent claimed handle must release without masking a possible rmdir error."""
@@ -1047,13 +1041,13 @@ async def test_release_all_proves_acquiring_handle_absent_before_skipping_rmdir(
     assert persisted_handle_directory(registry)["state"] == ResourceState.RELEASED.value
 
 
-def test_validate_specs_rejects_untyped_declarations() -> None:
+def test_specs_reject_untyped() -> None:
     """Only MountSpec values may describe a mount."""
     with pytest.raises(MountConfigurationError, match="only MountSpec values"):
         MountManager.validate_specs(["/source:/target"])
 
 
-async def test_reconcile_recreates_a_diavlos_created_directory_that_vanished(
+async def test_reconcile_recreates_directory(
     tmp_path: Path,
 ) -> None:
     """A reboot can take the mount and the directory Diavlos made for it."""
@@ -1068,7 +1062,7 @@ async def test_reconcile_recreates_a_diavlos_created_directory_that_vanished(
     assert result[0].state is ResourceState.OWNED
 
 
-async def test_reconcile_probes_every_mount_concurrently(tmp_path: Path) -> None:
+async def test_reconcile_probes_concurrently(tmp_path: Path) -> None:
     """Health probes are independent reads, so they must overlap rather than queue."""
     mounts = resolved("/first", "/second", "/third")
     provider = RecordingProvider(
@@ -1084,7 +1078,7 @@ async def test_reconcile_probes_every_mount_concurrently(tmp_path: Path) -> None
     assert sorted(provider.health_paths) == ["/first", "/second", "/third"]
 
 
-async def test_reconcile_reports_the_first_failing_probe_in_declaration_order(
+async def test_reconcile_reports_first_failure(
     tmp_path: Path,
 ) -> None:
     """Whichever concurrent probe fails first, the reported mount is the earliest declared."""
@@ -1100,7 +1094,7 @@ async def test_reconcile_reports_the_first_failing_probe_in_declaration_order(
         await manager.reconcile()
 
 
-async def test_health_all_returns_results_in_declaration_order(tmp_path: Path) -> None:
+async def test_health_keeps_order(tmp_path: Path) -> None:
     """A concurrent probe sweep must not reorder its results."""
     mounts = resolved("/first", "/second", "/third")
     provider = RecordingProvider(MountHealth.HEALTHY)
@@ -1110,7 +1104,7 @@ async def test_health_all_returns_results_in_declaration_order(tmp_path: Path) -
     assert await manager.health_all([]) == []
 
 
-async def test_add_mounts_after_the_existing_ones_and_records_both(tmp_path: Path) -> None:
+async def test_add_appends_and_records(tmp_path: Path) -> None:
     """A mount added to a running session joins the record behind what it already owns."""
     provider = RecordingProvider()
     manager, transport, registry = make_manager(tmp_path, provider, ["absent"])
@@ -1134,7 +1128,7 @@ async def test_add_mounts_after_the_existing_ones_and_records_both(tmp_path: Pat
     assert provider.states_at_mount == [ResourceState.ACQUIRING]
 
 
-async def test_add_rejects_a_target_nested_in_an_existing_one(tmp_path: Path) -> None:
+async def test_add_rejects_nested_target(tmp_path: Path) -> None:
     provider = RecordingProvider()
     manager, transport, registry = make_manager(tmp_path, provider)
     existing = resolved("/mnt")
@@ -1148,9 +1142,7 @@ async def test_add_rejects_a_target_nested_in_an_existing_one(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_add_releases_only_its_own_mounts_when_one_fails(
-    tmp_path: Path, *, cancelled: bool
-) -> None:
+async def test_add_failure_keeps_existing(tmp_path: Path, *, cancelled: bool) -> None:
     """The mounts the session already owned stay recorded, also if the rollback is cancelled."""
     provider = RecordingProvider(fail_mount_index=1)
     manager, _, registry = make_manager(tmp_path, provider, ["empty", "empty"])
@@ -1169,9 +1161,7 @@ async def test_add_releases_only_its_own_mounts_when_one_fails(
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_remove_unmounts_one_mount_and_keeps_the_others(
-    tmp_path: Path, *, cancelled: bool
-) -> None:
+async def test_remove_unmounts_one(tmp_path: Path, *, cancelled: bool) -> None:
     """A removal cancelled halfway would leave a record that mounts the source again."""
     provider = RecordingProvider(MountHealth.HEALTHY)
     manager, _, registry = make_manager(tmp_path, provider)
@@ -1187,14 +1177,15 @@ async def test_remove_unmounts_one_mount_and_keeps_the_others(
     assert persisted_mounts(registry) == mounts[:1]
 
 
-async def test_remove_rejects_a_target_the_session_does_not_mount(tmp_path: Path) -> None:
+async def test_remove_rejects_unknown_target(tmp_path: Path) -> None:
     manager, _, _ = make_manager(tmp_path, RecordingProvider())
 
     with pytest.raises(MountConfigurationError, match="No mount"):
         await manager.remove("/elsewhere")
 
 
-async def test_remove_keeps_recording_a_mount_it_could_not_release(tmp_path: Path) -> None:
+async def test_remove_failure_keeps_record(tmp_path: Path) -> None:
+    """Remove keeps recording a mount it could not release."""
     provider = RecordingProvider(MountHealth.HEALTHY, fail_unmount_paths=frozenset({"/first"}))
     manager, _, registry = make_manager(tmp_path, provider)
     mounts = resolved("/first")
@@ -1212,7 +1203,7 @@ def test_items_is_empty_without_a_record() -> None:
 
 
 @pytest.mark.parametrize("raw_mounts", [{}, False, [None], [[]]])
-def test_items_rejects_malformed_mount_collections(tmp_path: Path, raw_mounts: object) -> None:
+def test_items_rejects_malformed(tmp_path: Path, raw_mounts: object) -> None:
     registry = make_registry(tmp_path)
     registry.data["sessions"]["handle"]["data"]["mounts"] = raw_mounts
 
@@ -1220,7 +1211,7 @@ def test_items_rejects_malformed_mount_collections(tmp_path: Path, raw_mounts: o
         _ = MountManager(LocalTransport(), registry, "handle").items
 
 
-async def test_items_sees_changes_made_through_another_manager(tmp_path: Path) -> None:
+async def test_items_sees_other_manager(tmp_path: Path) -> None:
     """The record, not the object, holds the mounts."""
     manager, _, registry = make_manager(tmp_path, RecordingProvider(), ["absent"])
     other = MountManager(manager.transport, registry, "handle", provider=RecordingProvider())
@@ -1238,7 +1229,7 @@ async def test_add_records_the_first_configuration(tmp_path: Path) -> None:
     assert registry.get_session("handle")["data"]["mount_config"] == SSHFS_CONFIG.to_dict()
 
 
-async def test_add_requires_a_configuration_for_the_first_mount(tmp_path: Path) -> None:
+async def test_add_requires_configuration(tmp_path: Path) -> None:
     manager, transport, registry = make_manager(tmp_path, RecordingProvider())
 
     with pytest.raises(MountConfigurationError, match="first mount requires"):
@@ -1248,9 +1239,10 @@ async def test_add_requires_a_configuration_for_the_first_mount(tmp_path: Path) 
     assert "mount_config" not in registry.get_session("handle")["data"]
 
 
-async def test_add_rejects_a_configuration_that_differs_from_the_recorded_one(
+async def test_add_rejects_other_configuration(
     tmp_path: Path,
 ) -> None:
+    """Add rejects a configuration that differs from the recorded one."""
     manager, transport, registry = make_manager(tmp_path, RecordingProvider())
     registry.update_session_data("handle", {"mount_config": SSHFS_CONFIG.to_dict()})
 
@@ -1260,7 +1252,7 @@ async def test_add_rejects_a_configuration_that_differs_from_the_recorded_one(
     assert transport.commands == []
 
 
-async def test_add_resolves_through_the_given_resolver(tmp_path: Path) -> None:
+async def test_add_uses_resolver(tmp_path: Path) -> None:
     provider = RecordingProvider()
     manager, _, _ = make_manager(tmp_path, provider, ["absent"])
 
@@ -1273,14 +1265,15 @@ async def test_add_resolves_through_the_given_resolver(tmp_path: Path) -> None:
     assert [mount.host_path for mount in provider.mounted] == ["/staged/late/x"]
 
 
-async def test_reconcile_without_mounts_needs_no_configuration(tmp_path: Path) -> None:
+async def test_reconcile_without_mounts(tmp_path: Path) -> None:
     """A session that never mounted anything has no provider to build."""
     registry = make_registry(tmp_path)
 
     assert await MountManager(LocalTransport(), registry, "handle").reconcile() == []
 
 
-async def test_a_recorded_mount_without_configuration_is_rejected_when_used(tmp_path: Path) -> None:
+async def test_mount_requires_configuration(tmp_path: Path) -> None:
+    """A recorded mount without configuration is rejected when used."""
     registry = make_registry(tmp_path)
     seed_mounts(registry, resolved("/target"))
 
@@ -1288,7 +1281,7 @@ async def test_a_recorded_mount_without_configuration_is_rejected_when_used(tmp_
         await MountManager(LocalTransport(), registry, "handle").reconcile()
 
 
-async def test_prepare_creates_the_late_directory_even_without_mounts(tmp_path: Path) -> None:
+async def test_prepare_creates_late_directory(tmp_path: Path) -> None:
     """A container taking late mounts needs its directory before it starts."""
     manager, transport, registry = make_manager(tmp_path, RecordingProvider(), ["absent"])
 
@@ -1305,9 +1298,10 @@ async def test_prepare_creates_the_late_directory_even_without_mounts(tmp_path: 
     }
 
 
-async def test_prepare_rejects_a_late_directory_outside_the_staging_directory(
+async def test_prepare_rejects_late_directory(
     tmp_path: Path,
 ) -> None:
+    """Prepare rejects a late directory outside the staging directory."""
     manager, transport, _ = make_manager(tmp_path, RecordingProvider())
 
     with pytest.raises(MountConfigurationError, match="staging directory"):
@@ -1316,9 +1310,10 @@ async def test_prepare_rejects_a_late_directory_outside_the_staging_directory(
     assert transport.commands == []
 
 
-async def test_release_all_removes_the_late_directory_before_the_handle_directory(
+async def test_release_removes_late_directory(
     tmp_path: Path,
 ) -> None:
+    """`release_all` removes the late directory before the handle directory."""
     manager, transport, registry = make_manager(tmp_path, RecordingProvider(), ["empty", "empty"])
     seed_handle_directory(registry, ResourceState.OWNED, directory_created=True)
     registry.update_session_data(
@@ -1340,7 +1335,7 @@ async def test_release_all_removes_the_late_directory_before_the_handle_director
     assert registry.get_session("handle")["data"]["mount_late_directory"]["state"] == "released"
 
 
-async def test_reconcile_rejects_a_malformed_configuration_without_mounts(tmp_path: Path) -> None:
+async def test_reconcile_malformed_configuration(tmp_path: Path) -> None:
     """A session taking late mounts records its configuration before its first mount."""
     registry = make_registry(tmp_path)
     registry.data["sessions"]["handle"]["data"]["mount_config"] = "not a mapping"
@@ -1349,7 +1344,7 @@ async def test_reconcile_rejects_a_malformed_configuration_without_mounts(tmp_pa
         await MountManager(LocalTransport(), registry, "handle").reconcile()
 
 
-async def test_reconcile_drops_a_released_mount_that_is_gone(tmp_path: Path) -> None:
+async def test_reconcile_drops_released_mount(tmp_path: Path) -> None:
     """An interrupted removal left the mount recorded released; it must not come back."""
     provider = RecordingProvider(MountHealth.ABSENT)
     manager, _, registry = make_manager(tmp_path, provider)
@@ -1412,9 +1407,7 @@ def record_mount_config(registry: SessionRegistry, mount_config: object) -> None
 
 
 @UNUSABLE_MOUNT_CONFIGS
-async def test_release_all_does_not_need_a_usable_configuration(
-    tmp_path: Path, mount_config: object
-) -> None:
+async def test_release_without_configuration(tmp_path: Path, mount_config: object) -> None:
     """A record whose configuration is malformed or missing still releases."""
     registry = make_registry(tmp_path)
     mounts = resolved("/first", "/second")
@@ -1429,9 +1422,7 @@ async def test_release_all_does_not_need_a_usable_configuration(
 
 
 @UNUSABLE_MOUNT_CONFIGS
-async def test_remove_does_not_need_a_usable_configuration(
-    tmp_path: Path, mount_config: object
-) -> None:
+async def test_remove_without_configuration(tmp_path: Path, mount_config: object) -> None:
     registry = make_registry(tmp_path)
     mounts = resolved("/first", "/second")
     seed_mounts(registry, mounts)
@@ -1445,9 +1436,7 @@ async def test_remove_does_not_need_a_usable_configuration(
     assert persisted_mounts(registry) == remaining
 
 
-async def test_remove_then_add_still_mounts_with_the_recorded_configuration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_remove_then_add(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The provider release builds without a configuration must not be reused to mount."""
 
     class ConfiguredProvider(RecordingProvider):
@@ -1476,9 +1465,7 @@ async def test_remove_then_add_still_mounts_with_the_recorded_configuration(
 MOUNT_LOGGER = "diavlos.mount.manager"
 
 
-async def test_mounts_are_logged_once_their_setup_succeeded(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_mount_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="diavlos")
     manager, _, _ = make_manager(tmp_path, RecordingProvider(), ["empty", "empty"])
 
@@ -1506,9 +1493,7 @@ async def test_a_failed_setup_logs_no_mount(
     assert caplog.record_tuples == []
 
 
-async def test_reconcile_and_remove_log_the_mounts_they_changed(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_reconcile_and_remove_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="diavlos")
     provider = RecordingProvider([MountHealth.HEALTHY, MountHealth.STALE, MountHealth.HEALTHY])
     manager, _, registry = make_manager(tmp_path, provider, ["empty"])
@@ -1546,7 +1531,7 @@ class SlowProvider(RecordingProvider):
 
 
 @pytest.mark.parametrize("stuck", [False, True])
-async def test_a_cancelled_prepare_waits_for_the_mount_it_interrupted(
+async def test_cancelled_prepare(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, *, stuck: bool
 ) -> None:
     """A mount it stopped waiting for could still be made, after a release looked for it."""
@@ -1575,9 +1560,7 @@ async def test_a_cancelled_prepare_waits_for_the_mount_it_interrupted(
     assert caplog.messages == ([left] if stuck else [])
 
 
-async def test_a_cancelled_add_is_cancelled_even_if_its_rollback_cannot_be_saved(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_cancelled_add(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Another error would hide the cancellation from a timeout or a task group."""
     provider = SlowProvider()
     manager, _, registry = make_manager(tmp_path, provider, ["empty"])
@@ -1595,9 +1578,7 @@ async def test_a_cancelled_add_is_cancelled_even_if_its_rollback_cannot_be_saved
     assert "could not finish rolling back its mounts: OSError" in caplog.text
 
 
-async def test_a_cancelled_recovery_waits_for_the_directory_it_makes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancelled_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A directory made after a release looked for it would belong to no record."""
     manager, _, _ = make_manager(tmp_path, RecordingProvider(), [])
     started, release = asyncio.Event(), asyncio.Event()
@@ -1627,7 +1608,7 @@ async def test_a_cancelled_recovery_waits_for_the_directory_it_makes(
 
 
 @pytest.mark.parametrize("late", [False, True])
-async def test_a_mount_that_was_abandoned_stays_recorded(
+async def test_abandoned_mount_stays_recorded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

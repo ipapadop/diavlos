@@ -102,7 +102,7 @@ async def test_tmux_lifecycle(
         pytest.param("-l", "ran", id="option"),
     ],
 )
-async def test_tmux_run_cmd_types_the_command_verbatim(
+async def test_run_cmd_is_verbatim(
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,
     wait_until: Callable[..., None],
@@ -140,7 +140,7 @@ async def test_tmux_run_cmd_types_the_command_verbatim(
         pytest.param("ssh_tmux_transport", marks=pytest.mark.ssh, id="ssh"),
     ],
 )
-async def test_tmux_exec_cmd_against_a_real_session(
+async def test_exec_cmd(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
@@ -214,7 +214,7 @@ async def test_tmux_exec_cmd_against_a_real_session(
 
 
 @pytest.mark.local
-async def test_tmux_lifecycle_through_an_absolute_executable_path(
+async def test_absolute_executable_path(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,
@@ -267,7 +267,7 @@ async def test_tmux_lifecycle_through_an_absolute_executable_path(
 
 
 @pytest.mark.local
-async def test_tmux_never_targets_a_session_its_name_prefixes(
+async def test_name_prefix_is_not_targeted(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,
@@ -316,7 +316,7 @@ async def test_tmux_never_targets_a_session_its_name_prefixes(
 
 @pytest.mark.local
 @pytest.mark.parametrize("other_tag", ["", "other-handle"], ids=["untagged", "other-handle"])
-async def test_tmux_never_targets_a_same_named_session_it_did_not_tag(
+async def test_untagged_session_is_spared(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,

@@ -149,9 +149,7 @@ async def test_ssh_transport_pull(mock_run) -> None:
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_push_takes_the_remote_path_literally(
-    mock_run: MagicMock, remote_path: str, operand: str
-) -> None:
+async def test_ssh_push_remote_path(mock_run: MagicMock, remote_path: str, operand: str) -> None:
     """SFTP mode reaches no remote shell and opens the target without globbing it."""
     await SSHTransport(host="remote-host", multiplex=False).push("local.txt", remote_path)
 
@@ -176,9 +174,7 @@ async def test_ssh_transport_push_takes_the_remote_path_literally(
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_pull_takes_the_remote_path_literally(
-    mock_run: MagicMock, remote_path: str, operand: str
-) -> None:
+async def test_ssh_pull_remote_path(mock_run: MagicMock, remote_path: str, operand: str) -> None:
     """SFTP mode globs the source, so glob metacharacters are escaped."""
     await SSHTransport(host="remote-host", multiplex=False).pull(remote_path, "local.txt")
 
@@ -196,9 +192,7 @@ async def test_ssh_transport_pull_takes_the_remote_path_literally(
 @pytest.mark.parametrize("remote_path", ["", "~", "~/dst", "~user/dst"])
 @pytest.mark.parametrize("method", ["push", "pull"])
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_rejects_home_relative_remote_paths(
-    mock_run: MagicMock, method: str, remote_path: str
-) -> None:
+async def test_ssh_rejects_home_paths(mock_run: MagicMock, method: str, remote_path: str) -> None:
     """These read as a home directory to scp, which a literal path cannot express."""
     transport = SSHTransport(host="remote-host", multiplex=False)
 
@@ -222,9 +216,7 @@ async def test_ssh_transport_rejects_home_relative_remote_paths(
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_takes_the_local_path_literally(
-    mock_run: MagicMock, local_path: str, operand: str
-) -> None:
+async def test_ssh_local_path(mock_run: MagicMock, local_path: str, operand: str) -> None:
     """A relative ``host:path`` reads to scp as remote, and a leading ``-`` as an option."""
     transport = SSHTransport(host="remote-host", multiplex=False)
 
@@ -249,9 +241,7 @@ async def test_ssh_transport_takes_the_local_path_literally(
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_brackets_ipv6_hosts_for_scp(
-    mock_run: MagicMock, host: str, prefix: str
-) -> None:
+async def test_ssh_brackets_ipv6_for_scp(mock_run: MagicMock, host: str, prefix: str) -> None:
     """An scp ``host:path`` ends the host at its first colon unless it is bracketed."""
     transport = SSHTransport(host=host, multiplex=False)
 
@@ -265,7 +255,7 @@ async def test_ssh_transport_brackets_ipv6_hosts_for_scp(
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_bounded_batch_operations(mock_run: MagicMock) -> None:
+async def test_ssh_batch_operations(mock_run: MagicMock) -> None:
     """Configured noninteractive operations use SSH options and outer timeouts."""
     mock_run.return_value = MagicMock(stdout="hello\n")
     transport = SSHTransport(
@@ -308,7 +298,7 @@ async def test_ssh_transport_bounded_batch_operations(mock_run: MagicMock) -> No
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_configuration_does_not_change_interactive(
+async def test_ssh_interactive_is_unchanged(
     mock_run: MagicMock,
 ) -> None:
     """Interactive SSH allocates a terminal and ignores the batch-mode and timeout settings."""
@@ -325,18 +315,19 @@ async def test_ssh_transport_configuration_does_not_change_interactive(
     mock_run.assert_called_once_with(["ssh", "-t", "--", "remote-host", "sh"], check=True)
 
 
-async def test_local_transport_run_replaces_undecodable_output() -> None:
+async def test_local_undecodable_output() -> None:
     output = await LocalTransport().run(r"printf 'a\377b'; printf '\377' >&2")
 
     assert output == "a\N{REPLACEMENT CHARACTER}b"
 
 
-async def test_local_transport_run_reports_a_failure_with_undecodable_stderr() -> None:
+async def test_local_undecodable_stderr() -> None:
+    """Local transport run reports a failure with undecodable stderr."""
     with pytest.raises(TransportError, match="a\N{REPLACEMENT CHARACTER}b"):
         await LocalTransport().run(r"printf 'a\377b' >&2; exit 1")
 
 
-async def test_ssh_transport_run_replaces_undecodable_output(tmp_path: Path) -> None:
+async def test_ssh_undecodable_output(tmp_path: Path) -> None:
     program = tmp_path / "ssh"
     program.write_text("#!/bin/sh\nprintf 'a\\377b'; printf '\\377' >&2\n")
     program.chmod(0o700)
@@ -349,7 +340,9 @@ async def test_ssh_transport_run_replaces_undecodable_output(tmp_path: Path) -> 
     assert output == "a\N{REPLACEMENT CHARACTER}b"
 
 
-async def test_ssh_transport_interactive_reports_a_missing_program(tmp_path: Path) -> None:
+async def test_ssh_interactive_missing_program(tmp_path: Path) -> None:
+    """SSH transport interactive reports a missing program."""
+
     class MissingSSH(SSHTransport):
         executable = str(tmp_path / "ssh")
 
@@ -363,7 +356,7 @@ async def test_ssh_transport_interactive_reports_a_missing_program(tmp_path: Pat
     [subprocess.TimeoutExpired("ssh", 10), OSError("ssh missing")],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_wraps_timeout_and_os_errors(
+async def test_ssh_wraps_errors(
     mock_run: MagicMock,
     error: Exception,
     method: str,
@@ -398,7 +391,7 @@ async def test_ssh_transport_wraps_timeout_and_os_errors(
         "a\x1bb",
     ],
 )
-def test_ssh_transport_rejects_hosts_ssh_or_scp_would_misread(host: str) -> None:
+def test_ssh_rejects_bad_hosts(host: str) -> None:
     """A host cannot read as an option, or as a local path as scp reads one with a '/'."""
     with pytest.raises(ValueError, match="SSH host"):
         SSHTransport(host)
@@ -407,13 +400,13 @@ def test_ssh_transport_rejects_hosts_ssh_or_scp_would_misread(host: str) -> None
 @pytest.mark.parametrize(
     "host", ["remote-host", "user@remote-host", "::1", "user@[::1]", "fe80::1%eth0"]
 )
-def test_ssh_transport_accepts_names_and_ipv6_hosts(host: str) -> None:
+def test_ssh_accepts_hosts(host: str) -> None:
     assert SSHTransport(host, multiplex=False).host == host
 
 
 @pytest.mark.parametrize("method", ["run", "interactive"])
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_ends_options_before_the_host(mock_run: MagicMock, method: str) -> None:
+async def test_ssh_options_end_before_host(mock_run: MagicMock, method: str) -> None:
     """OpenSSH parses options after the host, so a command starting with '-' is one."""
     mock_run.return_value = MagicMock(stdout="")
     transport = SSHTransport("remote-host", multiplex=False)
@@ -424,7 +417,7 @@ async def test_ssh_transport_ends_options_before_the_host(mock_run: MagicMock, m
     assert argv[-3:] == ["--", "remote-host", "-oProxyCommand=touch /tmp/pwned"]
 
 
-async def test_local_transport_accepts_path_objects(tmp_path) -> None:
+async def test_local_accepts_path_objects(tmp_path) -> None:
     """A caller holding a Path never has to call str() first."""
     source = tmp_path / "source.txt"
     source.write_text("payload", encoding="utf-8")
@@ -460,7 +453,7 @@ async def test_ssh_transport_accepts_path_objects(mock_run, tmp_path) -> None:
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_multiplexes_every_connection(mock_run, tmp_path, monkeypatch) -> None:
+async def test_ssh_multiplexes_connections(mock_run, tmp_path, monkeypatch) -> None:
     """Commands and transfers share one master; interactive attaches share another.
 
     Neither ever joins the other's master.
@@ -499,7 +492,7 @@ async def test_ssh_transport_multiplexes_every_connection(mock_run, tmp_path, mo
 
 @pytest.mark.parametrize(("address_family", "tag"), [("inet", "4"), ("inet6", "6")])
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_address_family_reaches_every_connection(
+async def test_ssh_address_family(
     mock_run: MagicMock, address_family, tag: str, tmp_path: Path, monkeypatch
 ) -> None:
     """Every call asks for the family, and shares no master that could use another one."""
@@ -523,9 +516,10 @@ async def test_ssh_transport_address_family_reaches_every_connection(
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_address_family_applies_without_multiplexing(
+async def test_ssh_address_family_unmultiplexed(
     mock_run: MagicMock,
 ) -> None:
+    """SSH transport address family applies without multiplexing."""
     mock_run.return_value = MagicMock(stdout="")
     transport = SSHTransport("remote-host", address_family="inet", multiplex=False)
 
@@ -539,12 +533,12 @@ async def test_ssh_transport_address_family_applies_without_multiplexing(
     ]
 
 
-def test_ssh_transport_rejects_an_unknown_address_family() -> None:
+def test_ssh_rejects_address_family() -> None:
     with pytest.raises(ValueError, match="address family"):
         SSHTransport("remote-host", address_family="ipv4")
 
 
-def test_ssh_transport_creates_a_private_control_directory(tmp_path, monkeypatch) -> None:
+def test_ssh_private_control_directory(tmp_path, monkeypatch) -> None:
     """The control-socket directory is created user-only."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
 
@@ -554,9 +548,7 @@ def test_ssh_transport_creates_a_private_control_directory(tmp_path, monkeypatch
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
-def test_ssh_transport_disables_multiplexing_for_an_exposed_directory(
-    tmp_path, monkeypatch, caplog
-) -> None:
+def test_ssh_exposed_control_directory(tmp_path, monkeypatch, caplog) -> None:
     """A control directory others can reach is never used to share a connection."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     exposed = tmp_path / f"diavlos-ssh-{os.getuid()}"
@@ -575,9 +567,7 @@ def test_ssh_transport_disables_multiplexing_for_an_exposed_directory(
     ]
 
 
-def test_ssh_transport_disables_multiplexing_without_a_control_directory(
-    tmp_path, monkeypatch, caplog
-) -> None:
+def test_ssh_missing_control_directory(tmp_path, monkeypatch, caplog) -> None:
     """A control directory that cannot be made leaves a transport that still works."""
     (tmp_path / "file").touch()
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "file"))
@@ -591,7 +581,7 @@ def test_ssh_transport_disables_multiplexing_without_a_control_directory(
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_multiplex_disabled_by_request(mock_run, tmp_path, monkeypatch) -> None:
+async def test_ssh_multiplex_disabled(mock_run, tmp_path, monkeypatch) -> None:
     """A caller can opt out of connection sharing."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     mock_run.return_value = MagicMock(stdout="")
@@ -606,7 +596,7 @@ async def test_ssh_transport_multiplex_disabled_by_request(mock_run, tmp_path, m
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_close_stops_both_masters(mock_run: MagicMock) -> None:
+async def test_ssh_close_stops_masters(mock_run: MagicMock) -> None:
     mock_run.return_value = MagicMock(returncode=0, stderr="")
     transport = SSHTransport("remote-host", timeout=10)
 
@@ -621,9 +611,8 @@ async def test_ssh_transport_close_stops_both_masters(mock_run: MagicMock) -> No
 
 @pytest.mark.parametrize("reason", ["No such file or directory", "Connection refused"])
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_close_accepts_masters_that_are_not_running(
-    mock_run: MagicMock, reason: str
-) -> None:
+async def test_ssh_close_without_masters(mock_run: MagicMock, reason: str) -> None:
+    """SSH transport close accepts masters that are not running."""
     stderr = f"Control socket connect(/run/cb-0): {reason}\r\n"
     mock_run.return_value = MagicMock(returncode=255, stderr=stderr)
 
@@ -640,9 +629,8 @@ async def test_ssh_transport_close_accepts_masters_that_are_not_running(
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_close_reports_a_master_that_may_still_run(
-    mock_run: MagicMock, stderr: str
-) -> None:
+async def test_ssh_close_reports_running_master(mock_run: MagicMock, stderr: str) -> None:
+    """SSH transport close reports a master that may still run."""
     mock_run.return_value = MagicMock(returncode=255, stderr=stderr)
 
     with pytest.raises(TransportError) as raised:
@@ -655,9 +643,7 @@ async def test_ssh_transport_close_reports_a_master_that_may_still_run(
 
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("ssh", 10), OSError("ssh missing")])
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_close_wraps_timeout_and_os_errors(
-    mock_run: MagicMock, error: Exception
-) -> None:
+async def test_ssh_close_wraps_errors(mock_run: MagicMock, error: Exception) -> None:
     mock_run.side_effect = error
 
     with pytest.raises(TransportError):
@@ -665,15 +651,15 @@ async def test_ssh_transport_close_wraps_timeout_and_os_errors(
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_close_does_nothing_without_multiplexing(mock_run: MagicMock) -> None:
+async def test_ssh_close_without_multiplexing(mock_run: MagicMock) -> None:
+    """SSH transport close does nothing without multiplexing."""
     await SSHTransport("remote-host", multiplex=False).close()
 
     mock_run.assert_not_called()
 
 
-async def test_a_cancelled_local_copy_stops_after_the_file_in_progress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cancelled_local_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancelled local copy stops after the file in progress."""
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
     for name in ("a", "b", "c"):
@@ -712,9 +698,10 @@ async def test_a_cancelled_local_copy_stops_after_the_file_in_progress(
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_only_a_command_that_releases_something_gets_the_cleanup_timeout(
+async def test_cleanup_timeout_is_for_releases(
     mock_run, options, while_releasing, otherwise
 ) -> None:
+    """Only a command that releases something gets the cleanup timeout."""
     mock_run.return_value = MagicMock(stdout="")
     transport = SSHTransport("remote-host", multiplex=False, **options)
 

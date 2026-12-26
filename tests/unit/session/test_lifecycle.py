@@ -119,13 +119,13 @@ def seed_record(
     )
 
 
-def test_runtime_status_has_stable_public_values() -> None:
+def test_status_values() -> None:
     """Catch runtime inspection results that cannot cross public boundaries."""
     assert RuntimeStatus.PRESENT == "present"
     assert RuntimeStatus.ABSENT == "absent"
 
 
-def test_begin_creation_persists_complete_provisional_record(tmp_path: Path) -> None:
+def test_begin_creation_record(tmp_path: Path) -> None:
     """Catch external creation starting without complete durable ownership data."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -143,7 +143,7 @@ def test_begin_creation_persists_complete_provisional_record(tmp_path: Path) -> 
     }
 
 
-def test_activate_persists_runtime_data_before_active_state(tmp_path: Path) -> None:
+def test_activate_order(tmp_path: Path) -> None:
     """Catch activation becoming visible before its runtime locator is durable."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -159,7 +159,7 @@ def test_activate_persists_runtime_data_before_active_state(tmp_path: Path) -> N
     assert record["data"]["session_name"] == "work"
 
 
-def test_activate_does_not_transition_when_runtime_data_write_fails(tmp_path: Path) -> None:
+def test_activate_write_failure(tmp_path: Path) -> None:
     """Catch activation continuing after its write-ahead data write fails."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -183,7 +183,7 @@ def test_activate_does_not_transition_when_runtime_data_write_fails(tmp_path: Pa
     "state",
     [SessionRecordState.ACTIVE, SessionRecordState.CLEANUP_PENDING],
 )
-def test_activate_rejects_noncreating_record_without_mutating_runtime_data(
+def test_activate_rejects_noncreating(
     tmp_path: Path,
     state: SessionRecordState,
 ) -> None:
@@ -201,7 +201,7 @@ def test_activate_rejects_noncreating_record_without_mutating_runtime_data(
     assert registry.get_session("handle") == original
 
 
-async def test_terminate_persists_pending_before_runtime_cleanup(tmp_path: Path) -> None:
+async def test_terminate_records_pending_first(tmp_path: Path) -> None:
     """Catch runtime mutation occurring before cleanup ownership is durable."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -214,9 +214,7 @@ async def test_terminate_persists_pending_before_runtime_cleanup(tmp_path: Path)
     assert registry.get_session("handle") is None
 
 
-async def test_terminate_registry_failure_performs_no_external_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_terminate_registry_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Catch cleanup proceeding when the ACTIVE-to-pending transition fails."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -246,7 +244,7 @@ async def test_terminate_registry_failure_performs_no_external_cleanup(
     assert registry.get_session("handle")["state"] == "active"
 
 
-async def test_pending_terminate_retries_cleanup_on_same_lifecycle(tmp_path: Path) -> None:
+async def test_terminate_retry(tmp_path: Path) -> None:
     """Catch a retry becoming a no-op merely because pending was already persisted."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -259,7 +257,7 @@ async def test_pending_terminate_retries_cleanup_on_same_lifecycle(tmp_path: Pat
     assert registry.get_session("handle") is None
 
 
-async def test_cleanup_invokes_manager_for_empty_persisted_mount_list(tmp_path: Path) -> None:
+async def test_cleanup_with_empty_mount_list(tmp_path: Path) -> None:
     """Catch empty mount lists bypassing manager-owned handle-directory cleanup."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -277,7 +275,7 @@ async def test_cleanup_invokes_manager_for_empty_persisted_mount_list(tmp_path: 
     ]
 
 
-async def test_terminate_missing_record_is_idempotent(tmp_path: Path) -> None:
+async def test_terminate_missing_record(tmp_path: Path) -> None:
     """Catch a completed cleanup retry invoking an external runtime callback."""
     events: list[str] = []
     lifecycle = SessionLifecycle(make_registry(tmp_path, events))
@@ -287,7 +285,7 @@ async def test_terminate_missing_record_is_idempotent(tmp_path: Path) -> None:
     assert events == []
 
 
-async def test_terminate_rejects_creating_record_without_external_cleanup(tmp_path: Path) -> None:
+async def test_terminate_rejects_creating(tmp_path: Path) -> None:
     """Catch normal termination bypassing the creation-rollback state path."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -301,7 +299,7 @@ async def test_terminate_rejects_creating_record_without_external_cleanup(tmp_pa
     assert registry.get_session("handle")["state"] == "creating"
 
 
-async def test_rollback_creation_marks_pending_before_cleanup(tmp_path: Path) -> None:
+async def test_rollback_records_pending_first(tmp_path: Path) -> None:
     """Catch rollback mutation starting while the record still appears creating."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -319,7 +317,7 @@ async def test_rollback_creation_marks_pending_before_cleanup(tmp_path: Path) ->
     ]
 
 
-async def test_rollback_creation_can_skip_runtime_that_was_never_created(tmp_path: Path) -> None:
+async def test_rollback_can_skip_runtime(tmp_path: Path) -> None:
     """Catch mount rollback requiring a nonexistent backend runtime callback."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -332,7 +330,7 @@ async def test_rollback_creation_can_skip_runtime_that_was_never_created(tmp_pat
     assert events == ["state:cleanup_pending", "mount:release", "registry:delete"]
 
 
-async def test_cleanup_flattens_exact_manager_failures_and_retains_pending(tmp_path: Path) -> None:
+async def test_cleanup_manager_failures(tmp_path: Path) -> None:
     """Catch mount failure identity being collapsed or the retry record being lost."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -358,7 +356,7 @@ async def test_cleanup_flattens_exact_manager_failures_and_retains_pending(tmp_p
     assert registry.get_session("handle")["state"] == "cleanup_pending"
 
 
-async def test_cleanup_attempts_mount_release_after_runtime_failure(tmp_path: Path) -> None:
+async def test_cleanup_after_runtime_failure(tmp_path: Path) -> None:
     """Catch one runtime failure preventing later owned mounts from being released."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -398,7 +396,7 @@ async def test_cleanup_attempts_mount_release_after_runtime_failure(tmp_path: Pa
     assert registry.get_session("handle")["state"] == "cleanup_pending"
 
 
-async def test_cleanup_flattens_backend_runtime_resource_failures(tmp_path: Path) -> None:
+async def test_cleanup_runtime_failures(tmp_path: Path) -> None:
     """Catch actionable backend resource failures becoming one opaque runtime error."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -432,7 +430,7 @@ async def test_cleanup_flattens_backend_runtime_resource_failures(tmp_path: Path
     assert registry.get_session("handle")["state"] == "cleanup_pending"
 
 
-async def test_cleanup_reports_registry_deletion_failure_and_keeps_record(tmp_path: Path) -> None:
+async def test_cleanup_deletion_failure(tmp_path: Path) -> None:
     """Catch a failed final delete being reported as successful termination."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -453,7 +451,7 @@ async def test_cleanup_reports_registry_deletion_failure_and_keeps_record(tmp_pa
     assert registry.get_session("handle")["state"] == "cleanup_pending"
 
 
-async def test_cleanup_wraps_unstructured_mount_failure(tmp_path: Path) -> None:
+async def test_cleanup_wraps_mount_failure(tmp_path: Path) -> None:
     """Catch an unexpected manager failure escaping without resource identity."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -491,7 +489,7 @@ class RecordingForwardManager:
             raise self.release_error
 
 
-async def test_cleanup_releases_forwards_after_the_runtime_and_before_mounts(
+async def test_cleanup_order(
     tmp_path: Path,
 ) -> None:
     """Ownership order decides release order, so a retry finds a predictable record."""
@@ -516,7 +514,7 @@ async def test_cleanup_releases_forwards_after_the_runtime_and_before_mounts(
     ]
 
 
-async def test_cleanup_reports_a_forward_failure_and_still_releases_mounts(tmp_path: Path) -> None:
+async def test_cleanup_after_forward_failure(tmp_path: Path) -> None:
     """One stuck forward must not strand the mounts behind it."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -547,7 +545,7 @@ async def test_cleanup_reports_a_forward_failure_and_still_releases_mounts(tmp_p
     assert registry.get_session("handle")["state"] == "cleanup_pending"
 
 
-async def test_cleanup_wraps_an_unstructured_forward_failure(tmp_path: Path) -> None:
+async def test_cleanup_wraps_forward_failure(tmp_path: Path) -> None:
     """An error the forward manager did not aggregate is still attributed to a forward."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -572,7 +570,7 @@ async def test_cleanup_wraps_an_unstructured_forward_failure(tmp_path: Path) -> 
     ]
 
 
-async def test_cleanup_retry_resumes_from_the_recorded_release_progress(tmp_path: Path) -> None:
+async def test_cleanup_retry_resumes(tmp_path: Path) -> None:
     """A retry asks the record what is left, so a forward closed once is not closed again."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
@@ -624,9 +622,8 @@ async def test_cleanup_retry_resumes_from_the_recorded_release_progress(tmp_path
 LIFECYCLE_LOGGER = "diavlos.session.lifecycle"
 
 
-async def test_a_release_is_logged_only_once_the_record_is_deleted(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_release_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A release is logged only once the record is deleted."""
     registry = make_registry(tmp_path, [])
     seed_record(registry, state=SessionRecordState.ACTIVE)
     caplog.set_level(logging.INFO, "diavlos")
@@ -641,9 +638,10 @@ async def test_a_release_is_logged_only_once_the_record_is_deleted(
     assert caplog.record_tuples == [(LIFECYCLE_LOGGER, logging.INFO, "Released session 'handle'")]
 
 
-async def test_a_creation_is_logged_with_its_type_handle_and_locator(
+async def test_creation_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """A creation is logged with its type handle and locator."""
     caplog.set_level(logging.INFO, "diavlos")
     runtime = DtachRuntime(MagicMock(spec=Transport), SessionRegistry(), workspace="/w")
 
@@ -653,9 +651,10 @@ async def test_a_creation_is_logged_with_its_type_handle_and_locator(
     assert caplog.record_tuples == [(LIFECYCLE_LOGGER, logging.INFO, message)]
 
 
-async def test_an_incomplete_rollback_is_logged_without_the_text_of_its_errors(
+async def test_incomplete_rollback_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """An incomplete rollback is logged without the text of its errors."""
     caplog.set_level(logging.DEBUG, "diavlos")
     registry = SessionRegistry()
     # The session root is created; the runtime then fails to start and to be released.
@@ -694,7 +693,7 @@ def _creating() -> tuple[SessionRegistry, asyncio.Task[str]]:
     return registry, asyncio.create_task(create_session(runtime))
 
 
-async def test_a_cancelled_creation_waits_for_the_step_it_interrupted(
+async def test_cancelled_creation_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A command it stopped waiting for could still start the runtime, after a cleanup looked."""
@@ -730,7 +729,7 @@ async def test_a_cancelled_creation_waits_for_the_step_it_interrupted(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_a_cancellation_lets_the_rollback_of_a_failed_creation_end(
+async def test_cancellation_lets_rollback_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cut short, it would leave what the creation made, and its caller no handle."""
@@ -762,7 +761,7 @@ async def test_a_cancellation_lets_the_rollback_of_a_failed_creation_end(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_a_creation_that_abandons_its_start_keeps_the_record(
+async def test_abandoned_start_keeps_record(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The runtime may still appear, so finding none now would not prove that it is gone."""
@@ -789,9 +788,7 @@ async def test_a_creation_that_abandons_its_start_keeps_the_record(
     assert handle_id in caplog.text
 
 
-async def test_a_release_on_a_host_that_stopped_answering_fails_and_can_be_retried(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_release_on_silent_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a limit it would wait for as long as the host is stuck."""
     stuck = tmp_path / "stuck"
     ssh = tmp_path / "ssh"

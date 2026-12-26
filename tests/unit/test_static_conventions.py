@@ -28,7 +28,7 @@ def _uses_type_checking(node: ast.AST) -> bool:
     )
 
 
-def test_source_does_not_use_type_checking_blocks() -> None:
+def test_no_type_checking_blocks() -> None:
     violations = []
 
     for path in sorted(SRC_ROOT.rglob("*.py")):
@@ -44,7 +44,7 @@ def test_source_does_not_use_type_checking_blocks() -> None:
     assert violations == []
 
 
-def test_type_checking_detection_matches_both_import_styles(tmp_path) -> None:
+def test_type_checking_detection(tmp_path) -> None:
     """The check sees `typing.TYPE_CHECKING` as well as a direct import of it."""
     sources = [
         "from typing import TYPE_CHECKING",
@@ -106,7 +106,7 @@ def test_source_waits_only_on_the_event_loop() -> None:
     assert violations == []
 
 
-def test_blocking_detection_matches_calls_and_imports() -> None:
+def test_blocking_detection() -> None:
     blocking = [
         "import subprocess\nsubprocess.run(['true'])",
         "import time\ntime.sleep(1)",

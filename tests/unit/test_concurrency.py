@@ -32,7 +32,7 @@ class Gate:
             self.finished.append(item)
 
 
-async def test_map_bounded_returns_results_in_item_order() -> None:
+async def test_map_bounded_order() -> None:
     gate = Gate()
 
     assert await map_bounded(4, gate, [1, 2, 3, 4]) == [2, 4, 6, 8]
@@ -40,7 +40,8 @@ async def test_map_bounded_returns_results_in_item_order() -> None:
 
 
 @pytest.mark.parametrize("limit", [1, 2, 5])
-async def test_map_bounded_runs_as_many_calls_at_once_as_its_limit(limit: int) -> None:
+async def test_map_bounded_limit(limit: int) -> None:
+    """`map_bounded` runs as many calls at once as its limit."""
     gate = Gate()
 
     await map_bounded(limit, gate, [0, 1, 2, 3, 4])
@@ -48,11 +49,12 @@ async def test_map_bounded_runs_as_many_calls_at_once_as_its_limit(limit: int) -
     assert gate.peak == limit
 
 
-async def test_map_bounded_does_nothing_for_no_items() -> None:
+async def test_map_bounded_no_items() -> None:
     assert await map_bounded(3, Gate(), []) == []
 
 
-async def test_map_bounded_lets_every_call_end_before_it_raises_the_first_failure() -> None:
+async def test_map_bounded_failure_waits_for_all() -> None:
+    """`map_bounded` lets every call end before it raises the first failure."""
     gate = Gate()
 
     with pytest.raises(ValueError, match="item -1"):
@@ -61,7 +63,7 @@ async def test_map_bounded_lets_every_call_end_before_it_raises_the_first_failur
     assert sorted(gate.finished) == [-2, -1, 1, 2]
 
 
-async def test_map_bounded_returns_an_exception_that_a_call_returned() -> None:
+async def test_map_bounded_returned_exception() -> None:
     """A call may report its failure as a value, so that it does not end the others."""
     failure = ValueError("reported")
 
@@ -71,7 +73,8 @@ async def test_map_bounded_returns_an_exception_that_a_call_returned() -> None:
     assert await map_bounded(2, report, [0, 1, 2]) == [0, failure, 2]
 
 
-async def test_cancelling_map_bounded_cancels_the_calls_it_started() -> None:
+async def test_map_bounded_cancellation() -> None:
+    """Cancelling `map_bounded` cancels the calls it started."""
     started = asyncio.Event()
     cancelled: list[int] = []
 
@@ -95,13 +98,14 @@ async def test_cancelling_map_bounded_cancels_the_calls_it_started() -> None:
     assert sorted(cancelled) == [0, 1]
 
 
-async def test_call_in_thread_returns_what_the_function_returns_off_the_loop() -> None:
+async def test_call_in_thread_result() -> None:
+    """`call_in_thread` returns what the function returns off the loop."""
     caller = threading.get_ident()
 
     assert await call_in_thread(threading.get_ident) != caller
 
 
-async def test_call_in_thread_raises_what_the_function_raises() -> None:
+async def test_call_in_thread_failure() -> None:
     def fail() -> None:
         msg = "refused"
         raise ValueError(msg)
@@ -110,7 +114,9 @@ async def test_call_in_thread_raises_what_the_function_raises() -> None:
         await call_in_thread(fail)
 
 
-async def test_settled_returns_the_result_and_raises_the_failure_of_its_work() -> None:
+async def test_settled_outcome() -> None:
+    """Settled returns the result and raises the failure of its work."""
+
     async def fail() -> None:
         msg = "refused"
         raise ValueError(msg)
@@ -120,7 +126,8 @@ async def test_settled_returns_the_result_and_raises_the_failure_of_its_work() -
         await settled(fail())
 
 
-async def test_call_in_thread_discards_a_result_that_arrives_after_the_wait_ended() -> None:
+async def test_call_in_thread_discards_late_result() -> None:
+    """`call_in_thread` discards a result that arrives after the wait ended."""
     release, discarded = threading.Event(), threading.Event()
     results: list[str] = []
 
@@ -145,7 +152,8 @@ async def test_call_in_thread_discards_a_result_that_arrives_after_the_wait_ende
     assert results == ["acquired"]
 
 
-async def test_call_in_thread_keeps_a_result_that_its_caller_received() -> None:
+async def test_call_in_thread_keeps_result() -> None:
+    """`call_in_thread` keeps a result that its caller received."""
     discarded: list[str] = []
 
     assert await call_in_thread(lambda: "acquired", discard=discarded.append) == "acquired"
@@ -154,9 +162,7 @@ async def test_call_in_thread_keeps_a_result_that_its_caller_received() -> None:
 
 
 @pytest.mark.parametrize(("grace", "cancellations"), [(0.05, 1), (10, 2)])
-async def test_settled_gives_up_a_step_after_its_grace_or_a_second_cancellation(
-    grace: float, cancellations: int
-) -> None:
+async def test_settled_gives_up(grace: float, cancellations: int) -> None:
     """A host that stopped answering must not hold a cancelled caller."""
     cancelled = False
 
@@ -182,7 +188,7 @@ async def test_settled_gives_up_a_step_after_its_grace_or_a_second_cancellation(
     assert was_abandoned(caught.value)
 
 
-async def test_within_returns_in_time_and_cancels_what_is_late() -> None:
+async def test_within() -> None:
     cancelled = False
 
     async def late() -> None:
@@ -200,7 +206,9 @@ async def test_within_returns_in_time_and_cancels_what_is_late() -> None:
     assert cancelled
 
 
-async def test_within_reports_a_timeout_in_a_task_that_is_being_cancelled() -> None:
+async def test_within_during_cancellation() -> None:
+    """Within reports a timeout in a task that is being cancelled."""
+
     async def roll_back() -> None:
         try:
             await asyncio.sleep(10)
@@ -217,7 +225,7 @@ async def test_within_reports_a_timeout_in_a_task_that_is_being_cancelled() -> N
         await task
 
 
-async def test_a_settled_step_inside_another_adds_no_grace_of_its_own() -> None:
+async def test_nested_settled_adds_no_grace() -> None:
     """The caller would wait twice, and a second cancellation would not end the wait."""
     waiting = asyncio.create_task(settled(settled(asyncio.sleep(60), grace=30), grace=0.05))
     await asyncio.sleep(0.01)
@@ -231,7 +239,7 @@ async def test_a_settled_step_inside_another_adds_no_grace_of_its_own() -> None:
 
 
 @pytest.mark.parametrize("fails", [False, True])
-async def test_settled_without_a_grace_waits_through_every_cancellation(*, fails: bool) -> None:
+async def test_settled_without_grace(*, fails: bool) -> None:
     """Nothing can stop such a step, so its failure is its own and nothing is abandoned."""
     release = asyncio.Event()
 
@@ -255,7 +263,7 @@ async def test_settled_without_a_grace_waits_through_every_cancellation(*, fails
     assert not was_abandoned(caught.value)
 
 
-async def test_call_in_thread_discards_a_result_delivered_as_its_caller_is_cancelled() -> None:
+async def test_call_in_thread_discard_race() -> None:
     """The result is set, but the cancellation reaches the caller before it resumes."""
     discarded = threading.Event()
     results: list[str] = []
@@ -280,7 +288,7 @@ async def test_call_in_thread_discards_a_result_delivered_as_its_caller_is_cance
 
 
 @pytest.mark.parametrize("fails", [False, True])
-async def test_settled_cancels_its_caller_only_once_the_step_has_ended(
+async def test_settled_cancels_caller_last(
     caplog: pytest.LogCaptureFixture, *, fails: bool
 ) -> None:
     """A failure counts as abandoned: Ctrl-C can kill the client of a command that runs on.

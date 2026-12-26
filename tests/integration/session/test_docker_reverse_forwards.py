@@ -64,13 +64,14 @@ async def _listeners(transport: SSHTransport, port: int | None) -> set[str]:
     return {line.split()[3] for line in output.splitlines()}
 
 
-async def test_a_container_reaches_a_caller_service_through_its_gateway(
+async def test_container_reaches_caller(
     create_session: Callable[..., DockerSession],
     ssh_transport: SSHTransport,
     docker_gateway: str,
     isolated_registry: SessionRegistry,
     caller_service: tuple[int, str],
 ) -> None:
+    """A container reaches a caller service through its gateway."""
     local_port, token = caller_service
     session = await create_session([ReverseForwardSpec(local_port=local_port)])
     forward = session.reverse_forwards[0]
@@ -99,12 +100,13 @@ async def test_a_container_reaches_a_caller_service_through_its_gateway(
     assert await _listeners(ssh_transport, forward.remote_port) == set()
 
 
-async def test_a_reverse_forward_is_added_to_and_removed_from_a_running_container(
+async def test_add_remove_while_running(
     create_session: Callable[..., DockerSession],
     ssh_transport: SSHTransport,
     docker_gateway: str,
     caller_service: tuple[int, str],
 ) -> None:
+    """A reverse forward is added to and removed from a running container."""
     local_port, token = caller_service
     session = await create_session()
 
@@ -117,7 +119,7 @@ async def test_a_reverse_forward_is_added_to_and_removed_from_a_running_containe
     assert await _listeners(ssh_transport, forward.remote_port) == set()
 
 
-async def test_a_reverse_forward_follows_a_container_to_another_network(
+async def test_follows_network_change(
     request: pytest.FixtureRequest,
     create_session: Callable[..., DockerSession],
     ssh_transport: SSHTransport,

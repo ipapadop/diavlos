@@ -128,9 +128,10 @@ def _recorded(registry: SessionRegistry, key: str) -> list[dict[str, Any]]:
     return registry.get_session("h")["data"][key]
 
 
-async def test_add_forwards_starts_a_tunnel_for_a_session_created_without_one(
+async def test_first_forward_starts_tunnel(
     runner: RecordingRunner,
 ) -> None:
+    """`add_forwards` starts a tunnel for a session created without one."""
     registry = SessionRegistry()
     session = _session(registry)
 
@@ -144,9 +145,10 @@ async def test_add_forwards_starts_a_tunnel_for_a_session_created_without_one(
     ]
 
 
-async def test_add_forwards_keeps_the_forwards_the_session_already_owns(
+async def test_add_keeps_existing_forwards(
     runner: RecordingRunner,
 ) -> None:
+    """`add_forwards` keeps the forwards the session already owns."""
     registry = SessionRegistry()
     session = _session(registry)
     await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
@@ -157,7 +159,8 @@ async def test_add_forwards_keeps_the_forwards_the_session_already_owns(
     assert [r["local_port"] for r in _recorded(registry, "forwards")] == [9001, 9002]
 
 
-async def test_add_forwards_rejects_a_local_port_already_forwarded(runner: RecordingRunner) -> None:
+async def test_add_rejects_forwarded_port(runner: RecordingRunner) -> None:
+    """`add_forwards` rejects a local port already forwarded."""
     session = _session(SessionRegistry())
     await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
 
@@ -165,7 +168,7 @@ async def test_add_forwards_rejects_a_local_port_already_forwarded(runner: Recor
         await session.add_forwards([ForwardSpec(remote_port=443, local_port=9001)])
 
 
-async def test_concurrent_additions_keep_every_forward(runner: RecordingRunner) -> None:
+async def test_concurrent_adds(runner: RecordingRunner) -> None:
     """Each addition rewrites the recorded list, so additions must not interleave."""
     registry = SessionRegistry()
     session = _session(registry)
@@ -183,7 +186,7 @@ async def test_concurrent_additions_keep_every_forward(runner: RecordingRunner) 
     ]
 
 
-async def test_concurrent_additions_through_two_objects_keep_every_forward(
+async def test_concurrent_adds_on_two_objects(
     runner: RecordingRunner,
 ) -> None:
     """The lock belongs to the session, not to one object built for it."""
@@ -205,9 +208,10 @@ async def test_concurrent_additions_through_two_objects_keep_every_forward(
     ]
 
 
-async def test_reconciling_a_stale_object_keeps_a_forward_added_through_another(
+async def test_stale_reconcile_keeps_forward(
     runner: RecordingRunner,
 ) -> None:
+    """Reconciling a stale object keeps a forward added through another."""
     registry = SessionRegistry()
     first = _session(registry)
     await first.add_forwards([ForwardSpec(80, local_port=9001)])
@@ -222,7 +226,7 @@ async def test_reconciling_a_stale_object_keeps_a_forward_added_through_another(
     assert [forward.local_port for forward in stale.forwards] == [9001, 9002]
 
 
-async def test_terminating_a_stale_object_releases_what_another_added(
+async def test_stale_terminate_releases_all(
     runner: RecordingRunner, provider: type[RecordingProvider]
 ) -> None:
     """An object built before the session owned anything still releases all it owns."""
@@ -239,7 +243,7 @@ async def test_terminating_a_stale_object_releases_what_another_added(
     assert any("-O exit" in command and "fwd-h-9001" in command for command in runner.commands)
 
 
-async def test_resources_cannot_change_once_cleanup_has_begun(runner: RecordingRunner) -> None:
+async def test_no_changes_during_cleanup(runner: RecordingRunner) -> None:
     session = _session(SessionRegistry(), state=SessionRecordState.CLEANUP_PENDING)
 
     for reconcile in (
@@ -256,7 +260,7 @@ async def test_resources_cannot_change_once_cleanup_has_begun(runner: RecordingR
     assert runner.commands == []
 
 
-async def test_remove_forward_closes_only_that_forward(runner: RecordingRunner) -> None:
+async def test_remove_forward(runner: RecordingRunner) -> None:
     registry = SessionRegistry()
     session = _session(registry)
     await session.add_forwards(
@@ -270,9 +274,10 @@ async def test_remove_forward_closes_only_that_forward(runner: RecordingRunner) 
     assert any("-O exit" in command and "fwd-h-9001" in command for command in runner.commands)
 
 
-async def test_remove_forward_rejects_a_port_the_session_does_not_forward(
+async def test_remove_rejects_unknown_port(
     runner: RecordingRunner,
 ) -> None:
+    """`remove_forward` rejects a port the session does not forward."""
     session = _session(SessionRegistry())
 
     with pytest.raises(ForwardConfigurationError, match="No forward"):
@@ -289,7 +294,7 @@ async def test_a_first_mount_needs_a_configuration(provider: type[RecordingProvi
     assert "mounts" not in registry.get_session("h")["data"]
 
 
-async def test_adding_no_mounts_leaves_the_record_alone(provider: type[RecordingProvider]) -> None:
+async def test_add_no_mounts(provider: type[RecordingProvider]) -> None:
     registry = SessionRegistry()
     session = _session(registry)
 
@@ -300,7 +305,7 @@ async def test_adding_no_mounts_leaves_the_record_alone(provider: type[Recording
     assert "mounts" not in data
 
 
-async def test_add_mounts_records_the_configuration_and_the_mount(
+async def test_add_mounts_records(
     provider: type[RecordingProvider],
 ) -> None:
     registry = SessionRegistry()
@@ -316,7 +321,7 @@ async def test_add_mounts_records_the_configuration_and_the_mount(
     assert [(m["host_path"], m["state"]) for m in data["mounts"]] == [("/mnt/src", "owned")]
 
 
-async def test_add_mounts_rejects_a_different_configuration(
+async def test_add_mounts_other_configuration(
     provider: type[RecordingProvider],
 ) -> None:
     """One session mounts everything through one SSHFS configuration."""
@@ -330,7 +335,7 @@ async def test_add_mounts_rejects_a_different_configuration(
     assert [mount.host_path for mount in session.mounts] == ["/mnt/src", "/mnt/other"]
 
 
-async def test_remove_mount_unmounts_only_that_mount(provider: type[RecordingProvider]) -> None:
+async def test_remove_mount(provider: type[RecordingProvider]) -> None:
     registry = SessionRegistry()
     session = _session(registry)
     await session.add_mounts(
@@ -344,16 +349,17 @@ async def test_remove_mount_unmounts_only_that_mount(provider: type[RecordingPro
     assert [m["host_path"] for m in _recorded(registry, "mounts")] == ["/mnt/other"]
 
 
-async def test_remove_mount_rejects_a_target_the_session_does_not_mount(
+async def test_remove_mount_unknown_target(
     provider: type[RecordingProvider],
 ) -> None:
+    """`remove_mount` rejects a target the session does not mount."""
     session = _session(SessionRegistry())
 
     with pytest.raises(MountConfigurationError, match="No mount"):
         await session.remove_mount("/mnt/src")
 
 
-async def test_a_rebuild_drops_a_mount_an_interrupted_addition_only_planned(
+async def test_rebuild_drops_planned_mount(
     provider: type[RecordingProvider],
 ) -> None:
     """A planned mount touched nothing on the host, so there is nothing to restore."""
@@ -373,7 +379,7 @@ async def test_a_rebuild_drops_a_mount_an_interrupted_addition_only_planned(
     assert provider.mounted == []
 
 
-async def test_a_rebuilt_session_releases_what_was_added_while_it_ran(
+async def test_rebuild_releases_additions(
     runner: RecordingRunner, provider: type[RecordingProvider]
 ) -> None:
     """Additions are recorded like declarations, so a later process can release them."""

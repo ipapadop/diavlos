@@ -78,7 +78,7 @@ async def test_a_job_is_found_by_its_id(session: LocalShellSession) -> None:
     assert (result.exit_code, result.stdout) == (3, "it's\n")
 
 
-async def test_a_job_without_a_command_text_is_listed(session: LocalShellSession) -> None:
+async def test_job_without_command_text(session: LocalShellSession) -> None:
     """A start on a full disk makes the file for the text, but leaves it empty."""
     job = await session.start_job("true")
     Path(job.paths.script).write_text("")
@@ -124,7 +124,7 @@ async def _statuses(session: LocalShellSession) -> list[JobStatus]:
 
 
 @pytest.mark.parametrize("cancellations", [1, 2])
-async def test_cancelled_start_leaves_nothing_that_can_run(
+async def test_cancelled_start(
     session: LocalShellSession,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -160,9 +160,10 @@ async def test_cancelled_start_leaves_nothing_that_can_run(
     assert await _statuses(session) == [JobStatus.CANCELLED]
 
 
-async def test_start_cancelled_during_the_write_leaves_no_pending_job(
+async def test_start_cancelled_during_write(
     session: LocalShellSession,
 ) -> None:
+    """Start cancelled during the write leaves no pending job."""
     await cancelled_during(session.transport, "run", session.start_job("true"))
 
     assert session.lines == []
@@ -180,9 +181,7 @@ async def test_a_failed_launch_cancels_the_job(
     assert await _statuses(session) == [JobStatus.CANCELLED]
 
 
-async def test_a_failed_write_leaves_no_pending_job(
-    session: LocalShellSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_failed_write(session: LocalShellSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """The connection can drop after the host wrote the files."""
     run = session.transport.run
 
@@ -201,7 +200,7 @@ async def test_a_failed_write_leaves_no_pending_job(
     assert await _statuses(session) == [JobStatus.CANCELLED]
 
 
-async def test_a_failed_start_ends_on_a_host_that_stopped_answering(
+async def test_failed_start_on_silent_host(
     session: LocalShellSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A transport limits the time of a command only while something is released."""

@@ -58,7 +58,7 @@ async def test_sessions_outlive_each_command(
     assert await run("list", "--json") == (0, "[]\n")
 
 
-async def test_a_job_outlives_the_command_that_starts_it(
+async def test_job_outlives_command(
     request: pytest.FixtureRequest, local_tmux_transport: LocalTransport, tmp_path: Path
 ) -> None:
     """Each command is a process of its own, as in a shell."""

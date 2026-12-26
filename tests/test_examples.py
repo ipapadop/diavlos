@@ -78,7 +78,7 @@ def _run_interactive(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> N
     ("host_arguments", "expected_host"),
     [([], "this machine"), (["--host", "remote"], "remote")],
 )
-def test_interactive_example_reuses_registry_for_reconnect(
+def test_interactive_reuses_registry(
     monkeypatch, capsys, session_type: str, host_arguments: list[str], expected_host: str
 ) -> None:
     """The example passes its registry to the second Diavlos entry point."""
@@ -88,7 +88,7 @@ def test_interactive_example_reuses_registry_for_reconnect(
 
 
 @pytest.mark.parametrize("failure", [None, "shell", "ready", "termination"])
-def test_interactive_example_terminates_its_session(monkeypatch, failure: str | None) -> None:
+def test_interactive_terminates_session(monkeypatch, failure: str | None) -> None:
     """The example terminates the session it created, even when a step fails."""
     terminated: list[str] = []
 
@@ -138,9 +138,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @pytest.mark.parametrize("failure", [None, "ready", "termination"])
-def test_forward_example_sends_concurrent_requests_through_one_forward(
-    monkeypatch, capsys, failure: str | None
-) -> None:
+def test_forward_sends_concurrently(monkeypatch, capsys, failure: str | None) -> None:
     """The forward example reaches the server through the forward's local port."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()

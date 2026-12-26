@@ -17,7 +17,7 @@ from tests.integration import support
 pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.local]
 
 
-async def test_a_container_port_is_published_and_reachable_locally(
+async def test_published_port_locally(
     docker_client: docker.DockerClient,
     docker_image: str,
     local_transport: LocalTransport,
@@ -58,7 +58,7 @@ async def test_a_container_port_is_published_and_reachable_locally(
 
 
 @pytest.mark.ssh
-async def test_a_forward_added_to_a_remote_container_reaches_it(
+async def test_forward_added_to_remote(
     ssh_host: str,
     ssh_transport: SSHTransport,
     ssh_docker_client: docker.DockerClient,

@@ -99,7 +99,7 @@ async def test_factory_create_stores_user_data() -> None:
     assert registry.get_user_data(session.handle_id) == {"owner": "me"}
 
 
-def test_register_rejects_unsupported_schema_annotations() -> None:
+def test_unsupported_annotations() -> None:
     class BadSchema(TypedDict):
         handle_id: str
         mode: Literal["ro", "rw"]
@@ -114,7 +114,9 @@ def test_register_rejects_unsupported_schema_annotations() -> None:
         SessionFactory.register(SessionType.DOCKER, BadSession)
 
 
-def test_register_validates_parameterized_generics_by_origin() -> None:
+def test_generics_validate_by_origin() -> None:
+    """Register validates parameterized generics by origin."""
+
     class GenericSchema(TypedDict):
         handle_id: str
         host: str | None
@@ -174,7 +176,8 @@ def test_register_accepts_typing_optional() -> None:
     SessionRegistry.validate_session("h", SessionType.DOCKER, {"handle_id": "h", "host": None})
 
 
-async def test_factory_create_terminates_session_that_did_not_register() -> None:
+async def test_unregistered_create_terminates() -> None:
+    """Factory create terminates session that did not register."""
     session = MagicMock(handle_id="unregistered")
 
     class UnregisteredSession(MockDockerSession):
@@ -195,7 +198,7 @@ async def test_factory_create_terminates_session_that_did_not_register() -> None
     session.terminate.assert_called_once_with()
 
 
-async def test_factory_create_logs_a_failed_termination_and_raises_the_first_error(caplog) -> None:
+async def test_failed_termination_log(caplog) -> None:
     """The caller sees why creation failed; only the log says that the session is left."""
     session = MagicMock(handle_id="unregistered")
     session.terminate.side_effect = TransportError("ssh hunter2")
@@ -254,7 +257,7 @@ def test_register_rejects_optional_handle_id() -> None:
         SessionFactory.register(SessionType.DOCKER, OptionalHandleSession)
 
 
-def test_registry_honors_optional_schema_fields() -> None:
+def test_optional_schema_fields() -> None:
     class PartialSchema(TypedDict):
         handle_id: str
         host: str | None
@@ -298,7 +301,7 @@ class CustomSession(MockDockerSession):
     runtime_class = CustomRuntime
 
 
-async def test_register_session_adds_a_new_session_type() -> None:
+async def test_register_session() -> None:
     assert register_session("custom")(CustomSession) is CustomSession
 
     registry = SessionRegistry()
@@ -310,7 +313,7 @@ async def test_register_session_adds_a_new_session_type() -> None:
 
 
 @pytest.mark.parametrize("name", ["", "Custom", "my backend", "-x", "x" * 33, "a/b", 3])
-def test_register_session_rejects_an_invalid_type_name(name: object) -> None:
+def test_register_rejects_bad_name(name: object) -> None:
     with pytest.raises(ValueError, match="session type"):
         register_session(name)(CustomSession)
 
@@ -325,20 +328,21 @@ def test_register_requires_a_runtime_class() -> None:
     assert "custom" not in registered_schemas()
 
 
-def test_register_rejects_a_runtime_of_another_session_type() -> None:
+def test_register_rejects_other_runtime() -> None:
     with pytest.raises(TypeError, match=r"as 'other'.*of type 'custom'"):
         SessionFactory.register("other", CustomSession)
     assert "other" not in registered_schemas()
 
 
-async def test_an_unregistered_session_type_is_refused() -> None:
+async def test_unregistered_type_is_refused() -> None:
     with pytest.raises(ValueError, match="No session class registered for type: custom"):
         await SessionFactory().rebuild("custom", {}, LocalTransport(), SessionRegistry())
     with pytest.raises(RegistryDataError, match="unknown type 'custom'"):
         SessionRegistry().set_session("h", {"handle_id": "h", "host": None}, "custom")
 
 
-def test_the_runtime_says_how_a_backend_takes_mounts_and_ports() -> None:
+def test_runtime_capabilities() -> None:
+    """The runtime says how a backend takes mounts and ports."""
     assert (DockerRuntime.stages_mounts, DockerRuntime.publishes_ports) == (True, True)
     assert (TmuxRuntime.stages_mounts, TmuxRuntime.publishes_ports) == (False, False)
     assert (DtachRuntime.stages_mounts, DtachRuntime.publishes_ports) == (False, False)
@@ -347,7 +351,9 @@ def test_the_runtime_says_how_a_backend_takes_mounts_and_ports() -> None:
     assert not stages_mounts("tmux")
 
 
-def test_a_session_type_given_as_an_enum_member_is_stored_by_its_value() -> None:
+def test_enum_type_is_stored_by_value() -> None:
+    """A session type given as an enum member is stored by its value."""
+
     class Backend(str, Enum):  # noqa: UP042
         CUSTOM = "custom"
 

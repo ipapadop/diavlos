@@ -34,9 +34,8 @@ def diavlos(local_session_root: Path) -> Diavlos:
     return Diavlos(LocalTransport(), SessionFactory())
 
 
-async def test_a_custom_backend_runs_through_the_public_entry_point(
-    diavlos: Diavlos, local_session_root: Path
-) -> None:
+async def test_public_entry_point(diavlos: Diavlos, local_session_root: Path) -> None:
+    """A custom backend runs through the public entry point."""
     session = await diavlos.create_session(SESSION_TYPE, user_data={"owner": "me"})
     root = Path(session_root_path(session.handle_id))
     try:
@@ -67,9 +66,8 @@ async def test_a_custom_backend_runs_through_the_public_entry_point(
     assert diavlos.registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_a_custom_backend_is_rebuilt_and_terminated_from_a_stored_registry(
-    diavlos: Diavlos, local_session_root: Path
-) -> None:
+async def test_rebuild_and_terminate(diavlos: Diavlos, local_session_root: Path) -> None:
+    """A custom backend is rebuilt and terminated from a stored registry."""
     session = await diavlos.create_session(SESSION_TYPE)
     stored = json.loads(json.dumps(diavlos.registry.data))
     later = Diavlos(diavlos.transport, SessionFactory(), registry=SessionRegistry(stored))
@@ -84,9 +82,8 @@ async def test_a_custom_backend_is_rebuilt_and_terminated_from_a_stored_registry
     assert later.registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_reconcile_releases_a_custom_session_whose_runtime_vanished(
-    diavlos: Diavlos, local_session_root: Path
-) -> None:
+async def test_reconcile_vanished_runtime(diavlos: Diavlos, local_session_root: Path) -> None:
+    """Reconcile releases a custom session whose runtime vanished."""
     session = await diavlos.create_session(SESSION_TYPE)
     fifo = str(FifoShellRuntime.fifo_path(session.handle_id))
     await FifoShellRuntime.kill(diavlos.transport, fifo)
@@ -97,7 +94,7 @@ async def test_reconcile_releases_a_custom_session_whose_runtime_vanished(
     assert not Path(session_root_path(session.handle_id)).exists()
 
 
-async def test_a_process_of_another_user_does_not_count_as_the_runtime(
+async def test_other_user_process(
     diavlos: Diavlos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every local user can start a process whose command line names the FIFO."""
@@ -117,9 +114,7 @@ async def test_a_process_of_another_user_does_not_count_as_the_runtime(
     )
 
 
-async def test_a_failed_probe_is_not_read_as_a_stopped_runtime(
-    diavlos: Diavlos, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_failed_probe(diavlos: Diavlos, monkeypatch: pytest.MonkeyPatch) -> None:
     session = await diavlos.create_session(SESSION_TYPE)
     fifo = str(FifoShellRuntime.fifo_path(session.handle_id))
     try:
@@ -131,9 +126,10 @@ async def test_a_failed_probe_is_not_read_as_a_stopped_runtime(
         await session.terminate()
 
 
-async def test_release_refuses_a_record_that_names_the_fifo_of_another_session(
+async def test_foreign_fifo_is_refused(
     diavlos: Diavlos,
 ) -> None:
+    """Release refuses a record that names the FIFO of another session."""
     first = await diavlos.create_session(SESSION_TYPE)
     second = await diavlos.create_session(SESSION_TYPE)
     try:
@@ -156,7 +152,7 @@ async def test_release_refuses_a_record_that_names_the_fifo_of_another_session(
         await second.terminate()
 
 
-async def test_a_command_keeps_the_umask_of_the_transport(diavlos: Diavlos) -> None:
+async def test_umask_is_kept(diavlos: Diavlos) -> None:
     session = await diavlos.create_session(SESSION_TYPE)
     try:
         assert (await session.exec_cmd("umask", timeout=30)).stdout == await diavlos.transport.run(
@@ -166,9 +162,10 @@ async def test_a_command_keeps_the_umask_of_the_transport(diavlos: Diavlos) -> N
         await session.terminate()
 
 
-async def test_a_command_for_a_shell_that_is_gone_fails_instead_of_blocking(
+async def test_ended_shell_does_not_block(
     diavlos: Diavlos, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A command for a shell that is gone fails instead of blocking."""
     monkeypatch.setattr(FifoShellRuntime, "_send_seconds", 1)
     session = await diavlos.create_session(SESSION_TYPE)
     try:

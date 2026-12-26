@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_release_workflow_build_and_publish_contract() -> None:
+def test_release_workflow_contract() -> None:
     workflow = (ROOT / ".github/workflows/release.yml").read_text()
 
     for required in (

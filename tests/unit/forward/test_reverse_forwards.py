@@ -83,12 +83,13 @@ def _recorded(registry: SessionRegistry) -> list[dict[str, Any]]:
         {"local_port": 1883, "local_host": "-oProxy"},
     ],
 )
-def test_spec_rejects_unusable_ports_and_addresses(kwargs: dict[str, Any]) -> None:
+def test_spec_rejects_bad_values(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ForwardConfigurationError):
         ReverseForwardSpec(**kwargs)
 
 
-def test_resolved_reverse_forward_round_trips_through_its_record() -> None:
+def test_resolved_round_trip() -> None:
+    """Resolved reverse forward round trips through its record."""
     forward = ResolvedReverseForward(
         ReverseForwardSpec(1883, remote_port=2883),
         2883,
@@ -101,7 +102,8 @@ def test_resolved_reverse_forward_round_trips_through_its_record() -> None:
 
 
 @pytest.mark.parametrize("raw", [{}, "x", [None], [{}], [{"spec": {}}]])
-def test_parse_reverse_forwards_rejects_malformed_collections(raw: object) -> None:
+def test_parse_rejects_malformed(raw: object) -> None:
+    """`parse_reverse_forwards` rejects malformed collections."""
     with pytest.raises(ForwardConfigurationError):
         parse_reverse_forwards(raw)
 
@@ -124,7 +126,8 @@ def test_validate_specs_rejects_collisions(specs: list[ReverseForwardSpec], matc
         ReverseForwardManager.validate_specs(specs)
 
 
-def test_resolve_names_a_control_socket_and_leaves_a_dynamic_port_unresolved() -> None:
+def test_resolve_dynamic_port() -> None:
+    """Resolve names a control socket and leaves a dynamic port unresolved."""
     resolved = _manager().resolve([ReverseForwardSpec(1883)])
 
     assert resolved[0].remote_port is None
@@ -132,19 +135,22 @@ def test_resolve_names_a_control_socket_and_leaves_a_dynamic_port_unresolved() -
     assert "rfwd-h-1883" in resolved[0].control_path
 
 
-def test_resolve_for_a_local_session_reaches_the_port_as_it_is() -> None:
+def test_resolve_local_keeps_port() -> None:
+    """Resolve for a local session reaches the port as it is."""
     resolved = _manager(host=None).resolve([ReverseForwardSpec(1883, local_host="127.0.0.2")])
 
     assert resolved[0].tunnelled is False
     assert (resolved[0].remote_host, resolved[0].remote_port) == ("127.0.0.2", 1883)
 
 
-def test_resolve_for_a_local_session_rejects_another_remote_port() -> None:
+def test_resolve_local_rejects_other_port() -> None:
+    """Resolve for a local session rejects another remote port."""
     with pytest.raises(ForwardConfigurationError, match="cannot be offered on another"):
         _manager(host=None).resolve([ReverseForwardSpec(1883, remote_port=2883)])
 
 
-async def test_start_opens_a_master_then_records_the_port_the_host_chose() -> None:
+async def test_start_records_chosen_port() -> None:
+    """Start opens a master then records the port the host chose."""
     runner = FakeRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
@@ -166,7 +172,7 @@ async def test_start_opens_a_master_then_records_the_port_the_host_chose() -> No
     assert _recorded(registry)[0]["state"] == "owned"
 
 
-async def test_start_asks_for_a_requested_remote_port() -> None:
+async def test_start_requests_port() -> None:
     runner = FakeRunner()
     manager = _manager(runner=runner)
 
@@ -176,7 +182,7 @@ async def test_start_asks_for_a_requested_remote_port() -> None:
     assert runner.matching("-R 127.0.0.1:2883:127.0.0.1:1883")
 
 
-async def test_start_for_a_local_session_runs_nothing() -> None:
+async def test_start_local_runs_nothing() -> None:
     runner = FakeRunner()
     manager = _manager(host=None, runner=runner)
 
@@ -198,9 +204,10 @@ async def test_start_for_a_local_session_runs_nothing() -> None:
     ],
     ids=["failed", "cancelled"],
 )
-async def test_start_closes_the_master_when_the_port_cannot_be_opened(
+async def test_start_failure_closes_master(
     error: BaseException, raised: type[BaseException], message: str | None
 ) -> None:
+    """Start closes the master when the port cannot be opened."""
     runner = FakeRunner()
     runner.forward_error = error
     registry = tmux_registry()
@@ -214,7 +221,7 @@ async def test_start_closes_the_master_when_the_port_cannot_be_opened(
     assert _recorded(registry) == []
 
 
-async def test_start_waits_for_a_master_whose_start_it_cannot_stop_then_closes_it() -> None:
+async def test_start_waits_then_closes_master() -> None:
     """Stopped sooner, `ssh -f` could still leave a master, after a release looked for it."""
     runner = FakeRunner()
     run = runner.run
@@ -244,7 +251,7 @@ async def test_start_waits_for_a_master_whose_start_it_cannot_stop_then_closes_i
     assert _recorded(registry) == []
 
 
-async def test_start_rejects_an_unreadable_allocated_port() -> None:
+async def test_start_rejects_unreadable_port() -> None:
     runner = FakeRunner(allocated="Allocated port soon\n")
     manager = _manager(runner=runner)
 
@@ -255,7 +262,7 @@ async def test_start_rejects_an_unreadable_allocated_port() -> None:
     assert runner.alive == set()
 
 
-async def test_a_failed_check_releases_the_reverse_forward() -> None:
+async def test_failed_check_releases() -> None:
     runner = FakeRunner()
     checked: list[ResolvedReverseForward] = []
 
@@ -275,7 +282,7 @@ async def test_a_failed_check_releases_the_reverse_forward() -> None:
     assert _recorded(registry) == []
 
 
-async def test_reconcile_asks_a_restarted_master_for_the_recorded_port() -> None:
+async def test_reconcile_requests_recorded_port() -> None:
     """The session was told about this port, so a restart must not move it."""
     runner = FakeRunner()
     registry = tmux_registry()
@@ -291,7 +298,7 @@ async def test_reconcile_asks_a_restarted_master_for_the_recorded_port() -> None
     assert _recorded(registry)[0]["remote_port"] == 40621
 
 
-async def test_reconcile_leaves_a_live_master_alone() -> None:
+async def test_reconcile_keeps_live_master() -> None:
     runner = FakeRunner()
     manager = _manager(runner=runner)
     await manager.start(manager.resolve([ReverseForwardSpec(1883)]))
@@ -302,7 +309,8 @@ async def test_reconcile_leaves_a_live_master_alone() -> None:
     assert runner.matching(" -M ") == []
 
 
-async def test_redirect_moves_a_reverse_forward_to_a_new_listening_address() -> None:
+async def test_redirect_moves_address() -> None:
+    """Redirect moves a reverse forward to a new listening address."""
     runner = FakeRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
@@ -321,7 +329,8 @@ async def test_redirect_moves_a_reverse_forward_to_a_new_listening_address() -> 
     assert _recorded(registry)[0]["remote_host"] == "172.18.0.1"
 
 
-async def test_remove_closes_only_the_reverse_forward_of_that_local_port() -> None:
+async def test_remove_closes_one() -> None:
+    """Remove closes only the reverse forward of that local port."""
     runner = FakeRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
@@ -334,12 +343,13 @@ async def test_remove_closes_only_the_reverse_forward_of_that_local_port() -> No
     assert [entry["spec"]["local_port"] for entry in _recorded(registry)] == [1884]
 
 
-async def test_remove_rejects_a_port_no_reverse_forward_reaches() -> None:
+async def test_remove_rejects_unknown_port() -> None:
     with pytest.raises(ForwardConfigurationError, match="No reverse forward"):
         await _manager().remove(1883)
 
 
-async def test_resolve_rejects_a_local_port_already_forwarded_back() -> None:
+async def test_resolve_rejects_forwarded_port() -> None:
+    """Resolve rejects a local port already forwarded back."""
     manager = _manager()
     await manager.start(manager.resolve([ReverseForwardSpec(1883)]))
 
@@ -347,7 +357,7 @@ async def test_resolve_rejects_a_local_port_already_forwarded_back() -> None:
         manager.resolve([ReverseForwardSpec(1883)])
 
 
-async def test_release_all_reports_a_master_that_will_not_exit() -> None:
+async def test_release_reports_stuck_master() -> None:
     class StuckRunner(FakeRunner):
         async def run(self, command: Any) -> str:
             if "-O exit" in str(command):
@@ -374,7 +384,7 @@ async def test_release_all_reports_a_master_that_will_not_exit() -> None:
     ],
     ids=["failed", "cancelled"],
 )
-async def test_reconcile_closes_a_master_whose_port_cannot_be_reopened(
+async def test_reconcile_failure_closes_master(
     error: BaseException, raised: type[BaseException]
 ) -> None:
     """A master left without its port would answer every later health check."""
@@ -391,7 +401,7 @@ async def test_reconcile_closes_a_master_whose_port_cannot_be_reopened(
     assert runner.alive == set()
 
 
-async def test_a_failed_check_during_reconcile_closes_the_master() -> None:
+async def test_reconcile_failed_check() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     starter = _manager(registry=registry, runner=runner)
@@ -412,7 +422,7 @@ async def test_a_failed_check_during_reconcile_closes_the_master() -> None:
     ("state", "remote_port"),
     [(ResourceState.ACQUIRING, 40621), (ResourceState.OWNED, None)],
 )
-async def test_reconcile_restarts_a_live_master_not_proven_to_carry_its_port(
+async def test_reconcile_restarts_unproven_master(
     state: ResourceState, remote_port: int | None
 ) -> None:
     """A master interrupted before its port was recorded may never have opened one."""
@@ -430,7 +440,8 @@ async def test_reconcile_restarts_a_live_master_not_proven_to_carry_its_port(
     assert _recorded(registry)[0]["state"] == "owned"
 
 
-async def test_reconcile_trusts_a_live_master_recorded_owned_with_its_port() -> None:
+async def test_reconcile_trusts_owned_master() -> None:
+    """Reconcile trusts a live master recorded owned with its port."""
     runner = FakeRunner()
     registry = tmux_registry()
     forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, CONTROL, ResourceState.OWNED)
@@ -443,7 +454,8 @@ async def test_reconcile_trusts_a_live_master_recorded_owned_with_its_port() -> 
     assert runner.matching("-O exit") == []
 
 
-async def test_start_brackets_ipv6_addresses_so_ssh_can_split_the_binding() -> None:
+async def test_start_brackets_ipv6() -> None:
+    """Start brackets IPv6 addresses so SSH can split the binding."""
     runner = FakeRunner()
     manager = _manager(runner=runner)
     [planned] = manager.resolve([ReverseForwardSpec(5000, remote_port=6000, local_host="::1")])
@@ -453,6 +465,7 @@ async def test_start_brackets_ipv6_addresses_so_ssh_can_split_the_binding() -> N
     assert runner.matching("-O forward -R '[fd00::1]:6000:[::1]:5000' ")
 
 
-def test_manager_refuses_a_handle_that_would_move_its_control_sockets() -> None:
+def test_manager_refuses_unsafe_handle() -> None:
+    """Manager refuses a handle that would move its control sockets."""
     with pytest.raises(RegistryDataError, match="handle"):
         ReverseForwardManager("user@host", SessionRegistry(), "x/../../y", FakeRunner())

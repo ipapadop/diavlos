@@ -17,7 +17,7 @@ def _python(code: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 
 
-def test_an_application_without_logging_sees_nothing() -> None:
+def test_unconfigured_application() -> None:
     result = _python(
         "import logging, diavlos; logging.getLogger('diavlos.session').warning('unwanted')"
     )
@@ -25,7 +25,8 @@ def test_an_application_without_logging_sees_nothing() -> None:
     assert (result.stdout, result.stderr) == ("", "")
 
 
-def test_an_application_receives_records_through_its_own_configuration() -> None:
+def test_configured_application() -> None:
+    """An application receives records through its own configuration."""
     result = _python(
         "import logging, diavlos; logging.basicConfig(format='%(name)s|%(message)s'); "
         "logging.getLogger('diavlos.session').warning('wanted')"
@@ -34,7 +35,7 @@ def test_an_application_receives_records_through_its_own_configuration() -> None
     assert result.stderr == "diavlos.session|wanted\n"
 
 
-def test_importing_diavlos_configures_only_a_null_handler() -> None:
+def test_only_null_handler() -> None:
     result = _python(
         "import logging, diavlos; package = logging.getLogger('diavlos'); "
         "print([type(h).__name__ for h in package.handlers], package.level, package.propagate, "
@@ -68,5 +69,5 @@ def _violations(path: Path) -> list[str]:
     return found
 
 
-def test_modules_log_without_configuration_or_tracebacks() -> None:
+def test_module_logging_rules() -> None:
     assert [found for path in sorted(SRC_ROOT.rglob("*.py")) for found in _violations(path)] == []

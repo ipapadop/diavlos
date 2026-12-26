@@ -41,7 +41,7 @@ def test_manifest_absolute_paths(tmp_path) -> None:
     assert resolved[0].dest == "relative/dest.txt"
 
 
-def test_manifest_base_path_overrides_manifest_directory(tmp_path) -> None:
+def test_base_path(tmp_path) -> None:
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps([{"src": "local.txt", "dest": "/remote/local.txt"}]))
 
@@ -62,7 +62,7 @@ def test_manifest_malformed_formatting(tmp_path) -> None:
     assert resolved[0].dest == "dest_{missing}.txt"
 
 
-def test_manifest_positional_placeholder_is_left_alone(tmp_path) -> None:
+def test_positional_placeholder(tmp_path) -> None:
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps([{"src": "/a.txt", "dest": "/dest/{0}.txt"}]))
 
@@ -74,7 +74,7 @@ def test_manifest_positional_placeholder_is_left_alone(tmp_path) -> None:
 @pytest.mark.parametrize(
     "placeholder", ["{home.x}", "{home[x]}", "{home:>40}", "{home!r}", "{a b}"]
 )
-def test_manifest_leaves_a_malformed_placeholder_alone(tmp_path, placeholder: str) -> None:
+def test_malformed_placeholder(tmp_path, placeholder: str) -> None:
     """Only `{name}` is a placeholder, so other braces do not stop the ones that are."""
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps([{"src": "/a", "dest": f"{{home}}/{placeholder}"}]))
@@ -84,7 +84,7 @@ def test_manifest_leaves_a_malformed_placeholder_alone(tmp_path, placeholder: st
     assert resolved[0].dest == f"/remote/home/{placeholder}"
 
 
-def test_manifest_doubled_braces_are_literal_braces(tmp_path) -> None:
+def test_doubled_braces(tmp_path) -> None:
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps([{"src": "/a", "dest": "/d/{{home}}"}]))
 
@@ -93,7 +93,7 @@ def test_manifest_doubled_braces_are_literal_braces(tmp_path) -> None:
     assert resolved[0].dest == "/d/{home}"
 
 
-def test_manifest_substitutes_each_field_independently(tmp_path) -> None:
+def test_independent_fields(tmp_path) -> None:
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps([{"src": "/{home}/a.txt", "dest": "/dest/{0}.txt"}]))
 

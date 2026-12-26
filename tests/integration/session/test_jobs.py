@@ -155,9 +155,7 @@ async def test_cancel_leaves_the_session_alive(
 
 @pytest.mark.local
 @pytest.mark.dtach
-async def test_cancel_does_not_signal_a_shell_that_shares_the_group(
-    request: pytest.FixtureRequest, tmp_path: Path
-) -> None:
+async def test_cancel_spares_shell_in_group(request: pytest.FixtureRequest, tmp_path: Path) -> None:
     """The shell gets no job control from the pipe that a dtach session feeds it through."""
     support.require_local_commands(("dash",), "dash integration")
     dash = shutil.which("dash")
@@ -200,9 +198,7 @@ async def test_cancel_ends_what_timeout_runs(
 
 @pytest.mark.local
 @pytest.mark.docker
-async def test_a_job_that_fills_the_disk_can_be_read_and_removed(
-    request: pytest.FixtureRequest, tmp_path: Path
-) -> None:
+async def test_full_disk(request: pytest.FixtureRequest, tmp_path: Path) -> None:
     small_tmp = ContainerOptions(extra={"tmpfs": {"/tmp": "size=256k"}})
     _, session = await _create(request, "docker", "local_transport", tmp_path, options=small_tmp)
     job = await session.start_job("echo first; cat /dev/zero")
@@ -219,9 +215,7 @@ async def test_a_job_that_fills_the_disk_can_be_read_and_removed(
 
 @pytest.mark.local
 @pytest.mark.docker
-async def test_a_job_that_was_never_started_is_lost(
-    request: pytest.FixtureRequest, tmp_path: Path
-) -> None:
+async def test_never_started_job_is_lost(request: pytest.FixtureRequest, tmp_path: Path) -> None:
     """The process of the caller can end after it wrote a job. Nothing starts it later."""
     _, session = await _create(request, "docker", "local_transport", tmp_path)
     host = session._job_host()

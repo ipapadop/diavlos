@@ -31,7 +31,7 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-async def test_forwarded_port_reaches_a_server_inside_the_session(
+async def test_forwarded_port_is_reachable(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
@@ -88,7 +88,7 @@ async def test_forwarded_port_reaches_a_server_inside_the_session(
         await transport.run(f"test -e {shlex.quote(forward.control_path)}")
 
 
-async def test_a_forward_is_restored_when_its_tunnel_dies(
+async def test_dead_tunnel_is_restored(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
@@ -147,7 +147,7 @@ async def test_a_forward_is_restored_when_its_tunnel_dies(
     await rebuilt.terminate()
 
 
-async def test_one_forward_carries_concurrent_connections(
+async def test_concurrent_connections(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
@@ -218,7 +218,7 @@ async def test_one_forward_carries_concurrent_connections(
     await session.terminate()
 
 
-async def test_a_forward_added_to_a_running_session_is_reachable_and_removable(
+async def test_add_remove_while_running(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
@@ -267,7 +267,7 @@ async def test_a_forward_added_to_a_running_session_is_reachable_and_removable(
     await session.terminate()
 
 
-async def test_a_forward_opens_none_of_the_forwardings_in_the_callers_ssh_config(
+async def test_ignores_ssh_config_forwards(
     request: pytest.FixtureRequest,
     ssh_config_forward: tuple[SSHTransport, int],
     isolated_registry: SessionRegistry,
@@ -313,7 +313,7 @@ async def test_a_forward_opens_none_of_the_forwardings_in_the_callers_ssh_config
         socket.create_connection(("127.0.0.1", config_port), timeout=2).close()
 
 
-async def test_a_forward_opens_through_a_proxy_command(
+async def test_proxy_command(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     ssh_tmux_transport: SSHTransport,

@@ -71,7 +71,7 @@ async def test_dtach_session_run_cmd(mock_transport, mock_registry) -> None:
     "command",
     ["echo 'hi'", "printf -- '-n'", 'say "hello"', "a && rm -rf /", "trailing\\"],
 )
-async def test_dtach_session_run_cmd_sends_the_command_verbatim(
+async def test_run_cmd_is_verbatim(
     mock_transport,
     mock_registry,
     command: str,
@@ -118,7 +118,7 @@ async def test_dtach_session_from_registry_data(mock_transport) -> None:
     assert session.transport == mock_transport
 
 
-async def test_create_cleans_runtime_files_and_registry_when_registry_write_fails(
+async def test_create_registry_failure_cleanup(
     mock_transport: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -158,7 +158,7 @@ async def test_create_cleans_runtime_files_and_registry_when_registry_write_fail
     assert not any("mkfifo" in command or "dtach -n" in command for command in commands)
 
 
-async def test_create_cleans_partial_resources_when_dtach_start_fails(
+async def test_create_start_failure_cleanup(
     mock_transport: MagicMock,
 ) -> None:
     """A failed start removes the directories this attempt created, and rolls the record back."""
@@ -189,7 +189,7 @@ async def test_create_cleans_partial_resources_when_dtach_start_fails(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_create_with_mounts_prepares_mounts_before_dtach_runtime(
+async def test_create_prepares_mounts_first(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -237,7 +237,7 @@ async def test_create_with_mounts_prepares_mounts_before_dtach_runtime(
     assert session.handle_id == "new-handle"
 
 
-async def test_create_with_mounts_runtime_failure_releases_mounts_and_paths(
+async def test_create_failure_releases_mounts(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -283,7 +283,7 @@ async def test_create_with_mounts_runtime_failure_releases_mounts_and_paths(
     assert registry.get_session("new-handle") is None
 
 
-async def test_create_with_mounts_registry_failure_prevents_external_mutation(
+async def test_registry_failure_prevents_mutation(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -320,7 +320,7 @@ async def test_create_with_mounts_registry_failure_prevents_external_mutation(
     assert registry.get_session("new-handle") is None
 
 
-async def test_create_with_mounts_requires_typed_sshfs_config(
+async def test_create_requires_typed_config(
     mock_transport,
     mock_registry,
 ) -> None:
@@ -338,7 +338,7 @@ async def test_create_with_mounts_requires_typed_sshfs_config(
     mock_registry.set_session.assert_not_called()
 
 
-async def test_from_registry_rebuilds_and_reconciles_serialized_mounts(
+async def test_rebuild_reconciles_mounts(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -373,7 +373,7 @@ async def test_from_registry_rebuilds_and_reconciles_serialized_mounts(
         ("__DIAVLOS_DTACH_ABSENT__", RuntimeStatus.ABSENT),
     ],
 )
-async def test_runtime_status_uses_bounded_live_process_probe(
+async def test_status_probe(
     mock_transport,
     mock_registry,
     output: str,
@@ -397,9 +397,7 @@ async def test_runtime_status_uses_bounded_live_process_probe(
     assert "[ -S" not in command
 
 
-async def test_runtime_status_propagates_dtach_transport_failure(
-    mock_transport, mock_registry
-) -> None:
+async def test_status_propagates_failure(mock_transport, mock_registry) -> None:
     """Catch pgrep transport failure being misclassified as an absent runtime."""
     error = TransportError("inspection failed")
     mock_transport.run.side_effect = error
@@ -429,7 +427,7 @@ def _dtach_session(transport: MagicMock, *, keep_log: bool = False) -> DtachSess
     )
 
 
-async def test_exec_cmd_reports_the_exit_code_rather_than_raising() -> None:
+async def test_exec_cmd_non_zero_exit() -> None:
     """A failing command is a result, not an error."""
     transport = spooling_transport(exit_code="7", stdout="out", stderr="err")
 
@@ -438,7 +436,7 @@ async def test_exec_cmd_reports_the_exit_code_rather_than_raising() -> None:
     assert (result.exit_code, result.stdout, result.stderr) == (7, "out", "err")
 
 
-async def test_exec_cmd_sends_its_wrapper_through_the_fifo() -> None:
+async def test_exec_cmd_uses_fifo() -> None:
     """The wrapper reaches the shell reading the FIFO, so its state persists."""
     transport = spooling_transport()
 
@@ -454,7 +452,7 @@ async def test_exec_cmd_sends_its_wrapper_through_the_fifo() -> None:
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
 
 
-async def test_run_cmd_still_only_sends_the_command() -> None:
+async def test_run_cmd_only_sends() -> None:
     """Unlike `exec_cmd()`, `run_cmd()` does not wait for the command or read its result."""
     transport = spooling_transport()
 
@@ -466,7 +464,7 @@ async def test_run_cmd_still_only_sends_the_command() -> None:
     assert transport.run.call_count == 1
 
 
-async def test_capture_output_reads_the_tail_of_the_session_log() -> None:
+async def test_capture_output() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "first\nsecond\n"
     session = _dtach_session(transport, keep_log=True)
@@ -476,7 +474,7 @@ async def test_capture_output_reads_the_tail_of_the_session_log() -> None:
     transport.run.assert_called_once_with("tail -n 20 -- /tmp/diavlos-session-handle/dtach/log")
 
 
-async def test_capture_output_says_when_the_session_keeps_no_log() -> None:
+async def test_capture_output_without_log() -> None:
     """Dtach has no scrollback, so a session that kept no log has nothing to show."""
     transport = MagicMock(spec=Transport)
 
@@ -486,7 +484,7 @@ async def test_capture_output_says_when_the_session_keeps_no_log() -> None:
     transport.run.assert_not_called()
 
 
-async def test_capture_output_reports_an_unreadable_log() -> None:
+async def test_capture_output_unreadable_log() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = TransportError("gone")
     session = _dtach_session(transport, keep_log=True)
@@ -495,7 +493,7 @@ async def test_capture_output_reports_an_unreadable_log() -> None:
         await session.capture_output()
 
 
-def test_start_command_tees_into_the_log_when_one_is_kept() -> None:
+def test_start_command_tees_log() -> None:
     command = DtachStartCommand("/tmp/s.sock", "/tmp/s.fifo", "/bin/sh", "/tmp/s.log")
 
     assert command.render() == (
@@ -504,7 +502,7 @@ def test_start_command_tees_into_the_log_when_one_is_kept() -> None:
 
 
 @pytest.mark.parametrize("keep_log", [True, False])
-def test_a_new_session_records_its_process_from_the_start(*, keep_log: bool) -> None:
+def test_create_records_process(*, keep_log: bool) -> None:
     """The process is recorded by its derived socket before anything exists."""
     runtime = DtachRuntime(
         MagicMock(spec=Transport), SessionRegistry(), workspace="/tmp", keep_log=keep_log
@@ -519,7 +517,7 @@ def test_a_new_session_records_its_process_from_the_start(*, keep_log: bool) -> 
     }
 
 
-async def test_the_directory_is_created_while_recorded_as_acquiring() -> None:
+async def test_directory_is_created_as_acquiring() -> None:
     """A crash after the directory exists must leave a record that cleanup acts on."""
     registry = SessionRegistry()
     transport = MagicMock(spec=Transport)
@@ -544,7 +542,8 @@ async def test_the_directory_is_created_while_recorded_as_acquiring() -> None:
     assert directory_states == ["acquiring"]
 
 
-async def test_dtach_session_terminate_kills_the_process_before_removing_the_directory() -> None:
+async def test_terminate_kills_first() -> None:
+    """Terminate kills the process before it removes the directory."""
     events: list[str] = []
     registry = EventRegistry(events)
     transport = MagicMock(spec=Transport)
@@ -575,9 +574,7 @@ async def test_dtach_session_terminate_kills_the_process_before_removing_the_dir
 
 
 @pytest.mark.parametrize(("kwargs", "expected"), [({}, 2), ({"stop_timeout": 5}, 5)])
-async def test_terminate_waits_the_recorded_stop_timeout(
-    kwargs: dict[str, Any], expected: int
-) -> None:
+async def test_terminate_uses_recorded_timeout(kwargs: dict[str, Any], expected: int) -> None:
     """The stop timeout chosen at creation is recorded and sets when release sends SIGKILL."""
     registry = SessionRegistry()
     transport = MagicMock(spec=Transport)
@@ -602,7 +599,7 @@ async def test_terminate_waits_the_recorded_stop_timeout(
 
 
 @pytest.mark.parametrize("stop_timeout", [-1, 1.5, True, "3"])
-async def test_create_rejects_an_unusable_stop_timeout(stop_timeout: object) -> None:
+async def test_create_rejects_bad_timeout(stop_timeout: object) -> None:
     """A stop timeout is a whole number of seconds, zero or more."""
     registry = SessionRegistry()
 
@@ -614,7 +611,7 @@ async def test_create_rejects_an_unusable_stop_timeout(stop_timeout: object) -> 
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_release_refuses_a_negative_recorded_stop_timeout() -> None:
+async def test_release_rejects_negative_timeout() -> None:
     """A tampered timeout is refused before any signal is sent."""
     registry = SessionRegistry()
     transport = MagicMock(spec=Transport)

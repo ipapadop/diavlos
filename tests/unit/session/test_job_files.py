@@ -114,9 +114,7 @@ def test_exit_and_exec_record_a_code(
 
 
 @pytest.mark.parametrize("options", ["set -C", "set -e", "set -u", "alias cat=false mv=false"])
-def test_options_of_the_shell_do_not_stop_a_job(
-    paths: JobPaths, session_shell: subprocess.Popen[str], options: str
-) -> None:
+def test_shell_options(paths: JobPaths, session_shell: subprocess.Popen[str], options: str) -> None:
     _write(paths, "echo out; false")
     _send(session_shell, f"shopt -s expand_aliases; {options}")
     _send(session_shell, launch_line(paths))
@@ -160,7 +158,7 @@ def test_reused_pid_is_gone(paths: JobPaths, session_shell: subprocess.Popen[str
     assert _probe(paths)[0] == "gone"
 
 
-def test_cancel_before_start_prevents_the_command(
+def test_cancel_before_start(
     paths: JobPaths, session_shell: subprocess.Popen[str], tmp_path: Path
 ) -> None:
     _write(paths, f"touch {tmp_path}/ran")
@@ -172,7 +170,7 @@ def test_cancel_before_start_prevents_the_command(
     assert not (tmp_path / "ran").exists()
 
 
-def test_launch_of_a_removed_job_keeps_the_shell(
+def test_launch_of_removed_job(
     paths: JobPaths, session_shell: subprocess.Popen[str], tmp_path: Path
 ) -> None:
     _write(paths, "true")
@@ -183,7 +181,7 @@ def test_launch_of_a_removed_job_keeps_the_shell(
 
 
 @pytest.mark.parametrize("prefix", ["", "timeout 60 "])
-def test_cancel_kills_a_child_that_ignores_term(
+def test_cancel_kills_stubborn_child(
     paths: JobPaths, session_shell: subprocess.Popen[str], tmp_path: Path, prefix: str
 ) -> None:
     """`timeout` makes a process group of its own, and ends before the child it started."""
@@ -203,7 +201,7 @@ def test_cancel_kills_a_child_that_ignores_term(
     assert session_shell.poll() is None
 
 
-def test_slow_polls_do_not_postpone_the_sigkill(
+def test_slow_polls_keep_sigkill_time(
     paths: JobPaths,
     session_shell: subprocess.Popen[str],
     tmp_path: Path,
@@ -245,7 +243,7 @@ def test_cancel_ends_what_a_dead_runner_left(
 
 
 @pytest.mark.parametrize("field", [5, 21], ids=["another-session", "another-start"])
-def test_cancel_spares_a_group_that_reuses_the_id(
+def test_cancel_spares_reused_group(
     paths: JobPaths, session_shell: subprocess.Popen[str], field: int
 ) -> None:
     _start(session_shell, paths, "sleep 30")
@@ -262,9 +260,7 @@ def test_cancel_spares_a_group_that_reuses_the_id(
     assert _probe(paths)[0] == "alive"
 
 
-def test_an_exit_code_that_cannot_be_written_is_missing(
-    paths: JobPaths, session_shell: subprocess.Popen[str]
-) -> None:
+def test_unwritable_exit_code(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
     """On a full disk, the file for the code is made but stays empty."""
     _write(paths, "echo out")
     _send(session_shell, "shopt -s expand_aliases; alias printf=true")
@@ -280,7 +276,7 @@ def test_an_empty_exit_code_is_missing(paths: JobPaths) -> None:
     assert _probe(paths) == ["pending", "0", "-", "0", "0"]
 
 
-def test_a_process_that_cannot_be_recorded_runs_nothing(
+def test_unrecordable_process(
     paths: JobPaths, session_shell: subprocess.Popen[str], tmp_path: Path
 ) -> None:
     """Nothing could cancel it. It must not stay pending either."""
@@ -293,9 +289,7 @@ def test_a_process_that_cannot_be_recorded_runs_nothing(
     assert not (tmp_path / "ran").exists()
 
 
-def test_cancel_refuses_the_group_of_the_shell(
-    paths: JobPaths, session_shell: subprocess.Popen[str]
-) -> None:
+def test_cancel_refuses_shell_group(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
     _write(paths, "sleep 30")
     # What dash does without a terminal: `set -m` fails, and the job stays in the group.
     _send(session_shell, launch_line(paths).replace("( set -m )", "false"))
@@ -307,7 +301,7 @@ def test_cancel_refuses_the_group_of_the_shell(
     assert session_shell.poll() is None
 
 
-def test_a_job_can_be_the_program_of_its_own_session(paths: JobPaths) -> None:
+def test_job_as_session_program(paths: JobPaths) -> None:
     """Docker starts a job this way, so the job leads its group and can be cancelled."""
     _write(paths, "sleep 30")
     with subprocess.Popen(["sh", paths.run], start_new_session=True) as job:

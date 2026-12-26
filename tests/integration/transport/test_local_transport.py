@@ -38,6 +38,6 @@ async def test_push_and_pull_directory(local_transport: LocalTransport, tmp_path
     assert (pulled / "nested.txt").read_text() == "diavlos-directory"
 
 
-async def test_failing_command_raises_transport_error(local_transport: LocalTransport) -> None:
+async def test_failing_command(local_transport: LocalTransport) -> None:
     with pytest.raises(TransportError, match="Local command failed"):
         await local_transport.run("sh -c 'printf expected-failure >&2; exit 23'")

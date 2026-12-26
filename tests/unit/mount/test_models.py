@@ -25,7 +25,7 @@ def test_mount_spec_rejects_relative_paths(source: str, target: str) -> None:
         MountSpec(source, target)
 
 
-def test_mount_spec_serializes_access_as_its_public_value() -> None:
+def test_spec_serializes_access() -> None:
     """Catch registry data that persists an enum object instead of its API value."""
     spec = MountSpec("/source", "/target", MountAccess.READ_WRITE)
 
@@ -36,7 +36,7 @@ def test_mount_spec_serializes_access_as_its_public_value() -> None:
     }
 
 
-def test_sshfs_config_round_trip_omits_secrets() -> None:
+def test_config_omits_secrets() -> None:
     """Catch registry serialization that persists SSH credential material."""
     config = SSHFSConfig(
         source_host="alice@caller.example",
@@ -54,14 +54,14 @@ def test_sshfs_config_round_trip_omits_secrets() -> None:
 @pytest.mark.parametrize(
     "source_host", ["-caller", "-alice@caller", "", "a b", "caller/x", "caller\x1b"]
 )
-def test_sshfs_config_rejects_hosts_ssh_would_misread(source_host: str) -> None:
+def test_config_rejects_bad_hosts(source_host: str) -> None:
     """Catch host values that SSH could interpret as command-line options."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig(source_host)
 
 
 @pytest.mark.parametrize("port", [0, 65536, 22.5, True])
-def test_sshfs_config_rejects_out_of_range_ports(port: int) -> None:
+def test_config_rejects_bad_ports(port: int) -> None:
     """Catch non-integer or out-of-range ports that cannot identify an SSH endpoint."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig("alice@caller", port=port)
@@ -71,7 +71,7 @@ def test_sshfs_config_rejects_out_of_range_ports(port: int) -> None:
     ("field", "value"),
     [("identity_file", "keys/id"), ("known_hosts_file", "keys/known_hosts")],
 )
-def test_sshfs_config_rejects_relative_credential_paths(field: str, value: str) -> None:
+def test_config_rejects_relative_paths(field: str, value: str) -> None:
     """Catch credential paths resolved against an unpredictable working directory."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig("alice@caller", **{field: value})
@@ -89,9 +89,7 @@ def test_sshfs_config_rejects_relative_credential_paths(field: str, value: str) 
         "/keys/id\x00",
     ],
 )
-def test_sshfs_config_rejects_credential_paths_that_split_into_options(
-    field: str, value: str
-) -> None:
+def test_config_rejects_splitting_paths(field: str, value: str) -> None:
     """Catch a credential path that FUSE or SSH would split into further options."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig("alice@caller", **{field: value})
@@ -100,7 +98,7 @@ def test_sshfs_config_rejects_credential_paths_that_split_into_options(
 
 
 @pytest.mark.parametrize("value", ["/keys/id_ed25519", "/home/a.b/.ssh/id-rsa@host+1", "/k/%d"])
-def test_sshfs_config_accepts_ordinary_credential_paths(value: str) -> None:
+def test_config_accepts_ordinary_paths(value: str) -> None:
     """Catch path validation that rejects an ordinary single-token credential path."""
     config = SSHFSConfig("alice@caller", identity_file=value, known_hosts_file=value)
 
@@ -111,7 +109,7 @@ def test_sshfs_config_accepts_ordinary_credential_paths(value: str) -> None:
     "option",
     ["", " ServerAliveInterval=15", "Server AliveInterval=15", "=15", "9p=200"],
 )
-def test_sshfs_config_rejects_empty_or_invalid_option_names(option: str) -> None:
+def test_config_rejects_option_names(option: str) -> None:
     """Catch options with ambiguous, empty, or unsafe SSHFS names."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig("alice@caller", options=(option,))
@@ -120,13 +118,13 @@ def test_sshfs_config_rejects_empty_or_invalid_option_names(option: str) -> None
 @pytest.mark.parametrize(
     "option", ["reconnect=", "reconnect=yes please", "reconnect=yes,no", "opt=$(id)"]
 )
-def test_sshfs_config_rejects_unsafe_option_values(option: str) -> None:
+def test_config_rejects_option_values(option: str) -> None:
     """Catch an option value that can alter the intended SSHFS command."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig("alice@caller", options=(option,))
 
 
-def test_sshfs_config_copies_options_to_an_immutable_tuple() -> None:
+def test_config_options_are_immutable() -> None:
     """Catch mutable options that gain unvalidated entries after construction."""
     options = ["reconnect"]
     config = SSHFSConfig("alice@caller", options=options)
@@ -149,13 +147,13 @@ def test_sshfs_config_copies_options_to_an_immutable_tuple() -> None:
         {"source_host": "alice@caller", "options": ["reconnect", 42]},
     ],
 )
-def test_sshfs_config_rejects_malformed_serialized_values(data: dict[str, object]) -> None:
+def test_config_rejects_malformed(data: dict[str, object]) -> None:
     """Catch registry values that are coerced into a different SSHFS configuration."""
     with pytest.raises(MountConfigurationError):
         SSHFSConfig.from_dict(data)
 
 
-def test_resolved_mount_serializes_provider_and_ownership_metadata() -> None:
+def test_resolved_serialization() -> None:
     """Catch persisted mounts that lose their destination or lifecycle state."""
     mount = ResolvedMount(
         MountSpec("/source", "/target"),
@@ -205,13 +203,13 @@ def test_a_malformed_tag_is_rejected_on_load(tag: object) -> None:
 
 
 @pytest.mark.parametrize("host_path", ["relative", ""])
-def test_resolved_mount_rejects_non_absolute_host_paths(host_path: str) -> None:
+def test_resolved_rejects_relative_path(host_path: str) -> None:
     """Catch destination-host mount paths that cannot be addressed safely."""
     with pytest.raises(MountConfigurationError):
         ResolvedMount(MountSpec("/source", "/target"), host_path)
 
 
-def test_resolved_mount_rejects_non_boolean_serialized_directory_ownership() -> None:
+def test_resolved_rejects_non_boolean() -> None:
     """Catch registry ownership metadata that treats a string as a created directory."""
     data = ResolvedMount(MountSpec("/source", "/target"), "/target").to_dict()
     data["directory_created"] = "false"
@@ -220,7 +218,7 @@ def test_resolved_mount_rejects_non_boolean_serialized_directory_ownership() -> 
         ResolvedMount.from_dict(data)
 
 
-def test_public_mount_enums_have_stable_string_values() -> None:
+def test_enum_values() -> None:
     """Catch incompatible serialized lifecycle or health values."""
     assert [member.value for member in MountAccess] == ["ro", "rw"]
     assert [member.value for member in ResourceState] == [
@@ -233,7 +231,7 @@ def test_public_mount_enums_have_stable_string_values() -> None:
     assert [member.value for member in MountHealth] == ["healthy", "absent", "stale", "foreign"]
 
 
-def test_mount_models_are_exported_from_diavlos() -> None:
+def test_public_exports() -> None:
     """Catch public mount models that cannot be imported from Diavlos's API."""
     import diavlos
 
@@ -242,7 +240,7 @@ def test_mount_models_are_exported_from_diavlos() -> None:
     assert diavlos.MountAccess is MountAccess
 
 
-def test_internal_mount_types_are_not_exported_from_diavlos() -> None:
+def test_internal_types_are_not_exported() -> None:
     """Catch mount types only the package itself uses leaking into the public API."""
     import diavlos
 
@@ -250,7 +248,7 @@ def test_internal_mount_types_are_not_exported_from_diavlos() -> None:
     assert "MountHealth" not in diavlos.__all__
 
 
-def test_resolved_mount_reports_a_missing_spec_as_configuration_error() -> None:
+def test_resolved_requires_spec() -> None:
     """A truncated record must be reportable, so its session stays cleanable."""
     with pytest.raises(MountConfigurationError, match="missing its mount specification"):
         ResolvedMount.from_dict({"host_path": "/x", "state": "owned"})
@@ -265,7 +263,7 @@ def test_a_new_mount_has_a_tag_of_its_own() -> None:
 
 
 @pytest.mark.parametrize("state", ["planned", "acquiring", "restoring", "owned", "released"])
-def test_a_mount_recorded_without_a_tag_is_refused(state: str) -> None:
+def test_resolved_requires_tag(state: str) -> None:
     """Without a tag, release could not tell this mount from another at the path."""
     data = ResolvedMount(MountSpec("/source", "/target"), "/target").to_dict()
 

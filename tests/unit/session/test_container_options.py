@@ -114,7 +114,7 @@ def test_extra_cannot_set_what_diavlos_owns(name: str) -> None:
 
 
 @pytest.mark.parametrize(("name", "argument"), [("cpus", "nano_cpus"), ("gpus", "device_requests")])
-def test_extra_names_the_docker_argument_of_a_field(name: str, argument: str) -> None:
+def test_extra_names_argument(name: str, argument: str) -> None:
     with pytest.raises(ContainerConfigurationError, match=f"{name}: .* calls it {argument}"):
         ContainerOptions(extra={name: 1})
 
@@ -137,7 +137,7 @@ def test_an_invalid_field_is_refused(fields: dict[str, Any]) -> None:
         ContainerOptions(**fields)
 
 
-def test_the_repr_leaves_out_what_can_be_secret() -> None:
+def test_repr_hides_secrets() -> None:
     options = ContainerOptions(environment={"TOKEN": "s3cret"}, extra={"x": "s3cret"}, user="me")
     assert "s3cret" not in repr(options)
     assert "me" in repr(options)
@@ -145,9 +145,7 @@ def test_the_repr_leaves_out_what_can_be_secret() -> None:
 
 @pytest.mark.parametrize("network", ["host", "none", "container:other"])
 @pytest.mark.parametrize("extra", [False, True], ids=["field", "extra"])
-async def test_forwards_need_a_network_with_an_address(
-    client: MagicMock, network: str, *, extra: bool
-) -> None:
+async def test_forwards_need_address(client: MagicMock, network: str, *, extra: bool) -> None:
     options = (
         ContainerOptions(extra={"network_mode": network})
         if extra
@@ -168,7 +166,7 @@ async def test_forwards_need_a_network_with_an_address(
     assert registry.list_sessions(include_incomplete=True) == []
 
 
-async def test_forwards_need_a_network_that_is_not_disabled(client: MagicMock) -> None:
+async def test_forwards_need_enabled_network(client: MagicMock) -> None:
     options = ContainerOptions(network="build", extra={"network_disabled": True})
 
     with pytest.raises(ForwardConfigurationError, match="none"):

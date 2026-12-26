@@ -88,13 +88,14 @@ async def _start(
 
 
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_terminate_without_kill_children_leaves_a_process_that_ignores_the_hangup(
+async def test_keep_children(
     request: pytest.FixtureRequest,
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
     wait_until: Callable[..., None],
 ) -> None:
+    """Terminate without kill children leaves a process that ignores the hangup."""
     transport = request.getfixturevalue(transport_fixture)
     session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
 
@@ -105,7 +106,7 @@ async def test_terminate_without_kill_children_leaves_a_process_that_ignores_the
 
 @pytest.mark.parametrize("line", [NOHUP, IGNORES_HUP_AND_TERM], ids=["nohup", "ignores-term"])
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_terminate_stops_a_process_that_ignores_the_hangup(
+async def test_terminate_ignoring_hangup(
     request: pytest.FixtureRequest,
     kind: SessionType,
     transport_fixture: str,
@@ -140,7 +141,7 @@ class _LostConnection:
 
 @pytest.mark.parametrize("text", ["child_end", "pgrep"], ids=["at-the-kill", "at-the-lookup"])
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_a_retry_stops_the_processes_that_a_failed_release_left(
+async def test_retry_kills_leftovers(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     kind: SessionType,
@@ -149,6 +150,7 @@ async def test_a_retry_stops_the_processes_that_a_failed_release_left(
     wait_until: Callable[..., None],
     text: str,
 ) -> None:
+    """A retry stops the processes that a failed release left."""
     transport = request.getfixturevalue(transport_fixture)
     session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
     connection = _LostConnection(monkeypatch, transport, text)
@@ -166,7 +168,7 @@ async def test_a_retry_stops_the_processes_that_a_failed_release_left(
 
 
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_a_retry_can_leave_the_processes_running(
+async def test_retry_can_keep_processes(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     kind: SessionType,
@@ -187,7 +189,7 @@ async def test_a_retry_can_leave_the_processes_running(
 
 
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_terminate_leaves_a_process_in_a_session_of_its_own(
+async def test_separate_session_is_spared(
     request: pytest.FixtureRequest,
     kind: SessionType,
     transport_fixture: str,
@@ -204,7 +206,7 @@ async def test_terminate_leaves_a_process_in_a_session_of_its_own(
 
 
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_terminate_session_stops_a_process_that_ignores_the_hangup(
+async def test_terminate_session_ignoring_hangup(
     request: pytest.FixtureRequest,
     kind: SessionType,
     transport_fixture: str,
@@ -270,7 +272,7 @@ async def test_the_commands_work_with_busybox(
 @pytest.mark.local
 @pytest.mark.tmux
 @pytest.mark.sshfs
-async def test_terminate_releases_a_mount_that_a_child_keeps_busy(
+async def test_busy_mount_is_released(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,
     sshfs_environment: SSHFSEnvironment,

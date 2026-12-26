@@ -33,13 +33,14 @@ async def _reaches(transport: SSHTransport, port: int, token: str) -> bool:
     return False
 
 
-async def test_a_reverse_forward_reaches_a_caller_service_from_the_session_host(
+async def test_reaches_caller_service(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
     caller_service: tuple[int, str],
     wait_until: Callable[..., None],
 ) -> None:
+    """A reverse forward reaches a caller service from the session host."""
     transport = ssh_tmux_transport
     support.require_command(transport.host, "python3", "reverse forward client over SSH")
     local_port, token = caller_service
@@ -88,12 +89,13 @@ async def test_a_reverse_forward_reaches_a_caller_service_from_the_session_host(
     assert not await _reaches(transport, forward.remote_port, token)
 
 
-async def test_reverse_forwards_added_and_removed_while_the_session_runs(
+async def test_add_remove_while_running(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
     caller_service: tuple[int, str],
 ) -> None:
+    """Reverse forwards added and removed while the session runs."""
     transport = ssh_tmux_transport
     support.require_command(transport.host, "python3", "reverse forward client over SSH")
     local_port, token = caller_service
@@ -127,7 +129,7 @@ async def test_reverse_forwards_added_and_removed_while_the_session_runs(
     await session.terminate()
 
 
-async def test_a_reverse_forward_opens_none_of_the_forwardings_in_the_callers_ssh_config(
+async def test_ignores_ssh_config_forwards(
     request: pytest.FixtureRequest,
     ssh_config_forward: tuple[SSHTransport, int],
     isolated_registry: SessionRegistry,

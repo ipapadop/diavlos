@@ -164,7 +164,7 @@ async def test_exec_cmd_in_ended_session(
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
-async def test_dtach_exec_cmd_against_a_real_session(
+async def test_exec_cmd(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
@@ -203,7 +203,7 @@ async def test_dtach_exec_cmd_against_a_real_session(
 
 
 @pytest.mark.local
-async def test_dtach_capture_output_against_a_real_session(
+async def test_capture_output(
     request: pytest.FixtureRequest,
     local_dtach_transport: Transport,
     isolated_registry: SessionRegistry,
@@ -238,7 +238,7 @@ async def test_dtach_capture_output_against_a_real_session(
 
 
 @pytest.mark.local
-async def test_releasing_an_older_dtach_record_leaves_a_newer_session_running(
+async def test_old_record_spares_new_session(
     request: pytest.FixtureRequest,
     local_dtach_transport: Transport,
     isolated_registry: SessionRegistry,
@@ -289,7 +289,7 @@ async def _is_running(transport: Transport, pid: str) -> bool:
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
-async def test_a_dtach_process_that_does_not_heed_sigterm_is_released(
+async def test_release_ignoring_sigterm(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
@@ -313,7 +313,7 @@ async def test_a_dtach_process_that_does_not_heed_sigterm_is_released(
 
 
 @pytest.mark.local
-async def test_a_dtach_process_that_outlives_release_keeps_its_files_and_record(
+async def test_failed_kill_keeps_record(
     request: pytest.FixtureRequest,
     local_dtach_transport: Transport,
     isolated_registry: SessionRegistry,

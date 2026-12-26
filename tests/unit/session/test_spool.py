@@ -77,7 +77,7 @@ def test_spool_root_is_in_the_session_root() -> None:
     assert str(spool_root("abc")) == "/tmp/diavlos-session-abc/exec"
 
 
-async def test_run_spooled_reports_exit_code_and_both_streams() -> None:
+async def test_result_fields() -> None:
     transport = FakeSpoolTransport(exit_code="3", stdout="out\n", stderr="err\n")
 
     result = await run_spooled(
@@ -91,7 +91,8 @@ async def test_run_spooled_reports_exit_code_and_both_streams() -> None:
     assert result.ok is False
 
 
-async def test_run_spooled_writes_the_command_to_a_script_verbatim(monkeypatch) -> None:
+async def test_script_is_verbatim(monkeypatch) -> None:
+    """`run_spooled` writes the command to a script verbatim."""
     monkeypatch.setattr("uuid.uuid4", lambda: uuid.UUID(int=0))
     transport = FakeSpoolTransport()
     command = "printf '%s\\n' \"$HOME\" | grep -c . # a $tricky 'line'"
@@ -105,7 +106,7 @@ async def test_run_spooled_writes_the_command_to_a_script_verbatim(monkeypatch) 
     assert heredoc.startswith(private_directory_command(directory, root=root))
 
 
-async def test_run_spooled_sends_one_line_that_sources_the_script() -> None:
+async def test_sends_one_line() -> None:
     transport = FakeSpoolTransport()
 
     await run_spooled(transport, transport.send, handle_id="handle", command="true")
@@ -122,7 +123,8 @@ async def test_run_spooled_sends_one_line_that_sources_the_script() -> None:
     )
 
 
-async def test_run_spooled_moves_the_exit_code_into_place_atomically() -> None:
+async def test_exit_code_is_atomic() -> None:
+    """`run_spooled` moves the exit code into place atomically."""
     transport = FakeSpoolTransport()
 
     await run_spooled(transport, transport.send, handle_id="handle", command="true")
@@ -133,7 +135,7 @@ async def test_run_spooled_moves_the_exit_code_into_place_atomically() -> None:
     assert line.index("rc.part") < line.rindex("/rc")
 
 
-async def test_run_spooled_polls_until_the_command_finishes() -> None:
+async def test_polls_until_done() -> None:
     transport = FakeSpoolTransport(pending_polls=2)
 
     result = await run_spooled(transport, transport.send, handle_id="handle", command="slow")
@@ -142,13 +144,15 @@ async def test_run_spooled_polls_until_the_command_finishes() -> None:
     assert result.exit_code == 0
 
 
-async def test_run_spooled_removes_the_spool_directory_it_collected(local_session_root) -> None:
+async def test_collected_spool_is_removed(local_session_root) -> None:
+    """`run_spooled` removes the spool directory it collected."""
     await run_spooled(LocalTransport(), _shell_line, handle_id="handle", command="true")
 
     assert list(Path(f"{local_session_root}handle/exec").iterdir()) == []
 
 
-async def test_run_spooled_collects_a_finished_command_in_one_round_trip() -> None:
+async def test_one_round_trip() -> None:
+    """`run_spooled` collects a finished command in one round trip."""
     transport = FakeSpoolTransport()
 
     await run_spooled(transport, transport.send, handle_id="handle", command="true")
@@ -157,7 +161,7 @@ async def test_run_spooled_collects_a_finished_command_in_one_round_trip() -> No
     assert len(transport.commands) == 2
 
 
-async def test_run_spooled_returns_output_that_is_not_text(local_session_root) -> None:
+async def test_non_text_output(local_session_root) -> None:
     result = await run_spooled(
         LocalTransport(), _shell_line, handle_id="handle", command=r"printf 'a\377b'"
     )
@@ -165,7 +169,7 @@ async def test_run_spooled_returns_output_that_is_not_text(local_session_root) -
     assert result.stdout == "a\N{REPLACEMENT CHARACTER}b"
 
 
-async def test_run_spooled_survives_a_failed_spool_removal(local_session_root) -> None:
+async def test_failed_spool_removal(local_session_root) -> None:
     spool = Path(f"{local_session_root}handle/exec")
 
     async def send(line: str) -> None:
@@ -181,9 +185,7 @@ async def test_run_spooled_survives_a_failed_spool_removal(local_session_root) -
 
 
 @pytest.mark.parametrize("name", ["rc", "out", "err"])
-async def test_run_spooled_keeps_the_spool_when_a_file_cannot_be_read(
-    local_session_root, name: str
-) -> None:
+async def test_unreadable_file_keeps_spool(local_session_root, name: str) -> None:
     """Output that was not read in full is neither reported as complete nor deleted."""
     spool = Path(f"{local_session_root}handle/exec")
 
@@ -200,7 +202,7 @@ async def test_run_spooled_keeps_the_spool_when_a_file_cannot_be_read(
     assert {path.name for path in directory.iterdir()} == {"cmd", "out", "err", "rc"}
 
 
-async def test_run_spooled_times_out_without_removing_the_spool() -> None:
+async def test_timeout_keeps_spool() -> None:
     transport = FakeSpoolTransport(pending_polls=1_000)
 
     with pytest.raises(SessionTimeoutError, match="did not finish within"):
@@ -272,7 +274,8 @@ async def test_cancelled_send() -> None:
     assert stopped.is_set()
 
 
-async def test_run_spooled_polls_at_least_once_with_a_zero_timeout() -> None:
+async def test_zero_timeout_polls_once() -> None:
+    """`run_spooled` polls at least once with a zero timeout."""
     transport = FakeSpoolTransport()
 
     result = await run_spooled(
@@ -282,14 +285,15 @@ async def test_run_spooled_polls_at_least_once_with_a_zero_timeout() -> None:
     assert result.exit_code == 0
 
 
-async def test_run_spooled_rejects_an_unreadable_exit_code() -> None:
+async def test_unreadable_exit_code() -> None:
     transport = FakeSpoolTransport(exit_code="not-a-number")
 
     with pytest.raises(SessionExecutionError, match="unreadable exit code"):
         await run_spooled(transport, transport.send, handle_id="handle", command="true")
 
 
-async def test_run_spooled_keeps_output_that_looks_like_shell_markup() -> None:
+async def test_markup_like_output() -> None:
+    """`run_spooled` keeps output that looks like shell markup."""
     transport = FakeSpoolTransport(stdout="rc.part mv -- $? ")
 
     result = await run_spooled(transport, transport.send, handle_id="handle", command="true")
@@ -297,12 +301,13 @@ async def test_run_spooled_keeps_output_that_looks_like_shell_markup() -> None:
     assert result.stdout == "rc.part mv -- $? "
 
 
-def test_spool_root_refuses_a_handle_that_is_not_one_path_component() -> None:
+def test_spool_root_rejects_unsafe_handle() -> None:
+    """`spool_root` refuses a handle that is not one path component."""
     with pytest.raises(RegistryDataError, match="handle"):
         spool_root("x/../../../home/u")
 
 
-async def test_run_spooled_gives_up_when_the_session_ends(monkeypatch) -> None:
+async def test_ended_session(monkeypatch) -> None:
     """A command that ends its own shell must not leave the caller waiting forever."""
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
     transport = FakeSpoolTransport(pending_polls=1_000)
@@ -317,7 +322,7 @@ async def test_run_spooled_gives_up_when_the_session_ends(monkeypatch) -> None:
         )
 
 
-async def test_run_spooled_collects_a_result_that_landed_as_the_session_ended(monkeypatch) -> None:
+async def test_result_as_session_ends(monkeypatch) -> None:
     """A shell that reports and then exits has still reported."""
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
     transport = FakeSpoolTransport(pending_polls=1, exit_code="5")
@@ -333,7 +338,7 @@ async def test_run_spooled_collects_a_result_that_landed_as_the_session_ended(mo
     assert result.exit_code == 5
 
 
-async def test_run_spooled_keeps_waiting_while_the_session_lives(monkeypatch) -> None:
+async def test_waits_while_session_lives(monkeypatch) -> None:
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
     transport = FakeSpoolTransport(pending_polls=2)
 
@@ -355,9 +360,8 @@ async def _shell_line(line: str) -> None:
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_run_spooled_keeps_the_spool_private_on_a_real_shell(
-    local_session_root, monkeypatch
-) -> None:
+async def test_spool_is_private(local_session_root, monkeypatch) -> None:
+    """`run_spooled` keeps the spool private on a real shell."""
     root = Path(f"{local_session_root}handle")
     monkeypatch.setattr("uuid.uuid4", lambda: uuid.UUID(int=0))
 
@@ -384,7 +388,8 @@ async def test_run_spooled_keeps_the_spool_private_on_a_real_shell(
     }
 
 
-async def test_run_spooled_refuses_a_session_root_others_can_reach(local_session_root) -> None:
+async def test_exposed_root_is_refused(local_session_root) -> None:
+    """`run_spooled` refuses a session root others can reach."""
     root = Path(f"{local_session_root}handle")
     root.mkdir()
     root.chmod(0o755)
@@ -399,7 +404,7 @@ async def test_run_spooled_refuses_a_session_root_others_can_reach(local_session
     assert list(root.iterdir()) == []
 
 
-async def test_run_spooled_refuses_a_symlinked_session_root(local_session_root) -> None:
+async def test_symlinked_root_is_refused(local_session_root) -> None:
     """A root replaced by a link, say after /tmp was cleaned, is not followed."""
     target = local_session_root.parent / "elsewhere"
     target.mkdir(mode=0o700)
@@ -416,7 +421,7 @@ async def test_run_spooled_refuses_a_symlinked_session_root(local_session_root) 
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_run_spooled_recreates_a_session_root_that_vanished(local_session_root) -> None:
+async def test_vanished_root_is_recreated(local_session_root) -> None:
     """A /tmp cleaned while the session ran costs the spool nothing it must keep."""
     root = Path(f"{local_session_root}handle")
 
@@ -439,9 +444,7 @@ async def test_run_spooled_recreates_a_session_root_that_vanished(local_session_
     ],
     ids=["plain", "comment", "exit"],
 )
-async def test_run_spooled_scopes_the_directory_and_environment_to_the_command(
-    local_session_root, tmp_path, shell, command, exit_code
-) -> None:
+async def test_command_scope(local_session_root, tmp_path, shell, command, exit_code) -> None:
     """The shell that sources the command keeps its own directory, environment, and life."""
     directory = tmp_path / "a 'quoted' dir"
     directory.mkdir()
@@ -474,9 +477,8 @@ async def test_run_spooled_scopes_the_directory_and_environment_to_the_command(
     assert after == [f"{tmp_path}\nbefore"]
 
 
-async def test_run_spooled_does_not_run_the_command_outside_its_directory(
-    local_session_root, tmp_path
-) -> None:
+async def test_missing_directory_runs_nothing(local_session_root, tmp_path) -> None:
+    """`run_spooled` does not run the command outside its directory."""
     result = await run_spooled(
         LocalTransport(),
         _shell_line,
@@ -510,7 +512,7 @@ async def _run_in_bash(command: str, *, setup: str = ":", **scope: Any) -> Comma
     ],
     ids=["option", "alias", "heredoc", "comment"],
 )
-async def test_run_spooled_reads_a_scoped_command_line_by_line(local_session_root, command) -> None:
+async def test_scoped_lines_run_one_by_one(local_session_root, command) -> None:
     """A scope must not change how the shell parses a command that works without one."""
     result = await _run_in_bash(command, cwd="/")
 
@@ -522,13 +524,13 @@ async def test_run_spooled_reads_a_scoped_command_line_by_line(local_session_roo
     ['cd() { builtin cd "$@" && ls -d .; }', "shopt -s expand_aliases\nalias cd='echo aliased'"],
     ids=["function", "alias"],
 )
-async def test_run_spooled_keeps_a_wrapped_cd_out_of_the_output(local_session_root, setup) -> None:
+async def test_wrapped_cd_is_silent(local_session_root, setup) -> None:
     result = await _run_in_bash("pwd", setup=setup, cwd="/usr")
 
     assert (result.exit_code, result.stdout) == (0, "/usr\n")
 
 
-async def test_run_spooled_scopes_a_command_given_an_empty_environment(local_session_root) -> None:
+async def test_empty_environment_scope(local_session_root) -> None:
     """An environment that turns out empty must not let `exit` end the session."""
     result = await _run_in_bash("exit 3", env={})
 
@@ -537,9 +539,7 @@ async def test_run_spooled_scopes_a_command_given_an_empty_environment(local_ses
 
 @pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
 @pytest.mark.parametrize("cwd", [None, "/"], ids=["sourced", "scoped"])
-async def test_run_spooled_keeps_a_command_from_reading_the_next_line(
-    local_session_root, shell, cwd
-) -> None:
+async def test_command_has_empty_input(local_session_root, shell, cwd) -> None:
     """A command that asks for input must not take the next command as its answer."""
     if shutil.which(shell) is None:
         pytest.skip(f"needs {shell}")
@@ -564,9 +564,7 @@ async def test_run_spooled_keeps_a_command_from_reading_the_next_line(
     assert after == ["next\n"]
 
 
-async def test_run_spooled_keeps_its_line_out_of_the_shell_history(
-    local_session_root, tmp_path
-) -> None:
+async def test_line_stays_out_of_history(local_session_root, tmp_path) -> None:
     """A shell set to ignore lines that start with a space saves only what the user typed."""
     history = tmp_path / "history"
 

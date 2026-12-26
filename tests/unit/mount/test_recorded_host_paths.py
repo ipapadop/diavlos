@@ -110,9 +110,8 @@ def _record(target_path: str, host_path: str) -> dict[str, object]:
         ("/session", "/session/"),
     ],
 )
-async def test_a_host_path_diavlos_did_not_resolve_is_refused_before_any_command(
-    target_path: str, host_path: str
-) -> None:
+async def test_foreign_host_path_is_refused(target_path: str, host_path: str) -> None:
+    """A host path Diavlos did not resolve is refused before any command."""
     registry = _registry([_record(target_path, host_path)])
     transport = RecordingTransport()
     provider = RecordingProvider()
@@ -140,9 +139,7 @@ async def test_a_host_path_diavlos_did_not_resolve_is_refused_before_any_command
         ("/late-root/cache", f"{STAGING}/late/cache"),
     ],
 )
-async def test_host_paths_diavlos_resolves_still_load_and_release(
-    target_path: str, host_path: str
-) -> None:
+async def test_resolved_paths_load(target_path: str, host_path: str) -> None:
     registry = _registry([_record(target_path, host_path)])
     transport = RecordingTransport()
     provider = RecordingProvider()
@@ -153,7 +150,7 @@ async def test_host_paths_diavlos_resolves_still_load_and_release(
     assert ("unmount", host_path) in provider.touched
 
 
-def test_mounts_resolved_by_this_code_round_trip() -> None:
+def test_resolved_mounts_round_trip() -> None:
     registry = _registry([])
     manager = MountManager(RecordingTransport(), registry, "handle")
     specs = [MountSpec("/a", "/x"), MountSpec("/b", "/y")]
@@ -164,7 +161,8 @@ def test_mounts_resolved_by_this_code_round_trip() -> None:
         assert manager.items == resolved
 
 
-def test_a_late_mount_resolved_under_the_late_directory_round_trips() -> None:
+def test_late_mount_round_trip() -> None:
+    """A late mount resolved under the late directory round trips."""
     registry = _registry([])
     manager = MountManager(RecordingTransport(), registry, "handle")
     late = ResolvedMount(MountSpec("/a", "/late-root/cache"), f"{manager.late_directory}/cache")
@@ -192,7 +190,7 @@ def _docker_registry(mounts: list[dict[str, object]]) -> SessionRegistry:
     return registry
 
 
-async def test_a_docker_record_cannot_name_its_target_as_the_host_path() -> None:
+async def test_docker_target_as_host_path() -> None:
     """A Docker session stages every mount, so a host path equal to the target is forged."""
     registry = _docker_registry([_record("/home/user/data", "/home/user/data")])
     transport = RecordingTransport()
@@ -205,7 +203,8 @@ async def test_a_docker_record_cannot_name_its_target_as_the_host_path() -> None
     assert provider.touched == []
 
 
-def test_a_late_mount_whose_target_is_named_late_still_loads() -> None:
+def test_late_mount_named_late() -> None:
+    """A late mount whose target is named late still loads."""
     registry = _docker_registry([_record("/mnt/late", f"{STAGING}/late/late")])
 
     [mount] = MountManager(RecordingTransport(), registry, "handle").items
@@ -223,7 +222,7 @@ class AbsentTransport(RecordingTransport):
         return ""
 
 
-async def test_a_staged_mount_is_made_at_the_point_its_tag_names() -> None:
+async def test_staged_mount_point() -> None:
     registry = _docker_registry([])
     provider = RecordingProvider(MountHealth.ABSENT)
     manager = MountManager(AbsentTransport(), registry, "handle", provider=provider)
@@ -247,7 +246,7 @@ async def test_a_staged_mount_is_made_at_the_point_its_tag_names() -> None:
         f"{STAGING}/{TAG}/deeper",
     ],
 )
-async def test_a_staged_mount_is_refused_at_any_other_point(host_path: str) -> None:
+async def test_other_staged_point_is_refused(host_path: str) -> None:
     registry = _docker_registry([_record("/work", host_path)])
     transport = RecordingTransport()
     provider = RecordingProvider()
@@ -272,7 +271,7 @@ def test_a_late_mount_keeps_its_target_name() -> None:
 
 
 @pytest.mark.parametrize("health", [MountHealth.ABSENT, MountHealth.STALE])
-async def test_a_tag_named_mount_is_never_made_again_at_its_point(health: MountHealth) -> None:
+async def test_tagged_point_is_not_reused(health: MountHealth) -> None:
     """A new mount needs a new tag, so it would need a point the container does not bind."""
     registry = _docker_registry([_record("/work", f"{STAGING}/{TAG}")])
     provider = RecordingProvider(health)
@@ -285,7 +284,8 @@ async def test_a_tag_named_mount_is_never_made_again_at_its_point(health: MountH
     assert manager.items[0].tag == TAG
 
 
-async def test_a_foreign_mount_at_a_tag_named_point_is_reported_as_foreign() -> None:
+async def test_foreign_mount_is_reported() -> None:
+    """A foreign mount at a tag named point is reported as foreign."""
     registry = _docker_registry([_record("/work", f"{STAGING}/{TAG}")])
     provider = RecordingProvider(MountHealth.FOREIGN)
     manager = MountManager(RecordingTransport(), registry, "handle", provider=provider)
@@ -294,7 +294,7 @@ async def test_a_foreign_mount_at_a_tag_named_point_is_reported_as_foreign() -> 
         await manager.reconcile()
 
 
-async def test_a_mount_resolved_with_a_tag_elsewhere_is_mounted_under_a_new_one() -> None:
+async def test_other_tagged_mount_gets_new_tag() -> None:
     """Only a point named by its tag keeps the tag; any other mount gets a fresh one."""
     registry = _docker_registry([])
     registry.update_session_data("handle", {"mounts": []})

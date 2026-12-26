@@ -110,7 +110,7 @@ async def test_tmux_session_reads_caller_source(
     )
 
 
-async def test_a_mount_added_to_a_running_tmux_session_is_made_and_removed(
+async def test_add_remove_in_tmux(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -164,7 +164,7 @@ def _remove_root_afterwards(
     support.add_finalizer(request, finalize)
 
 
-async def test_a_mount_in_the_session_root_is_released_before_the_root(
+async def test_mount_released_before_root(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -197,7 +197,7 @@ async def test_a_mount_in_the_session_root_is_released_before_the_root(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-async def test_a_mount_left_in_the_session_root_keeps_the_root_and_its_files(
+async def test_leftover_mount_keeps_root(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -247,7 +247,7 @@ async def test_a_mount_left_in_the_session_root_keeps_the_root_and_its_files(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-async def test_a_staged_mount_lives_at_the_point_its_tag_names(
+async def test_staged_mount_point(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -326,7 +326,7 @@ async def test_read_only_mount_rejects_writes(
     assert status != "0"
 
 
-async def test_read_write_mount_propagates_to_caller(
+async def test_read_write_mount(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -387,7 +387,7 @@ async def test_dtach_session_mounts_and_releases(
 
 
 @pytest.mark.docker
-async def test_docker_session_binds_mount_into_container(
+async def test_docker_bind(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,
     diavlos: Diavlos,
@@ -434,7 +434,7 @@ async def test_docker_session_binds_mount_into_container(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-async def test_rebuild_restores_an_unmounted_target(
+async def test_rebuild_restores_mount(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -469,7 +469,7 @@ async def test_rebuild_restores_an_unmounted_target(
     await rebuilt.terminate()
 
 
-async def test_a_released_record_leaves_a_newer_mount_at_its_target(
+async def test_old_record_spares_new_mount(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -502,7 +502,7 @@ async def test_a_released_record_leaves_a_newer_mount_at_its_target(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-async def test_cleanup_session_releases_an_interrupted_mount(
+async def test_cleanup_interrupted_mount(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
     sshfs_environment: SSHFSEnvironment,
@@ -537,7 +537,7 @@ async def test_cleanup_session_releases_an_interrupted_mount(
     ).strip() != "0"
 
 
-async def test_a_mount_added_to_a_running_container_appears_inside_it(
+async def test_add_to_running_container(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,
     diavlos: Diavlos,
@@ -576,7 +576,7 @@ async def test_a_mount_added_to_a_running_container_appears_inside_it(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-async def test_an_added_mount_keeps_its_access_mode_when_the_container_restarts(
+async def test_access_mode_survives_restart(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,
     diavlos: Diavlos,
@@ -610,7 +610,7 @@ async def test_an_added_mount_keeps_its_access_mode_when_the_container_restarts(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-async def test_a_container_cannot_change_the_late_mount_directory(
+async def test_late_directory_is_read_only(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,
     diavlos: Diavlos,

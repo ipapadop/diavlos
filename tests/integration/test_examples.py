@@ -34,7 +34,7 @@ async def run_example(monkeypatch: pytest.MonkeyPatch, module: ModuleType, *args
 @pytest.mark.docker
 @pytest.mark.local
 @pytest.mark.usefixtures("docker_client")
-async def test_interactive_example_runs_in_a_container(
+async def test_interactive_example(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], docker_image: str
 ) -> None:
     shells: list[str] = []
@@ -104,7 +104,7 @@ async def test_local_tmux_example(
 
 @pytest.mark.local
 @pytest.mark.tmux
-async def test_registry_example_resumes_from_the_file(
+async def test_registry_example(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     request: pytest.FixtureRequest,
@@ -139,7 +139,7 @@ async def test_registry_example_resumes_from_the_file(
 @pytest.mark.docker
 @pytest.mark.local
 @pytest.mark.usefixtures("docker_client")
-async def test_container_example_applies_its_options(
+async def test_container_example(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], docker_image: str
 ) -> None:
     await run_example(monkeypatch, example_container, "--image", docker_image)
@@ -149,7 +149,7 @@ async def test_container_example_applies_its_options(
 
 @pytest.mark.ssh
 @pytest.mark.tmux
-async def test_reverse_forward_example_reaches_the_caller(
+async def test_reverse_forward_example(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     ssh_tmux_transport: SSHTransport,

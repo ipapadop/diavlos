@@ -28,7 +28,8 @@ def test_command_quotes_both_paths() -> None:
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_creates_root_and_directory_private_under_a_permissive_umask(tmp_path: Path) -> None:
+async def test_private_under_permissive_umask(tmp_path: Path) -> None:
+    """Creates root and directory private under a permissive umask."""
     root = tmp_path / "root"
     directory = root / "child"
 
@@ -39,7 +40,7 @@ async def test_creates_root_and_directory_private_under_a_permissive_umask(tmp_p
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_files_written_after_the_command_are_private(tmp_path: Path) -> None:
+async def test_later_files_are_private(tmp_path: Path) -> None:
     directory = tmp_path / "root" / "child"
     command = private_directory_command(PurePosixPath(directory))
 
@@ -89,7 +90,7 @@ async def test_refuses_a_root_that_is_a_file(tmp_path: Path) -> None:
         await _create(root / "child")
 
 
-async def test_refuses_a_root_owned_by_another_user() -> None:
+async def test_refuses_root_of_other_user() -> None:
     root = Path("/root")
     if os.getuid() == 0 or not root.is_dir() or root.lstat().st_uid != 0:
         pytest.skip("needs a non-root user and a root-owned /root")
@@ -118,7 +119,7 @@ async def test_root_command_makes_only_the_root(tmp_path: Path) -> None:
     assert list(root.iterdir()) == []
 
 
-async def test_root_command_refuses_a_symlinked_root(tmp_path: Path) -> None:
+async def test_refuses_symlinked_root(tmp_path: Path) -> None:
     target = tmp_path / "target"
     target.mkdir(mode=0o700)
     root = tmp_path / "root"
@@ -129,7 +130,8 @@ async def test_root_command_refuses_a_symlinked_root(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_creates_private_intermediate_directories_inside_a_named_root(tmp_path: Path) -> None:
+async def test_intermediate_directories(tmp_path: Path) -> None:
+    """Creates private intermediate directories inside a named root."""
     root = tmp_path / "root"
     directory = root / "spool" / "token"
 
@@ -142,9 +144,10 @@ async def test_creates_private_intermediate_directories_inside_a_named_root(tmp_
     assert sorted(path.name for path in (root / "spool").iterdir()) == ["other", "token"]
 
 
-async def test_a_named_root_others_can_reach_is_refused_before_anything_is_made(
+async def test_refuses_exposed_root(
     tmp_path: Path,
 ) -> None:
+    """A named root others can reach is refused before anything is made."""
     root = tmp_path / "root"
     root.mkdir()
     root.chmod(0o755)
@@ -159,6 +162,6 @@ async def test_a_named_root_others_can_reach_is_refused_before_anything_is_made(
 
 
 @pytest.mark.parametrize("root", ["/tmp/other", "/tmp/a/child"])
-def test_refuses_a_root_that_does_not_contain_the_directory(root: str) -> None:
+def test_refuses_unrelated_root(root: str) -> None:
     with pytest.raises(ValueError, match="is not inside"):
         private_directory_command(PurePosixPath("/tmp/a/child"), root=PurePosixPath(root))

@@ -30,7 +30,7 @@ def _probe_skips(*_args: object) -> None:
     pytest.skip("probe unavailable")
 
 
-def test_ssh_command_probe_is_noninteractive_and_bounded(
+def test_ssh_probe_is_bounded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[list[str], dict[str, object]]] = []
@@ -91,7 +91,7 @@ def test_ssh_command_probe_is_noninteractive_and_bounded(
         ),
     ],
 )
-async def test_ssh_probes_skip_actionably_when_subprocess_fails(
+async def test_ssh_probe_skip_reason(
     monkeypatch: pytest.MonkeyPatch,
     probe: Callable[[], None],
     capability: str,
@@ -107,7 +107,7 @@ async def test_ssh_probes_skip_actionably_when_subprocess_fails(
         await probe()
 
 
-def test_dtach_local_probe_requires_all_process_tools(
+def test_dtach_local_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     probed: list[str] = []
@@ -123,7 +123,7 @@ def test_dtach_local_probe_requires_all_process_tools(
     assert probed == ["dtach", "pkill", "pgrep"]
 
 
-def test_dtach_remote_probe_requires_all_process_tools(
+def test_dtach_remote_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     probes: list[tuple[str, str, str]] = []
@@ -146,7 +146,7 @@ def test_dtach_remote_probe_requires_all_process_tools(
     ]
 
 
-async def test_wait_until_reports_last_predicate_exception() -> None:
+async def test_wait_until_last_exception() -> None:
     def predicate() -> bool:
         msg = "final predicate failure"
         raise RuntimeError(msg)
@@ -158,7 +158,7 @@ async def test_wait_until_reports_last_predicate_exception() -> None:
         await waiting.wait_until(predicate, description="resource", timeout=0.1)
 
 
-def test_docker_client_closes_client_when_probe_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_docker_client_closes_on_skip(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _ClosingDockerClient()
     monkeypatch.setattr(support, "probe_docker", _probe_skips)
     lifecycle = support.docker_client_lifecycle(lambda: client, "alpine:3.20", "docker")
@@ -169,7 +169,7 @@ def test_docker_client_closes_client_when_probe_skips(monkeypatch: pytest.Monkey
     assert client.closed
 
 
-def test_ssh_docker_client_closes_client_when_probe_skips(
+def test_ssh_docker_client_closes_on_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = _ClosingDockerClient()
@@ -182,9 +182,10 @@ def test_ssh_docker_client_closes_client_when_probe_skips(
     assert client.closed
 
 
-def test_docker_client_lifecycle_preserves_probe_skip_when_close_raises(
+def test_close_failure_keeps_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Docker client lifecycle preserves probe skip when close raises."""
     client = _FailingCloseDockerClient()
     monkeypatch.setattr(support, "probe_docker", _probe_skips)
     lifecycle = support.docker_client_lifecycle(lambda: client, "alpine:3.20", "docker")
@@ -207,15 +208,15 @@ def _gateway_probe(monkeypatch: pytest.MonkeyPatch, listener: str) -> None:
     support.probe_gateway_ports("test-host", "172.17.0.1", "docker reverse forward")
 
 
-def test_gateway_ports_probe_accepts_a_listener_on_the_gateway(
+def test_gateway_probe_accepts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Gateway ports probe accepts a listener on the gateway."""
     _gateway_probe(monkeypatch, "172.17.0.1")
 
 
 @pytest.mark.parametrize("listener", ["127.0.0.1", "0.0.0.0"])  # noqa: S104
-def test_gateway_ports_probe_skips_when_sshd_listens_elsewhere(
-    monkeypatch: pytest.MonkeyPatch, listener: str
-) -> None:
+def test_gateway_probe_skips(monkeypatch: pytest.MonkeyPatch, listener: str) -> None:
+    """Gateway ports probe skips when sshd listens elsewhere."""
     with pytest.raises(pytest.skip.Exception, match="GatewayPorts clientspecified"):
         _gateway_probe(monkeypatch, listener)

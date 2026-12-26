@@ -96,7 +96,7 @@ async def test_stream_keeps_a_split_character(
     assert chunks == [JobOutput("stdout", "é"), JobOutput("stdout", "€")]
 
 
-async def test_stream_reports_an_unfinished_character(host: LocalJobHost) -> None:
+async def test_stream_unfinished_character(host: LocalJobHost) -> None:
     job = await _start(host, "printf 'a\\303'")
 
     assert (await _text(job))["stdout"] == "a\N{REPLACEMENT CHARACTER}"
@@ -170,7 +170,7 @@ async def test_wait_raises_for_a_lost_job(host: LocalJobHost) -> None:
         await job.wait()
 
 
-async def test_a_pending_job_is_lost_with_its_session(host: LocalJobHost) -> None:
+async def test_pending_job_is_lost(host: LocalJobHost) -> None:
     job = await _start(host, "true", launch=False)
     assert await job.status() is JobStatus.PENDING
 
@@ -189,7 +189,7 @@ async def test_vanished_directory_raises(host: LocalJobHost, call: str) -> None:
             await (_text(job) if call == "stream" else getattr(job, call)())
 
 
-async def test_directory_that_vanishes_before_a_read_raises(
+async def test_directory_vanishes_before_read(
     host: LocalJobHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job = await _start(host, "echo out")
@@ -207,7 +207,7 @@ async def test_directory_that_vanishes_before_a_read_raises(
         await job.wait()
 
 
-async def test_cancel_after_the_end_keeps_the_result(host: LocalJobHost) -> None:
+async def test_cancel_after_end_keeps_result(host: LocalJobHost) -> None:
     job = await _start(host, "exit 4")
     await wait_for_status(job, JobStatus.FINISHED)
 

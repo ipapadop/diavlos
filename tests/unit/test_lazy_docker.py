@@ -28,7 +28,7 @@ def test_import_does_not_load_the_docker_sdk() -> None:
     assert _run(code) == "False"
 
 
-def test_factory_loads_the_docker_backend_when_asked_for_it() -> None:
+def test_factory_loads_docker() -> None:
     """Looking up the Docker type imports and registers its session class."""
     code = (
         "from diavlos import SessionFactory, SessionType\n"
@@ -60,7 +60,7 @@ def test_docker_names_still_import(statement: str, name: str) -> None:
     assert _run(f"{statement}\nprint(X.__name__)") == name
 
 
-def test_unknown_package_attribute_still_raises() -> None:
+def test_unknown_attribute() -> None:
     """A lazy export does not hide a misspelled name."""
     code = (
         "import diavlos\n"
