@@ -23,7 +23,7 @@ from diavlos.runtime import DtachStartCommand, RuntimeStatus
 from diavlos.runtime.dtach import DtachPaths, DtachRuntime
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import registry_mock
+from tests.unit.fakes import SHELLS, registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
@@ -66,11 +66,7 @@ async def test_dtach_session_run_cmd(mock_transport, mock_registry) -> None:
     await session.run_cmd("ls")
     mock_transport.run.assert_called_once()
     args, _ = mock_transport.run.call_args
-    fifo = "/tmp/diavlos-session-h1/dtach/fifo"
-    assert args[0] == (
-        f"timeout 5 sh -c ': >> \"$0\"' {fifo}; case $? in 0) printf '%s\\n' ls >> {fifo} ;; "
-        "124|143) printf __DIAVLOS_NO_READER__ ;; *) exit 1 ;; esac"
-    )
+    assert args[0] == session._write_command("ls")
 
 
 @pytest.mark.parametrize(
@@ -93,22 +89,49 @@ async def test_run_cmd_is_verbatim(monkeypatch, tmp_path: Path, command: str) ->
             reader.kill()
 
 
-@pytest.mark.parametrize("status", [124, 143, None])
-async def test_run_cmd_without_reader(monkeypatch, tmp_path: Path, status: int | None) -> None:
-    """The host itself ends the wait, because over SSH a cancellation doesn't reach it."""
+async def test_run_cmd_without_reader(monkeypatch, tmp_path: Path) -> None:
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
-    monkeypatch.setattr("diavlos.session.dtach_session.READER_CHECK_SECONDS", 0.1)
-    if status is not None:
-        program = tmp_path / "timeout"
-        program.write_text(f"#!/bin/sh\nexit {status}\n")
-        program.chmod(0o755)
-        monkeypatch.setattr(DtachRuntime, "timeout_executable", str(program))
+    monkeypatch.setattr("diavlos.session.dtach_session.READER_POLLS", 1)
     session = _dtach_session(LocalTransport())
     monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
 
     with pytest.raises(SessionExecutionError, match="nothing reads its FIFO"):
         await session.run_cmd("true")
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("reader", ["none", "late", "ends"])
+def test_write_never_waits_for_reader(monkeypatch, tmp_path: Path, shell: str, reader: str) -> None:
+    """Over SSH nothing ends the command, so it must end by itself in every case."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    monkeypatch.setattr("diavlos.session.dtach_session.READER_POLLS", 20 if reader == "late" else 1)
+    session = _dtach_session(MagicMock(spec=Transport))
+    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
+    # Longer than the FIFO holds, so that the write is under way when its reader ends.
+    line = "x" * 100_000 if reader == "ends" else "line"
+    held = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK) if reader == "ends" else None
+
+    with subprocess.Popen(
+        [shell, "-c", session._write_command(line)], stdout=subprocess.PIPE, text=True
+    ) as writer:
+        try:
+            if reader == "none":
+                assert writer.communicate(timeout=5)[0] == "__DIAVLOS_NO_READER__"
+                return
+            with pytest.raises(subprocess.TimeoutExpired):
+                writer.wait(0.3)
+            if held is not None:
+                os.close(held)
+                assert writer.communicate(timeout=5)[0] == "__DIAVLOS_NO_READER__"
+                return
+            held = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            assert writer.communicate(timeout=5)[0] == ""
+            assert os.read(held, 100) == b"line\n"
+            os.close(held)
+        finally:
+            writer.kill()
 
 
 async def test_run_cmd_without_directory(monkeypatch, tmp_path: Path) -> None:
@@ -463,7 +486,7 @@ async def test_ended_session_takes_nothing(monkeypatch: pytest.MonkeyPatch, call
     transport = MagicMock(spec=Transport)
 
     async def run(command: Any) -> str:
-        if "0) printf '%s\\n'" in str(command):
+        if "write_polls" in str(command):
             await asyncio.Event().wait()
         return ""
 
@@ -485,10 +508,10 @@ async def test_exec_cmd_uses_fifo() -> None:
     sent = [
         call_args.args[0]
         for call_args in transport.run.call_args_list
-        if isinstance(call_args.args[0], str) and "0) printf '%s\\n'" in call_args.args[0]
+        if isinstance(call_args.args[0], str) and "write_polls" in call_args.args[0]
     ]
     assert len(sent) == 1
-    assert ">> /tmp/diavlos-session-handle/dtach/fifo ;;" in sent[0]
+    assert ">>/tmp/diavlos-session-handle/dtach/fifo " in sent[0]
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
 
 

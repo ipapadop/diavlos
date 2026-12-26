@@ -20,8 +20,8 @@ from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
 
-READER_CHECK_SECONDS = 5
-"""Seconds that the shell of a session has to read its FIFO before the session counts as ended."""
+READER_POLLS = 50
+"""Tenths of a second that a new session has to start reading its FIFO."""
 
 _NO_READER = "__DIAVLOS_NO_READER__"
 """What the host prints if nothing reads the FIFO."""
@@ -289,25 +289,38 @@ class DtachSession(SpooledSession):
     async def _send_line(self, line: str) -> None:
         """Write one line of shell into the FIFO the session's shell reads from.
 
-        Opening the FIFO blocks while nothing reads it. Over SSH, a cancellation ends only the
-        local `ssh`, so the host itself limits a first open that writes nothing. The write has no
-        limit: cut short, it could leave half a line, and it fails once its reader is gone.
-
         Args:
             line: The shell line to send.
 
         Raises:
             SessionExecutionError: If nothing reads the FIFO, because the session has ended.
-            TransportError: If the line can't be written.
+            TransportError: If the FIFO can't be opened.
         """
-        fifo = shlex.quote(self.fifo_path)
-        timeout = shlex.quote(self.runtime_class.timeout_executable)
-        output = await self.transport.run(
-            f"{timeout} {READER_CHECK_SECONDS} sh -c ': >> \"$0\"' {fifo}; case $? in "
-            f"0) printf '%s\\n' {shlex.quote(line)} >> {fifo} ;; "
-            # GNU timeout reports 124, and that of older BusyBox versions the signal it sent.
-            f"124|143) printf {_NO_READER} ;; *) exit 1 ;; esac"
-        )
+        output = await self.transport.run(self._write_command(line))
         if output.strip() == _NO_READER:
             msg = "Session ended before it took a line: nothing reads its FIFO"
             raise SessionExecutionError(msg)
+
+    def _write_command(self, line: str) -> str:
+        """Render writing one line into the FIFO without ever waiting for a reader.
+
+        Over SSH, a cancellation ends only the local `ssh`, so a command that waits would stay on
+        the host. Opening a FIFO to write blocks while nothing reads it, but on Linux opening it to
+        read and write does not. That descriptor is a reader while the second one is opened, and is
+        closed before the write, which then fails if the session doesn't read. A write into a full
+        FIFO waits for the shell, and fails once that is gone.
+
+        Args:
+            line: The shell line to send.
+
+        Returns:
+            A shell command that prints `_NO_READER` if nothing reads the FIFO.
+        """
+        fifo = shlex.quote(self.fifo_path)
+        return (
+            f"exec 3<>{fifo} && exec 4>>{fifo} 3>&- && {{ write_polls=0; "
+            # In a subshell, because SIGPIPE ends the shell that writes.
+            f"until (printf '%s\\n' {shlex.quote(line)} >&4) 2>/dev/null; do "
+            f'if [ "$write_polls" -ge {READER_POLLS} ]; then printf {_NO_READER}; break; fi; '
+            "sleep 0.1; write_polls=$((write_polls + 1)); done; }"
+        )
