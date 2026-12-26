@@ -717,8 +717,8 @@ def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
     if isinstance(cleanup, SessionCleanupError):
         for failure in cleanup.failures:
             print(
-                f"  not released: {failure['resource_type']} {failure['locator']}: "
-                f"{printable_lines(str(failure['error']))}",
+                f"  not released: {failure.resource_type} {failure.locator}: "
+                f"{printable_lines(str(failure.error))}",
                 file=sys.stderr,
             )
         print(f"  to retry: diavlos-cli terminate {cleanup.handle_id}", file=sys.stderr)

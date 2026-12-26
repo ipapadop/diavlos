@@ -2,6 +2,7 @@
 """Tests for collecting command results from a line-oriented session."""
 
 import asyncio
+import base64
 import os
 import re
 import shutil
@@ -61,7 +62,10 @@ class FakeSpoolTransport(Transport):
         match = SENTINEL_PATTERN.search(rendered)
         assert match is not None
         sentinel = match.group()
-        return f"{sentinel}{self.exit_code}{sentinel}{self.stdout}{sentinel}{self.stderr}"
+        stdout, stderr = (
+            base64.b64encode(text.encode()).decode() for text in (self.stdout, self.stderr)
+        )
+        return f"{sentinel}{self.exit_code}{sentinel}{stdout}{sentinel}{stderr}"
 
     async def interactive(self, command: str | Command) -> None:
         raise NotImplementedError
@@ -169,6 +173,18 @@ async def test_non_text_output(local_session_root) -> None:
     assert result.stdout == "a\N{REPLACEMENT CHARACTER}b"
 
 
+async def test_line_endings_are_kept(local_session_root) -> None:
+    """A transport decodes what a command prints, which rewrites a carriage return."""
+    result = await run_spooled(
+        LocalTransport(),
+        _shell_line,
+        handle_id="handle",
+        command=r"printf 'a\r\nb\rc'; printf 'd\r\n' >&2",
+    )
+
+    assert (result.stdout, result.stderr) == ("a\r\nb\rc", "d\r\n")
+
+
 async def test_failed_spool_removal(local_session_root) -> None:
     spool = Path(f"{local_session_root}handle/exec")
 
@@ -225,9 +241,7 @@ async def _blocked_send(_line: str) -> None:
 
 async def test_send_timeout() -> None:
     async with asyncio.timeout(5):
-        with pytest.raises(
-            SessionTimeoutError, match=r"did not take the command within 0\.01 seconds"
-        ):
+        with pytest.raises(SessionTimeoutError, match=r"did not take a line within 0\.01 seconds"):
             await run_spooled(
                 FakeSpoolTransport(),
                 _blocked_send,
@@ -235,6 +249,68 @@ async def test_send_timeout() -> None:
                 command="true",
                 timeout=0.01,
                 is_alive=AsyncMock(return_value=True),
+            )
+
+
+class SilentTransport(FakeSpoolTransport):
+    """Transport to a host that stops answering at a command."""
+
+    def __init__(self, stall_at: str) -> None:
+        super().__init__(pending_polls=1_000)
+        self.stall_at = stall_at
+
+    async def run(self, command: str | Command) -> str:
+        if self.stall_at in str(command):
+            await asyncio.Event().wait()
+        return await super().run(command)
+
+    async def is_alive(self) -> bool:
+        await self.run("probe")
+        return True
+
+
+@pytest.mark.parametrize(
+    ("stall_at", "message"),
+    [
+        ("DIAVLOS_SCRIPT_", r"did not answer within 0\.01 seconds, so the command was not started"),
+        ("if [ -f ", r"did not finish within 0\.01 seconds"),
+        ("probe", r"did not finish within 0\.01 seconds"),
+    ],
+    ids=["write", "poll", "liveness"],
+)
+async def test_timeout_on_silent_host(monkeypatch, stall_at: str, message: str) -> None:
+    """The timeout also covers a call to the host that never returns."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.05)
+    transport = SilentTransport(stall_at)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match=message):
+            await run_spooled(
+                transport,
+                transport.send,
+                handle_id="handle",
+                command="true",
+                timeout=0.01,
+                is_alive=transport.is_alive,
+            )
+
+    assert bool(transport.lines) is (stall_at != "DIAVLOS_SCRIPT_")
+
+
+async def test_send_timeout_on_silent_host(monkeypatch) -> None:
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.05)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match="did not take a line"):
+            await run_spooled(
+                FakeSpoolTransport(),
+                _blocked_send,
+                handle_id="handle",
+                command="true",
+                timeout=0.5,
+                is_alive=SilentTransport("probe").is_alive,
             )
 
 

@@ -341,9 +341,18 @@ class Runtime(ABC):
 
         Returns:
             The observed runtime status.
+
+        Raises:
+            SessionSetupError: If the probe raises a `ValueError` or `KeyError`. A caller takes
+                those for unusable data, which `Diavlos.reconcile()` releases.
         """
+        locator = cls.recorded_locator(data)
         async with cls.connection(data, transport) as connection:
-            return await cls.probe(connection, cls.recorded_locator(data))
+            try:
+                return await cls.probe(connection, locator)
+            except (ValueError, KeyError) as exc:
+                msg = f"Could not inspect {cls.label} {locator!r}"
+                raise SessionSetupError(msg) from exc
 
     @classmethod
     async def release(

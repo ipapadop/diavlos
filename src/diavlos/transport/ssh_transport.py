@@ -193,7 +193,13 @@ def _local_operand(path: str | os.PathLike[str]) -> str:
 
     Returns:
         The path, prefixed with `./` if relative.
+
+    Raises:
+        ValueError: If the path is empty, which `Path` would read as the working directory.
     """
+    if not os.fspath(path):
+        msg = "Local path must be non-empty"
+        raise ValueError(msg)
     local = Path(path)
     return str(local) if local.is_absolute() else f"./{local}"
 
@@ -344,7 +350,7 @@ class SSHTransport(Transport):
             remote_path: The remote destination path, taken literally.
 
         Raises:
-            ValueError: If the remote path is empty or starts with `~`.
+            ValueError: If a path is empty, or the remote path starts with `~`.
             TransportError: If the transfer fails or `timeout` expires.
         """
         await self._transfer(
@@ -359,7 +365,7 @@ class SSHTransport(Transport):
             local_path: The local destination path, taken literally.
 
         Raises:
-            ValueError: If the remote path is empty or starts with `~`.
+            ValueError: If a path is empty, or the remote path starts with `~`.
             TransportError: If the transfer fails or `timeout` expires.
         """
         await self._transfer(

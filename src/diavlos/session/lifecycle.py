@@ -10,13 +10,13 @@ from typing import Any
 
 from diavlos.concurrency import settled, was_abandoned
 from diavlos.exceptions import (
+    CleanupFailure,
     ForwardCleanupError,
     MountCleanupError,
     MountConfigurationError,
     SessionCleanupError,
     SessionSetupError,
     SessionStateError,
-    cleanup_failure,
 )
 from diavlos.forward.manager import ForwardManager
 from diavlos.forward.models import ForwardSpec, ReverseForwardSpec
@@ -38,23 +38,23 @@ class SessionLifecycle:
     def __init__(
         self,
         registry: SessionRegistry,
-        mount_manager: MountManager | None = None,
-        forward_manager: ForwardManager | None = None,
-        reverse_forward_manager: ReverseForwardManager | None = None,
-        session_root: SessionRoot | None = None,
+        mount_manager: MountManager,
+        forward_manager: ForwardManager,
+        reverse_forward_manager: ReverseForwardManager,
+        session_root: SessionRoot,
     ) -> None:
         """Initialize lifecycle dependencies.
 
+        All are required: a cleanup deletes the record, and what it wasn't given to release would
+        then be left with nothing that names it.
+
         Args:
             registry: The persistent session ownership registry.
-            mount_manager: The manager of the session's mounts, or `None` if cleanup need not
-                release any.
-            forward_manager: The manager of the session's port forwards, or `None` if cleanup need
-                not release any.
-            reverse_forward_manager: The manager of the session's reverse port forwards, or `None`
-                if cleanup need not release any.
-            session_root: The session's root on the destination host, or `None` if cleanup need not
-                remove it. It is removed last, once everything in it is released.
+            mount_manager: The manager of the session's mounts.
+            forward_manager: The manager of the session's port forwards.
+            reverse_forward_manager: The manager of the session's reverse port forwards.
+            session_root: The session's root on the destination host. It is removed last, once
+                everything in it is released.
         """
         self.registry = registry
         self.mount_manager = mount_manager
@@ -188,7 +188,7 @@ class SessionLifecycle:
         except Exception as exc:
             raise SessionCleanupError(
                 handle_id,
-                [cleanup_failure("registry", "registry", handle_id, exc)],
+                [CleanupFailure("registry", "registry", handle_id, exc)],
             ) from exc
         return True
 
@@ -224,14 +224,14 @@ class SessionLifecycle:
             SessionCleanupError: If any resource couldn't be released; the record is kept
                 cleanup-pending so cleanup can be retried.
         """
-        failures: list[dict[str, object]] = []
+        failures: list[CleanupFailure] = []
         if release_runtime is not None:
             try:
                 await release_runtime()
             except SessionCleanupError as exc:
                 failures.extend(exc.failures)
             except Exception as exc:
-                failures.append(cleanup_failure("runtime", "runtime", handle_id, exc))
+                failures.append(CleanupFailure("runtime", "runtime", handle_id, exc))
 
         owned = (
             ("forward", self.forward_manager),
@@ -239,30 +239,27 @@ class SessionLifecycle:
             ("mount", self.mount_manager),
         )
         for kind, manager in owned:
-            if manager is None:
-                continue
             try:
                 await manager.release_all()
             except (ForwardCleanupError, MountCleanupError) as exc:
                 failures.extend(exc.failures)
             except Exception as exc:
-                failures.append(cleanup_failure(kind, kind, handle_id, exc))
+                failures.append(CleanupFailure(kind, kind, handle_id, exc))
 
         if failures:
             raise SessionCleanupError(handle_id, failures)
 
-        if self.session_root is not None:
-            try:
-                await self.session_root.release()
-            except Exception as exc:
-                locator = str(self.session_root.path)
-                failures.append(cleanup_failure("session_root", "directory", locator, exc))
-                raise SessionCleanupError(handle_id, failures) from exc
+        try:
+            await self.session_root.release()
+        except Exception as exc:
+            locator = str(self.session_root.path)
+            failures.append(CleanupFailure("session_root", "directory", locator, exc))
+            raise SessionCleanupError(handle_id, failures) from exc
 
         try:
             self.registry.delete_session(handle_id)
         except Exception as exc:
-            failures.append(cleanup_failure("registry", "registry", handle_id, exc))
+            failures.append(CleanupFailure("registry", "registry", handle_id, exc))
             raise SessionCleanupError(handle_id, failures) from exc
         logger.info("Released session %r", handle_id)
 
@@ -301,20 +298,19 @@ def validate_mount_config(
     return config
 
 
-def _failure_summary(failures: Sequence[dict[str, object]]) -> str:
+def _failure_summary(failures: Sequence[CleanupFailure]) -> str:
     """Summarize cleanup failures for a log record.
 
     An error's text can hold a command and its output, so only its type is named.
 
     Args:
-        failures: The records built by `cleanup_failure`.
+        failures: The records of the cleanup error.
 
     Returns:
         The type and locator of each resource, with the type of its error.
     """
     return ", ".join(
-        f"{failure.get('resource_type')} {failure.get('locator')!r} "
-        f"({type(failure.get('error')).__name__})"
+        f"{failure.resource_type} {failure.locator!r} ({type(failure.error).__name__})"
         for failure in failures
     )
 

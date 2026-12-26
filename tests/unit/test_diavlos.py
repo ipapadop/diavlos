@@ -14,6 +14,7 @@ from diavlos.exceptions import (
     RegistryDataError,
     SessionCleanupError,
     SessionHostError,
+    SessionSetupError,
     SessionStateError,
     TransportError,
 )
@@ -644,6 +645,22 @@ async def test_reconcile_probe_failure() -> None:
     assert diavlos.list_sessions() == ["live", "dead"]
 
 
+@pytest.mark.parametrize("error", [ValueError("no JSON"), KeyError("state")])
+async def test_reconcile_keeps_unprobed(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """A probe that can't read an answer says nothing about the record or the runtime."""
+    monkeypatch.setattr(TmuxRuntime, "probe", AsyncMock(side_effect=error))
+    transport = PerSessionTransport({"diavlos-live"})
+    diavlos = Diavlos(transport, SessionFactory(), _registry(("live", SessionRecordState.ACTIVE)))
+
+    report = await diavlos.reconcile()
+
+    assert report.released == []
+    assert isinstance(report.failed["live"], SessionSetupError)
+    assert report.failed["live"].__cause__ is error
+    assert diavlos.list_sessions() == ["live"]
+    assert transport.commands == []
+
+
 async def test_reconcile_release_failure() -> None:
     """A host that goes away between the probe and the release leaves a retryable record."""
     transport = PerSessionTransport(set())
@@ -911,3 +928,16 @@ async def test_ssh_transport_sets_host(
     diavlos = Diavlos(transport, SessionFactory(), _remote_registry())
 
     assert await diavlos.session_status("far") is SessionStatus.ACTIVE
+
+
+async def test_ssh_transport_records_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Recorded as local, the session would look vanished to a sweep of this machine."""
+    transport = SSHTransport("user@far", multiplex=False)
+    monkeypatch.setattr(transport, "run", AsyncMock(return_value="tmux 3.4\n1"))
+    diavlos = Diavlos(transport, SessionFactory())
+
+    session = await diavlos.create_session(SessionType.TMUX, session_name="s", workspace="/w")
+
+    assert diavlos.registry.get_session(session.handle_id)["data"]["host"] == "user@far"
+    with pytest.raises(SessionHostError, match="local machine"):
+        await diavlos.create_session(SessionType.TMUX, session_name="s", workspace="/w", host=None)

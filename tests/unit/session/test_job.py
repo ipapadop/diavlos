@@ -146,6 +146,19 @@ async def test_wait_timeout_leaves_the_job_running(host: LocalJobHost) -> None:
     assert await job.status() is JobStatus.RUNNING
 
 
+async def test_wait_timeout_on_silent_host(
+    host: LocalJobHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timeout also covers a call to the host that never returns."""
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.05)
+    job = await _start(host, "true")
+    monkeypatch.setattr(host, "run", lambda _command: asyncio.Event().wait())
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match=job.id):
+            await job.wait(timeout=0.01)
+
+
 async def test_wait_raises_for_a_cancelled_job(host: LocalJobHost) -> None:
     job = await _start(host, "echo kept; sleep 30")
     await wait_until(lambda: _wrote(job, "kept\n"), description="the output")

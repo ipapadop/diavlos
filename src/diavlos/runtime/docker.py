@@ -140,7 +140,7 @@ class DockerRuntime(Runtime):
             image: The image the container runs.
             host: The host string, such as `user@address`, or `None` for the local daemon.
             name: The container name; defaults to one derived from the session handle.
-            client: The Docker client to use; one is opened for `host` when omitted.
+            client: The Docker client to use.
             late_mount_root: The directory in the container that mounts added once it runs appear
                 under, or `None` if the session takes none.
             stop_timeout: The number of seconds the container has to exit on `SIGTERM` before Docker

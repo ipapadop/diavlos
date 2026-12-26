@@ -19,6 +19,7 @@ asks for input would otherwise take the next command as its answer.
 """
 
 import asyncio
+import base64
 import shlex
 import time
 import uuid
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from diavlos.command import CommandResult
-from diavlos.concurrency import settled
+from diavlos.concurrency import settled, within
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
 from diavlos.private_directory import private_directory_command
 from diavlos.session_root import SPOOL_DIRECTORY, session_root_path
@@ -39,6 +40,24 @@ LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
 
 Module scope because the tests patch it to drive the liveness path without waiting.
 """
+
+MINIMUM_CALL_SECONDS = 5.0
+"""Time that a call to the host gets, even if less of the caller's timeout is left.
+
+A wait ends with one last look at the result, which needs time for a round trip.
+"""
+
+
+def call_limit(deadline: float | None) -> float | None:
+    """Return how long one call to the host may take.
+
+    Args:
+        deadline: The `time.monotonic()` value at which the wait ends, or `None` if it has no end.
+
+    Returns:
+        The number of seconds, or `None` for no limit.
+    """
+    return None if deadline is None else max(deadline - time.monotonic(), MINIMUM_CALL_SECONDS)
 
 
 def spool_root(handle_id: str) -> PurePosixPath:
@@ -178,7 +197,7 @@ async def run_spooled(
         cwd: The absolute path of the directory to run the command in.
         env: The environment variables to set for the command, with valid names.
         timeout: The number of seconds to wait for the command to finish, or `None` to wait
-            indefinitely.
+            indefinitely. A host that doesn't answer can take `MINIMUM_CALL_SECONDS` more.
         is_alive: An optional check for whether the session can still answer. A wait with no timeout
             is otherwise unbounded when the command ends the session's shell.
         setup_guard: An optional context held only while the spool is created, which also creates
@@ -189,9 +208,9 @@ async def run_spooled(
         The command's exit code and captured output.
 
     Raises:
-        SessionTimeoutError: If the command doesn't finish before `timeout` elapses. It keeps
-            running, unless the session didn't take it in that time, and its spool directory is
-            left for `terminate()` to sweep.
+        SessionTimeoutError: If the command doesn't finish, or the host doesn't answer, before
+            `timeout` elapses. It keeps running, unless the session didn't take it in that time,
+            and its spool directory is left for `terminate()` to sweep.
         SessionExecutionError: If the session ends before reporting, or if the recorded exit code
             can't be read as an integer.
         TransportError: If the spool can't be written, or the result can't be read in full. Output
@@ -208,25 +227,75 @@ async def run_spooled(
     async with setup_guard if setup_guard is not None else nullcontext():
         # Ended before a cancellation frees the guard: a release could otherwise remove
         # the session root before this command makes the directory in it again.
-        await settled(transport.run(_write_script_command(paths, command, scope, token)))
+        write = transport.run(_write_script_command(paths, command, scope, token))
+        try:
+            await settled(within(write, call_limit(deadline)))
+        except TimeoutError:
+            msg = (
+                f"The session host did not answer within {timeout} seconds, "
+                f"so the command was not started: {command}"
+            )
+            raise SessionTimeoutError(msg) from None
     # Outside the guard, because a write to a dtach FIFO can block.
     line = _wrapper_line(paths, paths.script if scope is None else paths.scope)
-    await _send_in_time(send(line), command, timeout, deadline, is_alive)
+    await send_in_time(
+        send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
+    )
+    try:
+        return await _wait_for_result(
+            transport, paths, sentinel, command, deadline=deadline, is_alive=is_alive
+        )
+    except TimeoutError:
+        msg = f"Command did not finish within {timeout} seconds: {command}"
+        raise SessionTimeoutError(msg) from None
+
+
+async def _wait_for_result(
+    transport: Transport,
+    paths: SpoolPaths,
+    sentinel: str,
+    command: str,
+    *,
+    deadline: float | None,
+    is_alive: Callable[[], Awaitable[bool]] | None,
+) -> CommandResult:
+    """Poll for the result of a command that the session has taken.
+
+    Args:
+        transport: The transport reaching the destination host.
+        paths: The spool files of the command.
+        sentinel: The per-command marker separating the three fields.
+        command: The command being waited on.
+        deadline: The `time.monotonic()` value to wait until, or `None` to wait indefinitely.
+        is_alive: An optional check for whether the session can still answer.
+
+    Returns:
+        The command's exit code and captured output.
+
+    Raises:
+        TimeoutError: If there is no result by `deadline`.
+        SessionExecutionError: If the session ends before reporting, or if the recorded exit code
+            can't be read as an integer.
+        TransportError: If the result can't be read in full.
+    """
+
+    async def collect() -> CommandResult | None:
+        return await within(_collect(transport, paths, sentinel, command), call_limit(deadline))
 
     min_poll_interval_seconds = 0.05  # gap between the first two polls
     max_poll_interval_seconds = 1.0  # longest gap between two polls, reached by doubling
     interval = min_poll_interval_seconds
     next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
     while True:
-        result = await _collect(transport, paths, sentinel, command)
+        result = await collect()
         if result is not None:
             return result
 
         if is_alive is not None and time.monotonic() >= next_liveness_check:
-            if not await is_alive():
+            if not await within(is_alive(), call_limit(deadline)):
                 # The command may have reported just as the session ended, so look once
                 # more before calling its outcome unknown.
-                result = await _collect(transport, paths, sentinel, command)
+                result = await collect()
                 if result is not None:
                     return result
                 msg = (
@@ -238,18 +307,18 @@ async def run_spooled(
 
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
-            msg = f"Command did not finish within {timeout} seconds: {command}"
-            raise SessionTimeoutError(msg)
+            raise TimeoutError
         await asyncio.sleep(interval if remaining is None else min(interval, remaining))
         interval = min(interval * 2, max_poll_interval_seconds)
 
 
-async def _send_in_time(
+async def send_in_time(
     sending: Awaitable[None],
-    command: str,
-    timeout: float | None,
-    deadline: float | None,
+    what: str,
     is_alive: Callable[[], Awaitable[bool]] | None,
+    *,
+    timeout: float | None = None,
+    deadline: float | None = None,
 ) -> None:
     """Wait until the session has taken a line, but not for one that can't take it any more.
 
@@ -258,10 +327,11 @@ async def _send_in_time(
 
     Args:
         sending: The call that hands over the line. It is cancelled if this one gives up.
-        command: The command that the line runs, for the error.
-        timeout: The number of seconds that `deadline` allowed, for the error.
-        deadline: The `time.monotonic()` value to wait until, or `None` to wait indefinitely.
+        what: What the line runs, for the error.
         is_alive: An optional check for whether the session can still answer.
+        timeout: The number of seconds that `deadline` allowed, for the error.
+        deadline: The `time.monotonic()` value to wait until, or `None` to wait for as long as the
+            session can answer.
 
     Raises:
         SessionTimeoutError: If the session doesn't take the line before `deadline`.
@@ -277,14 +347,21 @@ async def _send_in_time(
             if task.done():
                 task.result()
                 return
-            if deadline is not None and time.monotonic() >= deadline:
+            alive = True
+            late = deadline is not None and time.monotonic() >= deadline
+            if not late and is_alive is not None:
+                try:
+                    alive = await within(is_alive(), call_limit(deadline))
+                except TimeoutError:
+                    late = True
+            if late:
                 msg = (
-                    f"Session did not take the command within {timeout} seconds, "
-                    f"so it may never run: {command}"
+                    f"Session did not take a line within {timeout} seconds, "
+                    f"so it may never run {what}"
                 )
                 raise SessionTimeoutError(msg)
-            if is_alive is not None and not await is_alive() and not task.done():
-                msg = f"Session ended before it took the command: {command}"
+            if not alive and not task.done():
+                msg = f"Session ended before it took {what}"
                 raise SessionExecutionError(msg)
     finally:
         if not task.done():
@@ -374,8 +451,9 @@ async def _collect(
     """Return the command's result if it has finished, clearing its spool directory.
 
     Polling, reading, and removing are one command, so a finished command costs a single
-    round trip. The directory is removed only once its output was read in full, and a
-    failure to remove it is ignored: `terminate()` sweeps it.
+    round trip. The output is read as base64, because a transport decodes what a command prints and
+    turns each line ending into a line feed. The directory is removed only once its output was
+    read in full, and a failure to remove it is ignored: `terminate()` sweeps it.
 
     Args:
         transport: The transport reaching the destination host.
@@ -394,8 +472,8 @@ async def _collect(
     collect_command = (
         f"if [ -f {shlex.quote(paths.exit_code)} ]; then "
         f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
-        f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.stdout)} && "
-        f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.stderr)} "
+        f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stdout)} && "
+        f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stderr)} "
         f"&& {{ rm -rf -- {shlex.quote(str(paths.directory))} 2>/dev/null || :; }}; fi"
     )
     output = await transport.run(collect_command)
@@ -408,4 +486,9 @@ async def _collect(
     except ValueError as exc:
         msg = f"Session recorded an unreadable exit code {raw_exit_code!r}"
         raise SessionExecutionError(msg) from exc
-    return CommandResult(command, exit_code, stdout, stderr)
+    return CommandResult(command, exit_code, _decoded(stdout), _decoded(stderr))
+
+
+def _decoded(output: str) -> str:
+    """Return the text that a command printed, from its base64 form."""
+    return base64.b64decode(output).decode(errors="replace")

@@ -212,8 +212,8 @@ async def test_resolved_forwards_round_trip(
     forwards = _forward_manager(registry, runner)
     reverse = _reverse_manager(registry, runner)
 
-    await forwards.start(forwards.resolve([ForwardSpec(80, local_port=9001)]))
-    await reverse.start(reverse.resolve([ReverseForwardSpec(1883)]))
+    await forwards.start(forwards.resolve([ForwardSpec(remote_port=80, local_port=9001)]))
+    await reverse.start(reverse.resolve([ReverseForwardSpec(local_port=1883)]))
 
     assert [forward.state for forward in forwards.items] == [ResourceState.OWNED]
     assert [forward.state for forward in reverse.items] == [ResourceState.OWNED]
@@ -230,7 +230,7 @@ async def test_other_runtime_directory(tmp_path: Path, monkeypatch: pytest.Monke
     registry = tmux_registry()
     runner = RecordingRunner(alive=True)
     manager = _forward_manager(registry, runner)
-    await manager.start(manager.resolve([ForwardSpec(80, local_port=9001)]))
+    await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9001)]))
 
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "elsewhere"))
     await _forward_manager(registry, runner).release_all()
@@ -266,7 +266,7 @@ def test_wildcard_tunnel_is_refused(remote_host: str) -> None:
     """A tunnelled reverse forward cannot be built on a wildcard."""
     with pytest.raises(ForwardConfigurationError, match="remote_host"):
         ResolvedReverseForward(
-            ReverseForwardSpec(1883), 40621, "/run/rfwd-h-1883", remote_host=remote_host
+            ReverseForwardSpec(local_port=1883), 40621, "/run/rfwd-h-1883", remote_host=remote_host
         )
 
 
@@ -286,7 +286,7 @@ def test_recorded_addresses_load(tmp_path: Path, remote_host: str) -> None:
 
 def test_local_keeps_caller_address() -> None:
     """A local session owns no tunnel, so its address is the caller's and is never bound."""
-    spec = ReverseForwardSpec(1883, local_host="0.0.0.0")  # noqa: S104 -- never bound
+    spec = ReverseForwardSpec(local_port=1883, local_host="0.0.0.0")  # noqa: S104 -- never bound
     forward = ResolvedReverseForward(spec, 1883)
 
     assert ResolvedReverseForward.from_dict(forward.to_dict()) == forward
@@ -294,7 +294,7 @@ def test_local_keeps_caller_address() -> None:
 
 def test_untunnelled_forwards_still_load() -> None:
     registry = tmux_registry()
-    forward = ResolvedForward(ForwardSpec(80), 8080, "", ResourceState.OWNED)
+    forward = ResolvedForward(ForwardSpec(remote_port=80), 8080, "", ResourceState.OWNED)
     registry.update_session_data("h", {"forwards": [forward.to_dict()]})
 
     assert ForwardManager(None, registry, "h", RecordingRunner(alive=True)).items == [forward]
@@ -313,7 +313,7 @@ async def test_control_directory_is_accepted(
     registry = tmux_registry()
     manager = _forward_manager(registry, RecordingRunner(alive=True))
 
-    await manager.start(manager.resolve([ForwardSpec(80, local_port=9001)]))
+    await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9001)]))
 
     assert [forward.state for forward in manager.items] == [ResourceState.OWNED]
 

@@ -174,7 +174,10 @@ async def test_concurrent_adds(runner: RecordingRunner) -> None:
     session = _session(registry)
 
     await asyncio.gather(
-        *(session.add_forwards([ForwardSpec(80, local_port=9000 + index)]) for index in range(5))
+        *(
+            session.add_forwards([ForwardSpec(remote_port=80, local_port=9000 + index)])
+            for index in range(5)
+        )
     )
 
     assert sorted(r["local_port"] for r in _recorded(registry, "forwards")) == [
@@ -195,7 +198,7 @@ async def test_concurrent_adds_on_two_objects(
 
     await asyncio.gather(
         *(
-            handles[index % 2].add_forwards([ForwardSpec(80, local_port=9000 + index)])
+            handles[index % 2].add_forwards([ForwardSpec(remote_port=80, local_port=9000 + index)])
             for index in range(4)
         )
     )
@@ -214,11 +217,11 @@ async def test_stale_reconcile_keeps_forward(
     """Reconciling a stale object keeps a forward added through another."""
     registry = SessionRegistry()
     first = _session(registry)
-    await first.add_forwards([ForwardSpec(80, local_port=9001)])
+    await first.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
     stale = await TmuxSession.from_registry_data(
         registry.get_session("h")["data"], _transport(), registry
     )
-    await first.add_forwards([ForwardSpec(443, local_port=9002)])
+    await first.add_forwards([ForwardSpec(remote_port=443, local_port=9002)])
 
     await stale.reconcile_forwards()
 
@@ -264,7 +267,10 @@ async def test_remove_forward(runner: RecordingRunner) -> None:
     registry = SessionRegistry()
     session = _session(registry)
     await session.add_forwards(
-        [ForwardSpec(80, local_port=9001), ForwardSpec(443, local_port=9002)]
+        [
+            ForwardSpec(remote_port=80, local_port=9001),
+            ForwardSpec(remote_port=443, local_port=9002),
+        ]
     )
 
     await session.remove_forward(9001)

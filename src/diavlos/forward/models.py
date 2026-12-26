@@ -2,16 +2,19 @@
 """Typed models for session-owned port forwards."""
 
 import ipaddress
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import cast
 
 from diavlos.exceptions import ForwardConfigurationError
-from diavlos.registry.resources import ResourceState
+from diavlos.registry.resources import ResourceState, require_fields
 
 DEFAULT_TARGET_HOST = "127.0.0.1"
 """Address a forward reaches its port at unless the caller names another."""
+
+_HOST = re.compile(r"(?!-)[^\s/\[\]\x00-\x1f\x7f-\x9f]+")
 
 
 class ForwardHealth(StrEnum):
@@ -41,19 +44,32 @@ def _validate_port(name: str, value: object) -> int:
     return value
 
 
-def _validate_host(name: str, value: str) -> None:
-    """Check that a value is an address that can't be read as an SSH option.
+def _validate_host(name: str, value: object) -> None:
+    """Check that a value is one address that ssh reads as such.
+
+    ssh separates an address from its port with a colon, so `db:5432` would name no host that
+    exists. Only an IPv6 address has colons, which ssh takes in brackets that Diavlos adds.
 
     Args:
         name: The field name used in error messages.
         value: The candidate address.
 
     Raises:
-        ForwardConfigurationError: If the value is empty, an option, or contains whitespace.
+        ForwardConfigurationError: If the value isn't a string, is empty or an option, contains
+            whitespace, a control character, a slash, or a bracket, or has a colon but isn't an
+            IPv6 address.
     """
-    if not value or value.startswith("-") or any(character.isspace() for character in value):
-        msg = f"{name} must be a non-option address: {value!r}"
+    if not isinstance(value, str) or not _HOST.fullmatch(value) or not _is_one_address(value):
+        msg = f"{name} must be a non-option address without a port: {value!r}"
         raise ForwardConfigurationError(msg)
+
+
+def _is_one_address(value: str) -> bool:
+    """Return whether a value has no colon, or is an IPv6 address."""
+    try:
+        return ":" not in value or bool(ipaddress.IPv6Address(value))
+    except ValueError:
+        return False
 
 
 def validate_listen_address(value: str) -> None:
@@ -90,13 +106,9 @@ def _recorded_spec(data: Mapping[str, object], noun: str) -> Mapping[str, object
         The serialized specification.
 
     Raises:
-        ForwardConfigurationError: If the specification is missing or not a mapping.
+        ForwardConfigurationError: If the specification isn't a mapping.
     """
-    try:
-        spec_data = data["spec"]
-    except KeyError as exc:
-        msg = f"Serialized resolved {noun} is missing its specification"
-        raise ForwardConfigurationError(msg) from exc
+    spec_data = data["spec"]
     if not isinstance(spec_data, Mapping):
         msg = f"spec must be a serialized {noun} specification"
         raise ForwardConfigurationError(msg)
@@ -115,8 +127,8 @@ def _recorded_tunnel(data: Mapping[str, object]) -> tuple[str, ResourceState]:
     Raises:
         ForwardConfigurationError: If either field is malformed.
     """
-    control_path = data.get("control_path", "")
-    state = data.get("state", ResourceState.PLANNED.value)
+    control_path = data["control_path"]
+    state = data["state"]
     if not isinstance(control_path, str):
         msg = "control_path must be a string"
         raise ForwardConfigurationError(msg)
@@ -130,9 +142,11 @@ def _recorded_tunnel(data: Mapping[str, object]) -> tuple[str, ResourceState]:
         raise ForwardConfigurationError(msg) from exc
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ForwardSpec:
     """What a caller asks for: a port of the session, reachable locally.
+
+    The fields are keyword-only, because `ReverseForwardSpec` has its ports in the other order.
 
     Attributes:
         remote_port: The port to reach inside the session.
@@ -179,20 +193,17 @@ class ForwardSpec:
             The restored specification.
 
         Raises:
-            ForwardConfigurationError: If a required field is missing or any field is invalid.
+            ForwardConfigurationError: If a field is missing or invalid.
         """
-        try:
-            remote_port = data["remote_port"]
-        except KeyError as exc:
-            msg = "Serialized forward is missing its remote port"
-            raise ForwardConfigurationError(msg) from exc
-        local_port = data.get("local_port")
-        target_host = data.get("target_host", DEFAULT_TARGET_HOST)
+        fields = ("remote_port", "local_port", "target_host")
+        require_fields(data, fields, "forward", ForwardConfigurationError)
+        local_port = data["local_port"]
+        target_host = data["target_host"]
         if not isinstance(target_host, str):
             msg = "target_host must be a string"
             raise ForwardConfigurationError(msg)
         return cls(
-            remote_port=_validate_port("remote_port", remote_port),
+            remote_port=_validate_port("remote_port", data["remote_port"]),
             local_port=None if local_port is None else _validate_port("local_port", local_port),
             target_host=target_host,
         )
@@ -295,18 +306,20 @@ class ResolvedForward:
             The restored resolved forward.
 
         Raises:
-            ForwardConfigurationError: If a required field is missing or any field is invalid.
+            ForwardConfigurationError: If a field is missing or invalid.
         """
+        fields = ("spec", "local_port", "control_path", "state", "connect_host", "connect_port")
+        require_fields(data, fields, "resolved forward", ForwardConfigurationError)
         spec_data = _recorded_spec(data, "forward")
         control_path, resource_state = _recorded_tunnel(data)
-        connect_host = data.get("connect_host")
+        connect_host = data["connect_host"]
         if connect_host is not None and not isinstance(connect_host, str):
             msg = "connect_host must be a string or null"
             raise ForwardConfigurationError(msg)
-        connect_port = data.get("connect_port")
+        connect_port = data["connect_port"]
         return cls(
             spec=ForwardSpec.from_dict(spec_data),
-            local_port=_validate_port("local_port", data.get("local_port")),
+            local_port=_validate_port("local_port", data["local_port"]),
             control_path=control_path,
             state=resource_state,
             connect_host=connect_host,
@@ -316,9 +329,11 @@ class ResolvedForward:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReverseForwardSpec:
     """What a caller asks for: a port of the caller's machine, reachable from the session.
+
+    The fields are keyword-only, because `ForwardSpec` has its ports in the other order.
 
     Attributes:
         local_port: The port on the caller's machine the session should reach.
@@ -365,20 +380,17 @@ class ReverseForwardSpec:
             The restored specification.
 
         Raises:
-            ForwardConfigurationError: If a required field is missing or any field is invalid.
+            ForwardConfigurationError: If a field is missing or invalid.
         """
-        try:
-            local_port = data["local_port"]
-        except KeyError as exc:
-            msg = "Serialized reverse forward is missing its local port"
-            raise ForwardConfigurationError(msg) from exc
-        remote_port = data.get("remote_port")
-        local_host = data.get("local_host", DEFAULT_TARGET_HOST)
+        fields = ("local_port", "remote_port", "local_host")
+        require_fields(data, fields, "reverse forward", ForwardConfigurationError)
+        remote_port = data["remote_port"]
+        local_host = data["local_host"]
         if not isinstance(local_host, str):
             msg = "local_host must be a string"
             raise ForwardConfigurationError(msg)
         return cls(
-            local_port=_validate_port("local_port", local_port),
+            local_port=_validate_port("local_port", data["local_port"]),
             remote_port=None if remote_port is None else _validate_port("remote_port", remote_port),
             local_host=local_host,
         )
@@ -478,12 +490,14 @@ class ResolvedReverseForward:
             The restored resolved reverse forward.
 
         Raises:
-            ForwardConfigurationError: If a required field is missing or any field is invalid.
+            ForwardConfigurationError: If a field is missing or invalid.
         """
+        fields = ("spec", "remote_port", "control_path", "state", "remote_host")
+        require_fields(data, fields, "resolved reverse forward", ForwardConfigurationError)
         spec_data = _recorded_spec(data, "reverse forward")
         control_path, resource_state = _recorded_tunnel(data)
-        remote_port = data.get("remote_port")
-        remote_host = data.get("remote_host", DEFAULT_TARGET_HOST)
+        remote_port = data["remote_port"]
+        remote_host = data["remote_host"]
         if not isinstance(remote_host, str):
             msg = "remote_host must be a string"
             raise ForwardConfigurationError(msg)

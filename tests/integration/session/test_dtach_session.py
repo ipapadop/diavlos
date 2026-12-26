@@ -152,7 +152,7 @@ async def test_exec_cmd_in_ended_session(
     await transport.run(DtachRuntime._kill_command(session.socket_path))
 
     async with asyncio.timeout(20):
-        with pytest.raises(error, match=r"take the command|took the command"):
+        with pytest.raises(error, match=r"take a line|took the command"):
             await session.exec_cmd("true", timeout=timeout)
 
     if isinstance(transport, SSHTransport):

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for the typed port-forward models."""
 
+from typing import Any
+
 import pytest
 
-from diavlos import ForwardSpec, ResolvedForward
+from diavlos import ForwardSpec, ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
 from diavlos.exceptions import ForwardConfigurationError
 from diavlos.registry.resources import ResourceState
 
@@ -26,11 +28,31 @@ def test_spec_rejects_an_unusable_local_port() -> None:
         ForwardSpec(remote_port=80, local_port=0)
 
 
-@pytest.mark.parametrize("host", ["", "-oProxyCommand=x", "two words"])
-def test_spec_rejects_option_like_address(host: str) -> None:
-    """Spec rejects an address that could be read as an option."""
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        "-oProxyCommand=x",
+        "two words",
+        "db:5432",
+        "[::1]",
+        "[db]:1",
+        "a/b",
+        "a\x00b",
+        "a\nb",
+        123,
+        None,
+    ],
+)
+def test_spec_rejects_bad_address(host: Any) -> None:
+    """Spec rejects what ssh would read as an option, or as more than an address."""
     with pytest.raises(ForwardConfigurationError, match="target_host must be"):
         ForwardSpec(remote_port=80, target_host=host)
+
+
+@pytest.mark.parametrize("host", ["db", "db.example", "10.0.0.2", "::1", "fe80::1%eth0", "a_b"])
+def test_spec_accepts_address(host: str) -> None:
+    assert ForwardSpec(remote_port=80, target_host=host).target_host == host
 
 
 def test_spec_round_trip() -> None:
@@ -39,13 +61,33 @@ def test_spec_round_trip() -> None:
     assert ForwardSpec.from_dict(spec.to_dict()) == spec
 
 
-def test_spec_from_minimal_record() -> None:
-    assert ForwardSpec.from_dict({"remote_port": 80}) == ForwardSpec(remote_port=80)
+@pytest.mark.parametrize("spec", [ForwardSpec, ReverseForwardSpec])
+def test_spec_ports_are_keywords(spec: Any) -> None:
+    """The two specifications have their ports in opposite orders."""
+    with pytest.raises(TypeError, match="positional"):
+        spec(8080, 80)
 
 
-def test_spec_requires_remote_port() -> None:
-    with pytest.raises(ForwardConfigurationError, match="missing its remote port"):
-        ForwardSpec.from_dict({"local_port": 80})
+@pytest.mark.parametrize(
+    ("value", "field"),
+    [
+        (value, field)
+        for value in (
+            ForwardSpec(remote_port=80),
+            ResolvedForward(ForwardSpec(remote_port=80), 8080),
+            ReverseForwardSpec(local_port=80),
+            ResolvedReverseForward(ReverseForwardSpec(local_port=80)),
+        )
+        for field in value.to_dict()
+    ],
+)
+def test_record_requires_each_field(value: Any, field: str) -> None:
+    """A default for a missing state would make a release leave the tunnel open."""
+    data = value.to_dict()
+    del data[field]
+
+    with pytest.raises(ForwardConfigurationError, match=f"is missing {field}"):
+        type(value).from_dict(data)
 
 
 def test_control_socket_owns_tunnel() -> None:
@@ -94,9 +136,3 @@ def test_resolved_rejects_unknown_state() -> None:
 
     with pytest.raises(ForwardConfigurationError, match="valid resource state"):
         ResolvedForward.from_dict(record)
-
-
-def test_resolved_requires_spec() -> None:
-    """Resolved forward rejects a record without a specification."""
-    with pytest.raises(ForwardConfigurationError, match="missing its specification"):
-        ResolvedForward.from_dict({"local_port": 8080})

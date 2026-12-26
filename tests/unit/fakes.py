@@ -5,14 +5,18 @@ import asyncio
 import shutil
 from collections.abc import Coroutine
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
 from diavlos.command import Command
 from diavlos.exceptions import TransportError
+from diavlos.forward import ForwardManager, ReverseForwardManager
+from diavlos.mount import MountManager
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
+from diavlos.session import SessionLifecycle
+from diavlos.session_root import SessionRoot
 
 SHELLS = [
     pytest.param(
@@ -70,6 +74,23 @@ def registry_mock(**configure: Any) -> MagicMock:
     registry = MagicMock(spec=SessionRegistry, **configure)
     registry.resource_lock.return_value = ResourceLock()
     return registry
+
+
+def make_lifecycle(
+    registry: SessionRegistry,
+    *,
+    mounts: Any = None,
+    forwards: Any = None,
+    root: Any = None,
+) -> SessionLifecycle:
+    """A lifecycle whose other managers have nothing to release."""
+    return SessionLifecycle(
+        registry,
+        mounts or create_autospec(MountManager, instance=True),
+        forwards or create_autospec(ForwardManager, instance=True),
+        create_autospec(ReverseForwardManager, instance=True),
+        root or create_autospec(SessionRoot, instance=True),
+    )
 
 
 def tmux_data(handle_id: str = "h", **extra: Any) -> dict[str, Any]:

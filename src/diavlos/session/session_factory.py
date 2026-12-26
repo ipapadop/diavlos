@@ -2,8 +2,10 @@
 import importlib
 import logging
 from collections.abc import Callable
+from functools import partial
 from typing import Any, ClassVar, TypeVar
 
+from diavlos.concurrency import call_in_thread
 from diavlos.registry import SessionRegistry
 from diavlos.registry.schema import validate_handle_id
 from diavlos.runtime.runtime import RuntimeStatus
@@ -82,7 +84,7 @@ class SessionFactory:
         Raises:
             ValueError: If no class is registered for the session type.
         """
-        session_class = cls._get_session_class(session_type_val)
+        session_class = await cls._get_session_class(session_type_val)
         logger.debug("Rebuilding session %r from its record", data.get("handle_id"))
         return await session_class.from_registry_data(data, transport, registry)
 
@@ -104,7 +106,7 @@ class SessionFactory:
         Raises:
             ValueError: If the record's session type has no registered class.
         """
-        session_class = cls._get_session_class(record["type"])
+        session_class = await cls._get_session_class(record["type"])
         return await session_class.record_runtime_status(record["data"], transport)
 
     @classmethod
@@ -135,7 +137,7 @@ class SessionFactory:
             SessionCleanupError: If any resource can't be released.
         """
         validate_handle_id(handle_id)
-        session_class = cls._get_session_class(record["type"])
+        session_class = await cls._get_session_class(record["type"])
         await session_class.cleanup_record(
             handle_id, record, transport, registry, kill_children=kill_children
         )
@@ -165,7 +167,7 @@ class SessionFactory:
             ValueError: If no class is registered for the session type.
             KeyError: If the created session didn't register itself; it is terminated.
         """
-        session_class = cls._get_session_class(session_type_val)
+        session_class = await cls._get_session_class(session_type_val)
         user_data = kwargs.pop("user_data", None)
         session = await session_class.create(transport, registry, **kwargs)
         try:
@@ -183,7 +185,7 @@ class SessionFactory:
         return session
 
     @classmethod
-    def _get_session_class(cls, session_type_val: SessionType | str) -> type[Session]:
+    async def _get_session_class(cls, session_type_val: SessionType | str) -> type[Session]:
         """Return the registered class for a session type.
 
         Args:
@@ -197,8 +199,9 @@ class SessionFactory:
         """
         session_class = cls._session_classes.get(session_type_val)
         if session_class is None and session_type_val in _LAZY_BACKENDS:
-            # Importing the module registers its class.
-            importlib.import_module(_LAZY_BACKENDS[session_type_val])
+            # Importing the module registers its class. The Docker SDK takes long enough to import
+            # that it would hold up the event loop.
+            await call_in_thread(partial(importlib.import_module, _LAZY_BACKENDS[session_type_val]))
             session_class = cls._session_classes.get(session_type_val)
         if session_class is None:
             msg = f"No session class registered for type: {session_type_val}"

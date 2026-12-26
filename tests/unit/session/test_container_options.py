@@ -159,7 +159,7 @@ async def test_forwards_need_address(client: MagicMock, network: str, *, extra: 
             registry,
             image="alpine",
             options=options,
-            forwards=[ForwardSpec(80)],
+            forwards=[ForwardSpec(remote_port=80)],
         )
 
     client.containers.run.assert_not_called()
@@ -175,7 +175,7 @@ async def test_forwards_need_enabled_network(client: MagicMock) -> None:
             SessionRegistry(),
             image="alpine",
             options=options,
-            forwards=[ForwardSpec(80)],
+            forwards=[ForwardSpec(remote_port=80)],
         )
 
     client.containers.run.assert_not_called()

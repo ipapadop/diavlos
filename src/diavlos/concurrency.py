@@ -222,5 +222,8 @@ async def within(awaitable: Awaitable[_T], timeout: float | None) -> _T:
     if not done:
         task.cancel()
         await asyncio.wait([task])
+        if not task.cancelled():
+            # Asked for, so that the loop doesn't report a failure as lost, with its traceback.
+            task.exception()
         raise TimeoutError
     return task.result()

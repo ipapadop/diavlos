@@ -429,7 +429,7 @@ async def test_create_nests_rollback_failure(
 
     assert caught.value.__cause__ is creation_error
     assert isinstance(caught.value.cleanup_error, SessionCleanupError)
-    assert caught.value.cleanup_error.failures[0]["error"] is cleanup_error
+    assert caught.value.cleanup_error.failures[0].error is cleanup_error
     record = registry.get_session("new-handle")
     assert record is not None
     assert record["state"] == "cleanup_pending"

@@ -103,7 +103,7 @@ Implement these methods:
 | `locator` | The name of the runtime that this creation will own, such as a path. It is a property, and it must be known after `plan()`. |
 | `plan(handle_id)` | Return the complete session data, with the runtime in the state `PLANNED`. It must not change anything outside the process. Also store the locator in a top-level field named by `locator_key`, unless you override `recorded_locator()`. |
 | `acquire(handle_id, mounts)` | Start the runtime and return its locator. Return only when `probe()` finds the runtime. |
-| `probe(connection, locator)` | Return `PRESENT` or `ABSENT`. If you cannot tell, raise an exception. |
+| `probe(connection, locator)` | Return `PRESENT` or `ABSENT`. If you cannot tell, raise an exception. The session then stays in the registry. |
 | `kill(connection, locator, stop_timeout=...)` | Stop the runtime. Return only when `probe()` no longer finds it. If it does not stop, raise an exception. |
 
 `probe()` and `kill()` are class methods, because they run without a runtime object. Their

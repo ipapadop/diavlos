@@ -13,7 +13,7 @@ from diavlos import Diavlos, SessionFactory
 from diavlos.transport import SSHTransport
 
 host = "user@example.com"
-diavlos = Diavlos(SSHTransport(host), SessionFactory(), host=host)
+diavlos = Diavlos(SSHTransport(host), SessionFactory())
 ```
 
 ## Port forwards

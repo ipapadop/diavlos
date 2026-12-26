@@ -204,8 +204,13 @@ A non-zero exit code is a result, not an error. To raise `SessionExecutionError`
 A timeout leaves the command running, because sessions outlive the caller by design. Its result is
 then lost to the caller. If you need the result later, start a [durable job](#durable-jobs).
 
-If the session did not take the command in that time, for example because it has ended, the message
-of the exception says so. The command may then never run.
+If the session did not take the command in that time, the message of the exception says so. The
+command may then never run. If the session has ended, `exec_cmd()`, `run_cmd()`, and `start_job()`
+raise `SessionExecutionError`.
+
+The timeout also covers a host that stops answering. Diavlos gives each call to the host at least
+five seconds, so that a slow connection is not mistaken for a silent one. On a silent host, the
+exception can therefore come up to five seconds after the timeout.
 
 ### Backend differences
 

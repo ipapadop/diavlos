@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
+import asyncio
 import shlex
 import subprocess
 from pathlib import PurePosixPath
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -430,6 +431,26 @@ async def test_exec_cmd_non_zero_exit() -> None:
     result = await _dtach_session(transport).exec_cmd("false")
 
     assert (result.exit_code, result.stdout, result.stderr) == (7, "out", "err")
+
+
+@pytest.mark.parametrize("call", ["run_cmd", "start_job"])
+async def test_ended_session_takes_nothing(monkeypatch: pytest.MonkeyPatch, call: str) -> None:
+    """Opening a FIFO that nothing reads blocks, and neither call has a timeout."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.01)
+    transport = MagicMock(spec=Transport)
+
+    async def run(command: Any) -> str:
+        if str(command).startswith("printf") and ">>" in str(command):
+            await asyncio.Event().wait()
+        return ""
+
+    transport.run.side_effect = run
+    session = _dtach_session(transport)
+    monkeypatch.setattr(session, "runtime_status", AsyncMock(return_value=RuntimeStatus.ABSENT))
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionExecutionError, match="Session ended before it took"):
+            await getattr(session, call)("true")
 
 
 async def test_exec_cmd_uses_fifo() -> None:

@@ -12,11 +12,11 @@ from typing import ClassVar, NoReturn, assert_never, cast
 
 from diavlos.concurrency import map_bounded, settled, was_abandoned
 from diavlos.exceptions import (
+    CleanupFailure,
     MountCleanupError,
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
-    cleanup_failure,
 )
 from diavlos.mount.directories import DirectoryState, MountDirectories
 from diavlos.mount.models import (
@@ -76,7 +76,8 @@ class MountManager:
         self.transport = transport
         self.registry = registry
         self.handle_id = validate_handle_id(handle_id)
-        self._provider = provider
+        self._given_provider = provider
+        self._built_provider: tuple[SSHFSConfig, SSHFSProvider] | None = None
         self._directories = MountDirectories(transport, self.handle_id)
 
     @staticmethod
@@ -227,7 +228,7 @@ class MountManager:
                 await self._mount_each(mounts, range(len(mounts)), processed)
             except (Exception, asyncio.CancelledError) as exc:
 
-                async def roll_back(failures: list[dict[str, object]]) -> None:
+                async def roll_back(failures: list[CleanupFailure]) -> None:
                     """Release the mounts, then the directories they were made in."""
                     await self._rollback_prepare(mounts, processed, failures)
                     if late:
@@ -249,8 +250,9 @@ class MountManager:
     ) -> list[ResolvedMount]:
         """Mount more sources for a running session, after the ones it already owns.
 
-        A session mounts everything with one configuration. The first mount of a session
-        created without one records `config`; later calls may omit it.
+        A session mounts everything with one configuration. The first mount records `config`;
+        later calls may omit it. A session that has no mounts, such as after a first mount that
+        failed, takes a new one.
 
         Args:
             specs: The mounts to add.
@@ -274,15 +276,15 @@ class MountManager:
                 return []
             recorded = self._recorded_config()
             first_config = None
-            if recorded is None:
+            if recorded is None or (config is not None and config != recorded):
+                if recorded is not None and self.items:
+                    msg = "This session already mounts with a different SSHFSConfig"
+                    raise MountConfigurationError(msg)
                 # The annotation can't stop a caller passing something else.
                 if not isinstance(config, SSHFSConfig):
                     msg = "A session's first mount requires a typed SSHFSConfig"
                     raise MountConfigurationError(msg)
                 first_config = config
-            elif config is not None and config != recorded:
-                msg = "This session already mounts with a different SSHFSConfig"
-                raise MountConfigurationError(msg)
             mounts = resolve(specs) if resolve is not None else self._resolve(specs, staged=False)
             if first_config is not None:
                 # Recorded only once the mounts are accepted, so a refused first mount
@@ -411,14 +413,14 @@ class MountManager:
         """
         async with self._lock:
             released = self.items
-            failures: list[dict[str, object]] = []
+            failures: list[CleanupFailure] = []
             for index in range(len(released) - 1, -1, -1):
                 try:
                     await self._release_at(released, index)
                 except Exception as exc:
                     mount = released[index]
                     failures.append(
-                        cleanup_failure("mount", mount.provider_type, mount.host_path, exc)
+                        CleanupFailure("mount", mount.provider_type, mount.host_path, exc)
                     )
 
             await self._release_late_directory(failures)
@@ -472,7 +474,7 @@ class MountManager:
                 await settled(releasing(release()))
             except Exception as exc:
                 mount = current[index]
-                failure = cleanup_failure("mount", mount.provider_type, mount.host_path, exc)
+                failure = CleanupFailure("mount", mount.provider_type, mount.host_path, exc)
                 msg = f"Mount at {target_path!r} could not be released"
                 raise MountCleanupError(msg, [failure]) from exc
             return remaining
@@ -518,9 +520,13 @@ class MountManager:
             MountConfigurationError: If no provider was given and the record holds no
                 configuration, or a malformed one.
         """
-        if self._provider is None:
-            self._provider = SSHFSProvider(self.transport, self._require_config())
-        return self._provider
+        if self._given_provider is not None:
+            return self._given_provider
+        config = self._require_config()
+        # Another manager of this session can have recorded a new configuration.
+        if self._built_provider is None or self._built_provider[0] != config:
+            self._built_provider = config, SSHFSProvider(self.transport, config)
+        return self._built_provider[1]
 
     def _probe_provider(self) -> MountProvider:
         """Return a provider that can probe and unmount this session's mounts.
@@ -531,10 +537,12 @@ class MountManager:
         Returns:
             The provider making this session's mounts, or SSHFS without a configuration.
         """
-        if self._provider is None:
-            # Not kept, so a later mount still builds its provider from the configuration.
-            return SSHFSProvider(self.transport)
-        return self._provider
+        if self._given_provider is not None:
+            return self._given_provider
+        if self._built_provider is not None:
+            return self._built_provider[1]
+        # Not kept, so a later mount still builds its provider from the configuration.
+        return SSHFSProvider(self.transport)
 
     def _require_config(self) -> SSHFSConfig:
         """Return the SSHFS configuration the record must hold once it names mounts.
@@ -578,7 +586,7 @@ class MountManager:
             await self._mount_each(current, range(first, len(current)), processed)
         except (Exception, asyncio.CancelledError) as exc:
 
-            async def roll_back(failures: list[dict[str, object]]) -> None:
+            async def roll_back(failures: list[CleanupFailure]) -> None:
                 """Release the new mounts, and stop recording the ones that are gone."""
                 await self._rollback_prepare(current, processed, failures)
                 # A mount whose release failed stays recorded, so the session still owns it.
@@ -598,7 +606,7 @@ class MountManager:
     async def _rolled_back(
         self,
         error: BaseException,
-        roll_back: Callable[[list[dict[str, object]]], Awaitable[None]],
+        roll_back: Callable[[list[CleanupFailure]], Awaitable[None]],
         message: str,
     ) -> MountSetupError:
         """Roll back a failed setup to its end, and return the error that reports it.
@@ -619,7 +627,7 @@ class MountManager:
         if was_abandoned(error):
             self._log_abandoned()
             raise error
-        failures: list[dict[str, object]] = []
+        failures: list[CleanupFailure] = []
         cancelled = isinstance(error, asyncio.CancelledError)
         try:
             await settled(releasing(roll_back(failures)))
@@ -629,22 +637,23 @@ class MountManager:
                 self._log_abandoned()
             raise
         except Exception as exc:
-            if not cancelled:
-                raise
-            # The cancellation is raised below, and this error must not replace it.
-            logger.warning(
-                "Session %r: could not finish rolling back its mounts: %s",
-                self.handle_id,
-                type(exc).__name__,
-            )
+            if cancelled:
+                logger.warning(
+                    "Session %r: could not finish rolling back its mounts: %s",
+                    self.handle_id,
+                    type(exc).__name__,
+                )
+            else:
+                # Raised alone, it would hide why the setup failed and what is still mounted.
+                failures.append(CleanupFailure("registry", "registry", self.handle_id, exc))
         finally:
             for failure in failures if cancelled else ():
                 logger.warning(
                     "Session %r: could not release the %s at %r: %s",
                     self.handle_id,
-                    failure["resource_type"],
-                    failure["locator"],
-                    type(failure["error"]).__name__,
+                    failure.resource_type,
+                    failure.locator,
+                    type(failure.error).__name__,
                 )
         if cancelled:
             raise error
@@ -1011,7 +1020,7 @@ class MountManager:
         self,
         mounts: list[ResolvedMount],
         processed: Sequence[int],
-        failures: list[dict[str, object]],
+        failures: list[CleanupFailure],
     ) -> None:
         """Release the mounts that a failed setup attempt started to make.
 
@@ -1031,7 +1040,7 @@ class MountManager:
                 mounts[index] = replace(mount, state=ResourceState.RELEASED)
                 self._persist_mounts(mounts)
             except Exception as exc:
-                failures.append(cleanup_failure("mount", mount.provider_type, mount.host_path, exc))
+                failures.append(CleanupFailure("mount", mount.provider_type, mount.host_path, exc))
 
     async def _require_recovery_empty(self, mount_path: str) -> None:
         """Require an existing empty directory before a recovery mount.
@@ -1140,7 +1149,7 @@ class MountManager:
             self.handle_id, {self._LATE_DIRECTORY_FIELD: resource.to_dict("path")}
         )
 
-    async def _release_late_directory(self, failures: list[dict[str, object]]) -> None:
+    async def _release_late_directory(self, failures: list[CleanupFailure]) -> None:
         """Remove the late-mount directory if the record proves Diavlos claimed it.
 
         The caller releases the mounts in it first. A directory that still holds one is
@@ -1159,7 +1168,7 @@ class MountManager:
                 await self._directories.remove_owned(path)
                 self._persist_late_directory(ResourceState.RELEASED)
         except Exception as exc:
-            failures.append(cleanup_failure("mount", "directory", path, exc))
+            failures.append(CleanupFailure("mount", "directory", path, exc))
 
     def _handle_root(self) -> str:
         """Return the session's handle directory, `<session root>/mounts`.
@@ -1173,7 +1182,7 @@ class MountManager:
 
     async def _release_handle_directory(
         self,
-        failures: list[dict[str, object]],
+        failures: list[CleanupFailure],
     ) -> None:
         """Remove the handle directory if the record proves Diavlos claimed it.
 
@@ -1199,7 +1208,7 @@ class MountManager:
                 directory_created=directory_created,
             )
         except Exception as exc:
-            failures.append(cleanup_failure("mount", "directory", handle_root, exc))
+            failures.append(CleanupFailure("mount", "directory", handle_root, exc))
 
     @staticmethod
     def _validated_directory(raw: object, what: str, expected_path: str) -> OwnedResource:

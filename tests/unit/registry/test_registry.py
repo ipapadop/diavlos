@@ -248,6 +248,8 @@ def test_update_keeps_user_data() -> None:
     [
         ({**_entry("tmux", TMUX), "schema_version": 2}, "unsupported schema_version"),
         (_entry("tmux", TMUX, state="gone"), "unknown state 'gone'"),
+        ({**_entry("tmux", TMUX), "state": ["active"]}, "unknown state"),
+        ({**_entry("tmux", TMUX), "state": {}}, "unknown state"),
     ],
 )
 def test_rejects_bad_lifecycle_fields(entry: Any, match: str) -> None:
@@ -438,6 +440,20 @@ def test_on_change_failure_rolls_back(mutate: Any) -> None:
 
     assert registry.data == before
     assert list(registry.data["sessions"]) == ["first", "h", "last"]
+
+
+def test_on_change_interrupt_rolls_back() -> None:
+    """Ctrl-C while the registry is saved must not leave a change that isn't saved."""
+
+    def interrupt(_data: object) -> None:
+        raise KeyboardInterrupt
+
+    registry = SessionRegistry({"sessions": {"h": _entry("tmux", TMUX)}}, on_change=interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        registry.update_session_data("h", {"workspace": "/x"})
+
+    assert registry.get_session("h")["data"] == TMUX
 
 
 def test_on_change_persists_creating() -> None:

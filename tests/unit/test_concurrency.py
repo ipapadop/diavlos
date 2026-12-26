@@ -2,6 +2,7 @@
 """Tests for overlapping independent calls on one event loop."""
 
 import asyncio
+import gc
 import threading
 
 import pytest
@@ -204,6 +205,23 @@ async def test_within() -> None:
     with pytest.raises(TimeoutError):
         await within(late(), 0.01)
     assert cancelled
+
+
+async def test_within_step_fails_late(caplog: pytest.LogCaptureFixture) -> None:
+    """The loop would log the failure with its traceback, which can hold a command."""
+
+    async def fail_when_cancelled() -> None:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            msg = "secret"
+            raise OSError(msg) from None
+
+    with pytest.raises(TimeoutError):
+        await within(fail_when_cancelled(), 0.01)
+    gc.collect()
+
+    assert caplog.text == ""
 
 
 async def test_within_during_cancellation() -> None:

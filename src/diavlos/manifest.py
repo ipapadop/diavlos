@@ -73,6 +73,10 @@ def resolve_manifest(
         src = _substitute(os.path.expandvars(raw_src), context)
         dest = _substitute(os.path.expandvars(raw_dest), context)
 
+        if not src:
+            # Joined to the base, it would name the whole base directory.
+            msg = f"Mapping at index {i} has an empty 'src': {raw_src!r}"
+            raise ValueError(msg)
         if not Path(src).is_absolute():
             src = str(base / src)
 

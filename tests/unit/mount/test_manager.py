@@ -4,15 +4,16 @@
 import asyncio
 import logging
 import shlex
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
 
 from diavlos.concurrency import settled
 from diavlos.exceptions import (
+    CleanupFailure,
     MountCleanupError,
     MountConfigurationError,
     MountRecoveryError,
@@ -27,6 +28,7 @@ from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
+from diavlos.transport.releasing import release_time_limit
 from tests.unit.fakes import cancelled_during, tmux_data
 
 SSHFS_CONFIG = SSHFSConfig(source_host="caller")
@@ -139,6 +141,8 @@ class RecordingProvider(MountProvider):
         self.stopped: list[str] = []
         self.states_at_mount: list[ResourceState] = []
         self.tags_at_mount: list[str | None] = []
+        self.tags_used: list[str | None] = []
+        self.limits_at_unmount: list[float | None] = []
         self.events: list[tuple[str, str]] = []
         self._ambiguous_mounts: set[str] = set()
 
@@ -147,6 +151,7 @@ class RecordingProvider(MountProvider):
 
     async def health(self, mount_path: str, tag: str | None = None) -> MountHealth:
         self.health_paths.append(mount_path)
+        self.tags_used.append(tag)
         self.events.append(("health", mount_path))
         if self._health_barrier is not None:
             # Only a probe that overlaps the others reaches the barrier in time.
@@ -183,6 +188,8 @@ class RecordingProvider(MountProvider):
 
     async def unmount(self, mount_path: str, tag: str) -> None:
         self.events.append(("unmount", mount_path))
+        self.tags_used.append(tag)
+        self.limits_at_unmount.append(release_time_limit(60))
         self.unmounted.append(mount_path)
         if mount_path in self._fail_unmount_paths:
             msg = f"unmount failed for {mount_path}"
@@ -378,7 +385,7 @@ async def test_prepare_rejects_unsafe_target_state(tmp_path: Path, directory_sta
     assert provider.mounted == []
 
 
-@pytest.mark.parametrize("health", [MountHealth.HEALTHY, MountHealth.STALE])
+@pytest.mark.parametrize("health", [MountHealth.HEALTHY, MountHealth.STALE, MountHealth.FOREIGN])
 async def test_prepare_rejects_occupied_mountpoint(tmp_path: Path, health: MountHealth) -> None:
     """Preparation must not adopt or disturb a pre-existing mountpoint."""
     provider = RecordingProvider(health)
@@ -489,8 +496,8 @@ async def test_docker_ambiguous_removal_failure(tmp_path: Path) -> None:
         await manager.prepare([MountSpec("/source", "/target")], staged=True)
 
     assert excinfo.value.cleanup_error is not None
-    assert excinfo.value.cleanup_error.failures[0]["locator"] == handle_root
-    assert excinfo.value.cleanup_error.failures[0]["resource_type"] == "directory"
+    assert excinfo.value.cleanup_error.failures[0].locator == handle_root
+    assert excinfo.value.cleanup_error.failures[0].resource_type == "directory"
     assert persisted_handle_directory(registry)["state"] == ResourceState.ACQUIRING.value
 
 
@@ -549,14 +556,9 @@ async def test_rollback_failure_is_aggregated(tmp_path: Path) -> None:
     assert isinstance(excinfo.value.__cause__, MountSetupError)
     assert excinfo.value.cleanup_error is not None
     assert excinfo.value.cleanup_error.failures == [
-        {
-            "phase": "mount",
-            "resource_type": "sshfs",
-            "locator": "/second",
-            "error": excinfo.value.cleanup_error.failures[0]["error"],
-        }
+        CleanupFailure("mount", "sshfs", "/second", excinfo.value.cleanup_error.failures[0].error)
     ]
-    assert isinstance(excinfo.value.cleanup_error.failures[0]["error"], MountCleanupError)
+    assert isinstance(excinfo.value.cleanup_error.failures[0].error, MountCleanupError)
     assert provider.unmounted == ["/second", "/first"]
 
 
@@ -625,10 +627,11 @@ async def test_reconcile_gives_up_unended_add(tmp_path: Path, health: MountHealt
     assert transport.removed == ([] if health is MountHealth.FOREIGN else ["/target"])
 
 
-async def test_reconcile_refuses_unowned_mount(tmp_path: Path) -> None:
-    """A healthy mount must not be adopted from a state that never owns it."""
+@pytest.mark.parametrize("health", [MountHealth.HEALTHY, MountHealth.STALE])
+async def test_reconcile_refuses_unowned_mount(tmp_path: Path, health: MountHealth) -> None:
+    """A mount must not be adopted from a state that never owns it."""
     mounts = resolved("/target", state=ResourceState.RELEASED)
-    provider = RecordingProvider(MountHealth.HEALTHY)
+    provider = RecordingProvider(health)
     manager, _, registry = make_manager(tmp_path, provider)
     seed_mounts(registry, mounts)
 
@@ -760,11 +763,7 @@ async def test_release_in_reverse_order(
         await manager.release_all()
 
     assert provider.unmounted == ["/third", "/second", "/first"]
-    assert [failure["locator"] for failure in excinfo.value.failures] == ["/third", "/first"]
-    assert all(
-        set(failure) == {"phase", "resource_type", "locator", "error"}
-        for failure in excinfo.value.failures
-    )
+    assert [failure.locator for failure in excinfo.value.failures] == ["/third", "/first"]
     assert [mount.state for mount in persisted_mounts(registry)] == [
         ResourceState.OWNED,
         ResourceState.RELEASED,
@@ -845,7 +844,7 @@ async def test_release_keeps_rmdir_failure(tmp_path: Path) -> None:
     with pytest.raises(MountCleanupError) as excinfo:
         await manager.release_all()
 
-    assert excinfo.value.failures[0]["locator"] == "/target"
+    assert excinfo.value.failures[0].locator == "/target"
     assert "__DIAVLOS_DIRECTORY_" in transport.commands[0]
     assert transport.commands[1] == "rmdir -- /target"
     assert persisted_mounts(registry)[0].state is ResourceState.OWNED
@@ -953,8 +952,8 @@ async def test_release_handle_directory_failure(tmp_path: Path) -> None:
         await manager.release_all()
 
     assert transport.removed == [f"{handle_root}/{TAGS[0]}", handle_root]
-    assert excinfo.value.failures[-1]["locator"] == handle_root
-    assert excinfo.value.failures[-1]["resource_type"] == "directory"
+    assert excinfo.value.failures[-1].locator == handle_root
+    assert excinfo.value.failures[-1].resource_type == "directory"
     assert persisted_mounts(registry)[0].state is ResourceState.RELEASED
     assert persisted_handle_directory(registry)["state"] == ResourceState.OWNED.value
 
@@ -1187,7 +1186,7 @@ async def test_remove_failure_keeps_record(tmp_path: Path) -> None:
     with pytest.raises(MountCleanupError, match="could not be released") as caught:
         await manager.remove("/first")
 
-    assert caught.value.failures[0]["locator"] == "/first"
+    assert caught.value.failures[0].locator == "/first"
     assert persisted_mounts(registry) == mounts
 
 
@@ -1235,9 +1234,10 @@ async def test_add_requires_configuration(tmp_path: Path) -> None:
 async def test_add_rejects_other_configuration(
     tmp_path: Path,
 ) -> None:
-    """Add rejects a configuration that differs from the recorded one."""
+    """Add rejects a configuration that differs from the one the mounts use."""
     manager, transport, registry = make_manager(tmp_path, RecordingProvider())
     registry.update_session_data("handle", {"mount_config": SSHFS_CONFIG.to_dict()})
+    seed_mounts(registry, resolved("/first"))
 
     with pytest.raises(MountConfigurationError, match="different SSHFSConfig"):
         await manager.add([MountSpec("/source", "/target")], SSHFSConfig(source_host="elsewhere"))
@@ -1289,6 +1289,31 @@ async def test_prepare_creates_late_directory(tmp_path: Path) -> None:
         "path": "/tmp/diavlos-session-handle/mounts/late",
         "state": "owned",
     }
+
+
+async def test_failed_late_directory_is_released(tmp_path: Path) -> None:
+    """Its result can be lost, so the record must name it before it is made."""
+    late = "/tmp/diavlos-session-handle/mounts/late"
+    manager, transport, registry = make_manager(
+        tmp_path,
+        RecordingProvider(),
+        ["absent", "empty", "empty"],
+        fail_mkdir_paths=frozenset({late}),
+    )
+    transitions: list[str] = []
+
+    def watch(data: Mapping[str, Any]) -> None:
+        recorded = data["sessions"]["handle"]["data"].get("mount_late_directory")
+        if recorded is not None and recorded["state"] not in transitions:
+            transitions.append(recorded["state"])
+
+    registry._on_change = watch
+
+    with pytest.raises(MountSetupError):
+        await manager.prepare([], staged=True, late=True)
+
+    assert transport.removed == [late, "/tmp/diavlos-session-handle/mounts"]
+    assert transitions == ["acquiring", "released"]
 
 
 async def test_prepare_rejects_late_directory(
@@ -1627,3 +1652,119 @@ async def test_abandoned_mount_stays_recorded(
     assert provider.unmounted == []
     assert [mount.state for mount in persisted_mounts(registry)] == [ResourceState.ACQUIRING]
     assert "may still be made" in caplog.text
+
+
+async def test_add_after_failed_first_mount(tmp_path: Path) -> None:
+    """A mistake in the configuration must not stay with the session for life."""
+    provider = RecordingProvider(fail_mount_index=0)
+    manager, _, registry = make_manager(tmp_path, provider, ["empty", "empty"])
+    spec = MountSpec("/source", "/target")
+    with pytest.raises(MountSetupError):
+        await manager.add([spec], SSHFSConfig("typo"))
+
+    provider._fail_mount_index = None
+    await manager.add([spec], SSHFS_CONFIG)
+
+    assert provider.capability_checks == 2
+
+    assert [mount.state for mount in persisted_mounts(registry)] == [ResourceState.OWNED]
+    record = registry.get_session("handle")
+    assert record is not None
+    assert record["data"]["mount_config"] == SSHFS_CONFIG.to_dict()
+
+
+def test_provider_follows_configuration(tmp_path: Path) -> None:
+    """Another manager of the session can have recorded a new configuration."""
+    registry = make_registry(tmp_path)
+    manager = MountManager(MagicMock(spec=Transport), registry, "handle")
+    providers = []
+    for config in (SSHFSConfig("typo"), SSHFS_CONFIG, SSHFS_CONFIG):
+        registry.update_session_data("handle", {"mount_config": config.to_dict()})
+        providers.append(manager._mount_provider())
+
+    assert [provider._config for provider in providers] == [
+        SSHFSConfig("typo"),
+        SSHFS_CONFIG,
+        SSHFS_CONFIG,
+    ]
+    assert providers[1] is providers[2]
+
+
+async def test_rollback_that_cannot_be_recorded(tmp_path: Path) -> None:
+    """The error of the registry must not hide why the setup failed, or what is left."""
+    provider = RecordingProvider(fail_mount_index=1, fail_unmount_paths=frozenset({"/first"}))
+    manager, _, registry = make_manager(tmp_path, provider, ["empty", "empty"])
+    mount = provider.mount
+
+    async def mount_until_the_disk_is_full(resolved_mount: ResolvedMount) -> None:
+        if provider.mounted:
+            registry._on_change = MagicMock(side_effect=OSError("disk full"))
+        await mount(resolved_mount)
+
+    provider.mount = mount_until_the_disk_is_full  # type: ignore[method-assign]
+
+    with pytest.raises(MountSetupError, match="mount failed for /second") as caught:
+        await manager.add([MountSpec("/a", "/first"), MountSpec("/b", "/second")], SSHFS_CONFIG)
+
+    assert caught.value.cleanup_error is not None
+    failures = caught.value.cleanup_error.failures
+    assert ("mount", "/first") in [(failure.phase, failure.locator) for failure in failures]
+    assert isinstance(failures[-1].error, OSError)
+    assert failures[-1].phase == "registry"
+
+
+@pytest.mark.parametrize("operation", ["prepare", "add", "reconcile", "release_all", "remove"])
+async def test_waits_for_resource_lock(tmp_path: Path, operation: str) -> None:
+    """Another manager of the session must not change the record at the same time."""
+    provider = RecordingProvider(MountHealth.HEALTHY)
+    manager, transport, registry = make_manager(tmp_path, provider, ["empty"])
+    registry.update_session_data("handle", {"mount_config": SSHFS_CONFIG.to_dict()})
+    mounts = [] if operation == "prepare" else resolved("/first")
+    seed_mounts(registry, mounts)
+    spec = MountSpec("/source", "/second")
+    calls = {
+        "prepare": lambda: manager.prepare([spec], staged=False),
+        "add": lambda: manager.add([spec]),
+        "remove": lambda: manager.remove("/first"),
+    }
+    # A new target must be free of mounts.
+    provider._health = [MountHealth.ABSENT] if operation in {"prepare", "add"} else None
+
+    async with registry.resource_lock("handle"):
+        running = asyncio.create_task(calls.get(operation, getattr(manager, operation))())
+        await asyncio.sleep(0.01)
+        assert (provider.events, provider.capability_checks, transport.commands) == ([], 0, [])
+        assert persisted_mounts(registry) == mounts
+    await running
+
+    assert provider.events != []
+
+
+@pytest.mark.parametrize("operation", ["reconcile", "release_all"])
+async def test_acts_on_recorded_tag(tmp_path: Path, operation: str) -> None:
+    """Without the tag, a mount that replaced the recorded one would be unmounted."""
+    provider = RecordingProvider(MountHealth.STALE)
+    manager, _, registry = make_manager(tmp_path, provider, ["empty"])
+    mounts = resolved("/target", state=ResourceState.RESTORING)
+    seed_mounts(registry, mounts)
+
+    await getattr(manager, operation)()
+
+    assert provider.unmounted == ["/target"]
+    assert provider.tags_used == [mounts[0].tag] * 3
+
+
+@pytest.mark.parametrize("operation", ["add", "remove"])
+async def test_release_time_is_limited(tmp_path: Path, operation: str) -> None:
+    """On a host that stopped answering, a release must fail and keep its record."""
+    provider = RecordingProvider(fail_mount_index=1)
+    manager, _, registry = make_manager(tmp_path, provider, ["empty", "empty"])
+    if operation == "add":
+        with pytest.raises(MountSetupError):
+            await manager.add([MountSpec("/a", "/first"), MountSpec("/b", "/second")], SSHFS_CONFIG)
+    else:
+        provider._default_health = MountHealth.HEALTHY
+        seed_mounts(registry, resolved("/first"))
+        await manager.remove("/first")
+
+    assert provider.limits_at_unmount == [60]

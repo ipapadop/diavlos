@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for destination directory inspection, creation, and removal on a real shell."""
 
+import asyncio
 import stat
 from pathlib import Path
 
 import pytest
 
-from diavlos.exceptions import MountCleanupError, MountSetupError
+from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
 from diavlos.mount.directories import DirectoryState, MountDirectories
 from diavlos.transport import LocalTransport
 
@@ -69,3 +70,13 @@ async def test_directory_needs_verified_root() -> None:
     check, _, mkdir = transport.command.rpartition(" && ")
     assert "/tmp/diavlos-session-handle" in check
     assert mkdir == "mkdir -m 0700 -- /tmp/diavlos-session-handle/mounts"
+
+
+async def test_inspection_is_limited(directories: MountDirectories, monkeypatch) -> None:
+    """An inspection blocks on a mount whose source host no longer answers."""
+    monkeypatch.setattr(MountDirectories, "_PROBE_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(MountDirectories, "_state_command", lambda _self, _path: "sleep 30")
+
+    async with asyncio.timeout(10):
+        with pytest.raises(TransportError):
+            await directories.state("/target")

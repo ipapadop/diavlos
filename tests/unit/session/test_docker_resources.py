@@ -38,7 +38,7 @@ def _network(host: str | None = "user@host") -> ContainerNetwork:
 
 def _forward(connect_host: str | None = None, *, tunnelled: bool = True) -> ResolvedForward:
     return ResolvedForward(
-        ForwardSpec(80),
+        ForwardSpec(remote_port=80),
         9001,
         "/run/c" if tunnelled else None,
         connect_host=connect_host,
@@ -55,7 +55,7 @@ async def test_late_forward() -> None:
 
 
 async def test_reverse_forward() -> None:
-    forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c")
+    forward = ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 40621, "/run/c")
 
     assert (await _network().connect_reverse([forward]))[0].remote_host == "172.17.0.1"
 

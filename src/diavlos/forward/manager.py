@@ -89,7 +89,7 @@ class ForwardManager(TunnelManager[ResolvedForward]):
         directory = self._control_directory()
 
         resolved: list[ResolvedForward] = []
-        chosen = set(taken)
+        chosen = taken | {spec.local_port for spec in wanted if spec.local_port is not None}
         for spec, want in zip(specs, wanted, strict=True):
             local_port = want.local_port if want.local_port is not None else _free_port(chosen)
             chosen.add(local_port)

@@ -146,3 +146,14 @@ def test_manifest_rejects_non_string_paths(tmp_path, mapping) -> None:
 
     with pytest.raises(ValueError, match="must have string 'src' and 'dest' values"):
         resolve_manifest(manifest_path, None, {})
+
+
+@pytest.mark.parametrize("src", ["", "$DIAVLOS_TEST_EMPTY", "{empty}"])
+def test_manifest_rejects_empty_source(tmp_path, monkeypatch: pytest.MonkeyPatch, src: str) -> None:
+    """An empty source would copy the whole directory of the manifest."""
+    monkeypatch.setenv("DIAVLOS_TEST_EMPTY", "")
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps([{"src": src, "dest": "/x"}]))
+
+    with pytest.raises(ValueError, match="empty 'src'"):
+        resolve_manifest(manifest_path, None, {"empty": ""})

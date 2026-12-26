@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fakes shared by the session tests."""
 
+import base64
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -106,7 +107,8 @@ def spooling_transport(exit_code: str = "0", stdout: str = "", stderr: str = "")
         sentinel = re.search(r"__DIAVLOS_EXEC_[0-9a-f]{32}__", rendered)
         assert sentinel is not None
         marker = sentinel.group()
-        return f"{marker}{exit_code}{marker}{stdout}{marker}{stderr}"
+        out, err = (base64.b64encode(text.encode()).decode() for text in (stdout, stderr))
+        return f"{marker}{exit_code}{marker}{out}{marker}{err}"
 
     transport.run.side_effect = run
     return transport

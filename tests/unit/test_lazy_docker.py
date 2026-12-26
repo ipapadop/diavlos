@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 import subprocess
 import sys
+import threading
 
 import pytest
+
+from diavlos import Session, SessionFactory, SessionType
 
 
 def _run(code: str) -> str:
@@ -31,19 +34,37 @@ def test_import_does_not_load_the_docker_sdk() -> None:
 def test_factory_loads_docker() -> None:
     """Looking up the Docker type imports and registers its session class."""
     code = (
+        "import asyncio\n"
         "from diavlos import SessionFactory, SessionType\n"
         "from diavlos.session.docker_session import DockerSession\n"
-        "assert SessionFactory._get_session_class(SessionType.DOCKER) is DockerSession\n"
+        "cls = asyncio.run(SessionFactory._get_session_class(SessionType.DOCKER))\n"
+        "assert cls is DockerSession\n"
         "print('ok')"
     )
     lookup_first = (
+        "import asyncio\n"
         "from diavlos import SessionFactory, SessionType\n"
-        "cls = SessionFactory._get_session_class('docker')\n"
+        "cls = asyncio.run(SessionFactory._get_session_class('docker'))\n"
         "print(cls.__module__)"
     )
 
     assert _run(code) == "ok"
     assert _run(lookup_first) == "diavlos.session.docker_session"
+
+
+async def test_factory_loads_docker_in_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The import takes long enough to hold up the other sessions of the event loop."""
+    importing: list[threading.Thread] = []
+    monkeypatch.setattr(SessionFactory, "_session_classes", {})
+
+    def import_module(_name: str) -> None:
+        importing.append(threading.current_thread())
+        SessionFactory._session_classes[SessionType.DOCKER] = Session
+
+    monkeypatch.setattr("importlib.import_module", import_module)
+
+    assert await SessionFactory._get_session_class(SessionType.DOCKER) is Session
+    assert importing != [threading.main_thread()]
 
 
 @pytest.mark.parametrize(

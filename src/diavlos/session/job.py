@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from diavlos.command import CommandResult
-from diavlos.concurrency import map_bounded, settled
+from diavlos.concurrency import map_bounded, settled, within
 from diavlos.exceptions import (
     SessionExecutionError,
     SessionStateError,
@@ -33,6 +33,7 @@ from diavlos.session.job_files import (
     remove_command,
     validate_job_id,
 )
+from diavlos.session.spool import call_limit
 from diavlos.transport.releasing import releasing
 
 logger = logging.getLogger(__name__)
@@ -231,7 +232,7 @@ class Job:
 
         Args:
             timeout: The number of seconds to wait for the job to end, or `None` to wait
-                indefinitely.
+                indefinitely. Reading the output of a job that has ended isn't limited.
 
         Returns:
             The exit code and the output of the command.
@@ -245,11 +246,17 @@ class Job:
         """
         deadline = None if timeout is None else time.monotonic() + timeout
         interval = _MIN_POLL_SECONDS
-        while not (probe := await self._probe()).ended:
+        late = SessionTimeoutError(f"Job {self.id} did not end within {timeout} seconds")
+        while True:
+            try:
+                probe = await within(self._probe(), call_limit(deadline))
+            except TimeoutError:
+                raise late from None
+            if probe.ended:
+                break
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
-                msg = f"Job {self.id} did not end within {timeout} seconds"
-                raise SessionTimeoutError(msg)
+                raise late
             await asyncio.sleep(interval if remaining is None else min(interval, remaining))
             interval = min(interval * 2, _MAX_POLL_SECONDS)
         if probe.status is JobStatus.CANCELLED:

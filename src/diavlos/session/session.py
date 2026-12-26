@@ -252,7 +252,8 @@ class Session(ABC):
         Raises:
             ValueError: If `cwd` isn't absolute, or `env` has an invalid variable name.
             SessionStateError: If the session isn't active, for example because it was terminated.
-            SessionExecutionError: If the backend has no jobs, or a Docker session can't start one.
+            SessionExecutionError: If the backend has no jobs, a Docker session can't start one, or
+                a tmux or dtach session ends before it takes the job.
             TransportError: If the job can't be written, or handed to the session's shell.
         """
         validate_command_scope(cwd, env)

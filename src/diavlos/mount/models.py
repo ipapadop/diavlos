@@ -10,8 +10,13 @@ from pathlib import PurePosixPath
 from typing import ClassVar, cast
 
 from diavlos.exceptions import MountConfigurationError
-from diavlos.registry.resources import ResourceState
+from diavlos.registry.resources import ResourceState, require_fields
 from diavlos.transport.ssh_transport import validate_host
+
+
+def _is_absolute(value: object) -> bool:
+    """Return whether a value is a string that holds an absolute POSIX path."""
+    return isinstance(value, str) and PurePosixPath(value).is_absolute()
 
 
 class MountAccess(StrEnum):
@@ -53,12 +58,13 @@ class MountSpec:
         """Validate absolute source and target paths and normalize access.
 
         Raises:
-            MountConfigurationError: If a path isn't absolute.
+            MountConfigurationError: If a path isn't a string, isn't absolute, or starts with `//`.
             ValueError: If `access` isn't a `MountAccess` value.
         """
         object.__setattr__(self, "access", MountAccess(self.access))
         for name, value in (("source_path", self.source_path), ("target_path", self.target_path)):
-            if not PurePosixPath(value).is_absolute():
+            # POSIX keeps `//` apart from `/`, so `//w` and `/w` would look like two targets.
+            if not _is_absolute(value) or value.startswith("//"):
                 msg = f"{name} must be an absolute POSIX path: {value!r}"
                 raise MountConfigurationError(msg)
 
@@ -155,7 +161,7 @@ class SSHFSConfig:
         ):
             if value is None:
                 continue
-            if not PurePosixPath(value).is_absolute():
+            if not _is_absolute(value):
                 msg = f"{name} must be an absolute POSIX path: {value!r}"
                 raise MountConfigurationError(msg)
             if self._UNSAFE_PATH_PATTERN.search(value):
@@ -189,20 +195,21 @@ class SSHFSConfig:
         """Restore SSHFS configuration from its serialized representation.
 
         Args:
-            data: The serialized SSHFS configuration. Only `source_host` is required; any other
-                absent field takes its default.
+            data: The serialized SSHFS configuration.
 
         Returns:
             The restored SSHFS configuration.
 
         Raises:
-            MountConfigurationError: If `source_host` is missing or any field is invalid.
+            MountConfigurationError: If a field is missing or invalid.
         """
-        source_host = data.get("source_host")
-        port = data.get("port", 22)
-        identity_file = data.get("identity_file")
-        known_hosts_file = data.get("known_hosts_file")
-        options = data.get("options", [])
+        fields = ("source_host", "port", "identity_file", "known_hosts_file", "options")
+        require_fields(data, fields, "SSHFSConfig", MountConfigurationError)
+        source_host = data["source_host"]
+        port = data["port"]
+        identity_file = data["identity_file"]
+        known_hosts_file = data["known_hosts_file"]
+        options = data["options"]
 
         if not isinstance(source_host, str):
             msg = "source_host must be a string"
@@ -308,25 +315,22 @@ class ResolvedMount:
         """Restore a resolved mount from its serialized representation.
 
         Args:
-            data: The serialized resolved mount. `spec`, `host_path`, and `tag` are required; any
-                other absent field takes its default.
+            data: The serialized resolved mount.
 
         Returns:
             The restored resolved mount.
 
         Raises:
-            MountConfigurationError: If a required field is missing or any field is invalid.
+            MountConfigurationError: If a field is missing or invalid.
         """
-        try:
-            spec_data = data["spec"]
-        except KeyError as exc:
-            msg = "Serialized resolved mount is missing its mount specification"
-            raise MountConfigurationError(msg) from exc
-        host_path = data.get("host_path")
-        provider_type = data.get("provider_type", "sshfs")
-        state = data.get("state", ResourceState.PLANNED.value)
-        directory_created = data.get("directory_created", False)
-        tag = data.get("tag")
+        fields = ("spec", "host_path", "provider_type", "state", "directory_created", "tag")
+        require_fields(data, fields, "resolved mount", MountConfigurationError)
+        spec_data = data["spec"]
+        host_path = data["host_path"]
+        provider_type = data["provider_type"]
+        state = data["state"]
+        directory_created = data["directory_created"]
+        tag = data["tag"]
 
         if not isinstance(spec_data, Mapping):
             msg = "spec must be a serialized mount specification"

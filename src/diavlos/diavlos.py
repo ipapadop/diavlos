@@ -91,9 +91,13 @@ class Diavlos:
             registry: An optional session registry. Defaults to a new, empty in-memory
                 `SessionRegistry` that isn't persisted.
             host: The host string, such as `user@address`, that `create_session()` uses when the
-                caller gives none. `None` means the local machine. It must be the host that the
-                transport reaches, which isn't checked.
+                caller gives none. Defaults to the host of an `SSHTransport`, and to `None`, the
+                local machine, for any other transport. It must be the host that the transport
+                reaches, which isn't checked.
         """
+        if host is None and isinstance(transport, SSHTransport):
+            # A session recorded as local would look vanished to a `Diavlos` of this machine.
+            host = transport.host
         self.host = host
         self.transport = transport
         self.registry = registry if registry is not None else SessionRegistry()

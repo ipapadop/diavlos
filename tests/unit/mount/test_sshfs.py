@@ -2,6 +2,7 @@
 """Tests for destination-host SSHFS mount operations."""
 
 import logging
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -469,31 +470,36 @@ def test_state_command_output(
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_stop_ends_own_processes(shell: str) -> None:
+def test_stop_ends_own_processes(tmp_path: Path, shell: str) -> None:
     """Even one that ignores SIGTERM: left running, it could still make the mount."""
+    # Of this run only: the command ends the processes of any test run on this machine.
+    tag, other_tag = ResolvedMount.new_tag(), ResolvedMount.new_tag()
 
-    def start(script: str, name: str, tag: str) -> subprocess.Popen[bytes]:
+    # A shell that the kernel knows as ssh, which can carry the commands of other sessions.
+    ssh = shutil.copy(Path("/bin/sh").resolve(), tmp_path / "ssh")
+
+    def start(script: str, name: str, tag: str, sh: str = "sh") -> subprocess.Popen[bytes]:
         process = subprocess.Popen(
-            ["sh", "-c", f"{script}; echo; while :; do sleep 0.05; done", name, f"fsname={tag}"],
+            [sh, "-c", f"{script}; echo; while :; do sleep 0.05; done", name, f"fsname={tag}"],
             stdout=subprocess.PIPE,
         )
         assert process.stdout is not None
         process.stdout.readline()
         return process
 
-    stopped = [start("trap '' TERM", "sshfs", TAG), start(":", "sshfs", TAG)]
-    other = start(":", "sshfs", OTHER_TAG)
+    stopped = [start("trap '' TERM", "sshfs", tag), start(":", "sshfs", tag)]
+    others = [start(":", "sshfs", other_tag), start(":", "sshfs", tag, str(ssh))]
     try:
         result = subprocess.run(
-            [shell, "-c", SSHFSProvider(MagicMock(spec=Transport))._stop_command(TAG)],
+            [shell, "-c", SSHFSProvider(MagicMock(spec=Transport))._stop_command(tag)],
             check=False,
             timeout=20,
         )
 
         assert result.returncode == 0
         assert [process.wait(5) for process in stopped] == [-signal.SIGKILL, -signal.SIGTERM]
-        assert other.poll() is None
+        assert [process.poll() for process in others] == [None, None]
     finally:
-        for process in [*stopped, other]:
+        for process in [*stopped, *others]:
             process.kill()
             process.communicate()

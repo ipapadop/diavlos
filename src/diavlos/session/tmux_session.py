@@ -190,9 +190,13 @@ class TmuxSession(SpooledSession):
 
         Returns:
             A confirmation message.
+
+        Raises:
+            SessionExecutionError: If the session ends before it takes the command.
+            TransportError: If the command can't be sent.
         """
         logger.debug("Sending a command to session %r", self.handle_id)
-        await self._send_line(command)
+        await self._deliver(command)
         return f"Command sent to tmux session: {self.session_name}"
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:

@@ -17,6 +17,7 @@ import asyncio
 import logging
 import os
 import shlex
+import socket
 import stat
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
@@ -25,11 +26,11 @@ from typing import ClassVar, Generic, Protocol, Self, TypeVar
 
 from diavlos.concurrency import map_bounded, settled
 from diavlos.exceptions import (
+    CleanupFailure,
     ForwardCleanupError,
     ForwardConfigurationError,
     ForwardSetupError,
     TransportError,
-    cleanup_failure,
 )
 from diavlos.forward.models import ForwardHealth
 from diavlos.registry import SessionRegistry
@@ -583,7 +584,7 @@ class TunnelManager(ABC, Generic[_T]):
             )
             raise ForwardConfigurationError(msg)
 
-    async def _release(self, current: list[_T], indices: Iterable[int]) -> list[dict[str, object]]:
+    async def _release(self, current: list[_T], indices: Iterable[int]) -> list[CleanupFailure]:
         """Close the chosen tunnels, recording each one released as it closes.
 
         Args:
@@ -593,7 +594,7 @@ class TunnelManager(ABC, Generic[_T]):
         Returns:
             A failure record for each tunnel that couldn't be closed.
         """
-        failures: list[dict[str, object]] = []
+        failures: list[CleanupFailure] = []
         for index in indices:
             tunnel = current[index]
             if not (tunnel.tunnelled and tunnel.state.needs_release):
@@ -603,7 +604,7 @@ class TunnelManager(ABC, Generic[_T]):
                 await self._close(tunnel)
             except Exception as exc:
                 failures.append(
-                    cleanup_failure(
+                    CleanupFailure(
                         self._resource_type, self._resource_type, str(tunnel.local_port), exc
                     )
                 )
@@ -649,12 +650,17 @@ class TunnelManager(ABC, Generic[_T]):
             ForwardConfigurationError: If something other than a socket of this user is
                 at the control path.
             ForwardSetupError: If ssh could read the session's host as something else.
-            TransportError: If the master answers but doesn't accept the exit request.
+            TransportError: If the master can't be checked although it still runs, or doesn't
+                accept the exit request.
         """
         path = tunnel.control_path
         # Checked first: a master isn't asked to exit through anything but its own socket.
         present = _own_socket_at(path)
         if await self._health_of(tunnel) is ForwardHealth.ABSENT:
+            if present and _answers(path):
+                # Without its socket, nothing could close the master any more.
+                msg = f"The SSH master at {path!r} still runs, but ssh can't check it"
+                raise TransportError(msg)
             # Nothing is listening on the control socket, so there is no master to ask.
             if present:
                 # One local system call; a worker thread would cost more than it frees.
@@ -789,7 +795,7 @@ class TunnelManager(ABC, Generic[_T]):
         # The tunnel that failed is released rather than assumed absent: an `ssh -f` that
         # reports failure isn't proof that no master survived it.
         current = [*existing, *established, failed.in_state(ResourceState.ACQUIRING)]
-        failures: list[dict[str, object]] = []
+        failures: list[CleanupFailure] = []
         outcome = ""
         try:
             # One call for each tunnel, so an error keeps the failures found before it.
@@ -815,9 +821,9 @@ class TunnelManager(ABC, Generic[_T]):
                 "Session %r: could not close the %s of local port %s during rollback%s: %s",
                 self.handle_id,
                 self._noun,
-                failure["locator"],
+                failure.locator,
                 outcome,
-                type(failure["error"]).__name__,
+                type(failure.error).__name__,
             )
 
 
@@ -840,4 +846,27 @@ def _own_socket_at(path: str) -> bool:
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
         msg = f"Control path {path!r} is not a socket of this user, so it is left alone"
         raise ForwardConfigurationError(msg)
+    return True
+
+
+def _answers(path: str) -> bool:
+    """Return whether a process listens on a control socket.
+
+    A failed `ssh -O check` doesn't tell: ssh also fails if it can't run.
+
+    Args:
+        path: A control socket path.
+
+    Returns:
+        `False` if the socket is gone, or no process listens on it; `True` otherwise.
+    """
+    with socket.socket(socket.AF_UNIX) as client:
+        # A listener whose queue is full fails the call at once, and still listens.
+        client.settimeout(0)
+        try:
+            client.connect(path)
+        except (ConnectionRefusedError, FileNotFoundError):
+            return False
+        except OSError:
+            return True
     return True

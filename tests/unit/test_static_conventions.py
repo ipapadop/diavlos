@@ -44,6 +44,21 @@ def test_no_type_checking_blocks() -> None:
     assert violations == []
 
 
+def test_lazy_exports_are_hidden_from_checkers() -> None:
+    """A module `__getattr__` that a checker sees makes every misspelled name exist."""
+    for path in LAZY_EXPORTERS:
+        tree = ast.parse((SRC_ROOT.parents[1] / path).read_text(encoding="utf-8"))
+        guarded = [
+            node.name
+            for block in tree.body
+            if isinstance(block, ast.If) and ast.unparse(block.test) == "not TYPE_CHECKING"
+            for node in block.body
+            if isinstance(node, ast.FunctionDef)
+        ]
+
+        assert guarded == ["__getattr__"], path
+
+
 def test_type_checking_detection(tmp_path) -> None:
     """The check sees `typing.TYPE_CHECKING` as well as a direct import of it."""
     sources = [

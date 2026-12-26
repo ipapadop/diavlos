@@ -22,21 +22,23 @@ __all__: list[str] = [
 ]
 
 
-def __getattr__(name: str) -> Any:
-    """Import `DockerRuntime` on first use, so importing the package skips the Docker SDK.
+if not TYPE_CHECKING:
+    # Hidden from checkers, for which it would make every name exist.
+    def __getattr__(name: str) -> Any:
+        """Import `DockerRuntime` on first use, so importing the package skips the Docker SDK.
 
-    Args:
-        name: The attribute looked up on the package.
+        Args:
+            name: The attribute looked up on the package.
 
-    Returns:
-        The Docker runtime class.
+        Returns:
+            The Docker runtime class.
 
-    Raises:
-        AttributeError: For any other name.
-    """
-    if name == "DockerRuntime":
-        from .docker import DockerRuntime  # noqa: PLC0415
+        Raises:
+            AttributeError: For any other name.
+        """
+        if name == "DockerRuntime":
+            from .docker import DockerRuntime  # noqa: PLC0415
 
-        return DockerRuntime
-    msg = f"module {__name__!r} has no attribute {name!r}"
-    raise AttributeError(msg)
+            return DockerRuntime
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)

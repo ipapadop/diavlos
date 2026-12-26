@@ -33,7 +33,7 @@ class LocalTransport(Transport):
             The standard output of the command.
 
         Raises:
-            TransportError: If the command exits with a nonzero status.
+            TransportError: If the command exits with a nonzero status, or can't be started.
         """
         try:
             result = await run_process(
@@ -43,8 +43,9 @@ class LocalTransport(Transport):
                 # The shell isn't the command: killing it alone would leave the command.
                 group=True,
             )
-        except subprocess.CalledProcessError as e:
-            msg = f"Local command failed: {e.stderr}"
+        except (subprocess.CalledProcessError, OSError) as e:
+            reason = e.stderr if isinstance(e, subprocess.CalledProcessError) else e
+            msg = f"Local command failed: {reason}"
             raise TransportError(msg) from e
         else:
             return result.stdout
@@ -61,12 +62,12 @@ class LocalTransport(Transport):
             command: The command to run.
 
         Raises:
-            TransportError: If the command exits with a nonzero status.
+            TransportError: If the command exits with a nonzero status, or can't be started.
         """
         try:
             # Not in a process group of its own, which wouldn't be in the foreground.
             await run_process(self._resolve(command), check=True)
-        except subprocess.CalledProcessError as e:
+        except (subprocess.CalledProcessError, OSError) as e:
             msg = f"Local interactive session failed: {e}"
             raise TransportError(msg) from e
 

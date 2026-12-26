@@ -230,7 +230,9 @@ async def test_docker_loopback_fails(monkeypatch: pytest.MonkeyPatch, runner: Ma
 
 async def test_gateway_listener() -> None:
     """`require_gateway_listener` accepts a listener on the gateway."""
-    forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c", remote_host=GATEWAY)
+    forward = ResolvedReverseForward(
+        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host=GATEWAY
+    )
 
     await DockerRuntime.check_reverse_forward(_listening(GATEWAY), forward)
 
@@ -248,7 +250,9 @@ async def test_listener_off_gateway(
     listeners: list[str],
 ) -> None:
     """A wildcard bind would expose the caller's port to the Docker host's whole network."""
-    forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c", remote_host=GATEWAY)
+    forward = ResolvedReverseForward(
+        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host=GATEWAY
+    )
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "".join(
         f"LISTEN 0 128 {address}:40621 0.0.0.0:*\n" for address in listeners
@@ -260,7 +264,9 @@ async def test_listener_off_gateway(
 
 async def test_missing_listener() -> None:
     """`require_gateway_listener` reports a port nothing listens on."""
-    forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c", remote_host=GATEWAY)
+    forward = ResolvedReverseForward(
+        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host=GATEWAY
+    )
     transport = MagicMock(spec=Transport)
     transport.run.return_value = ""
 
@@ -272,7 +278,9 @@ async def test_listener_check_executable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(DockerRuntime, "ss_executable", "/usr/sbin/ss")
-    forward = ResolvedReverseForward(ReverseForwardSpec(1883), 40621, "/run/c", remote_host=GATEWAY)
+    forward = ResolvedReverseForward(
+        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host=GATEWAY
+    )
     transport = MagicMock(spec=Transport)
     transport.run.return_value = f"LISTEN 0 128 {GATEWAY}:40621 0.0.0.0:*\n"
 
@@ -370,7 +378,7 @@ async def test_interrupted_creation_cleanup(
     """A crash after a reverse forward started leaves only the record to find it by."""
     registry = SessionRegistry()
     forward = ResolvedReverseForward(
-        ReverseForwardSpec(1883),
+        ReverseForwardSpec(local_port=1883),
         40621,
         f"/run/diavlos-ssh-{os.getuid()}/rfwd-h-1883",
         ResourceState.OWNED,
@@ -392,7 +400,7 @@ async def test_interrupted_creation_cleanup(
 async def test_bracketed_ipv6_gateway() -> None:
     """`require_gateway_listener` matches an IPv6 gateway ss prints in brackets."""
     forward = ResolvedReverseForward(
-        ReverseForwardSpec(1883), 40621, "/run/c", remote_host="fd00::1"
+        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host="fd00::1"
     )
 
     await DockerRuntime.check_reverse_forward(_listening("[fd00::1]"), forward)

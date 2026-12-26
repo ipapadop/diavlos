@@ -73,7 +73,7 @@ from diavlos import Diavlos, MountAccess, MountSpec, SessionFactory, SessionType
 from diavlos.transport import SSHTransport
 
 host = "user@session-host.example"
-diavlos = Diavlos(SSHTransport(host), SessionFactory(), host=host)
+diavlos = Diavlos(SSHTransport(host), SessionFactory())
 
 mounts = [MountSpec("/srv/source", "/workspace/source")]
 config = SSHFSConfig(
@@ -143,8 +143,8 @@ await session.remove_mount("/workspace/data")
 ```
 
 Only the first mount of a session needs `mount_config`. After that, the session makes every mount
-with the configuration that it recorded. A different configuration raises
-`MountConfigurationError`.
+with the configuration that it recorded. While the session has mounts, a different configuration
+raises `MountConfigurationError`.
 
 An added mount obeys the same rules as a declared mount. Diavlos records each step before it does
 the step. If an addition fails, Diavlos unmounts only what that call mounted. `session.mounts` lists
@@ -423,7 +423,7 @@ refuses it. Release the session as described in
 | `SessionSetupError` | Session creation fails. If a mount failed, a `MountSetupError` is the cause. |
 | `MountRecoveryError` | A rebuild cannot safely verify or restore a mount. |
 | `MountCleanupError` | A mount or directory cannot be released. |
-| `SessionCleanupError` | Cleanup left resources behind. `failures` lists each one. |
+| `SessionCleanupError` | Cleanup left resources behind. `failures` lists each one as a `CleanupFailure`. |
 
 All of them derive from `DiavlosError`.
 

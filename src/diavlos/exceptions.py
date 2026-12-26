@@ -12,26 +12,21 @@ class SyncFailure:
     error: Exception
 
 
-def cleanup_failure(
-    phase: str, resource_type: str, locator: str, error: Exception
-) -> dict[str, object]:
-    """Build one structured record for the `failures` list of a cleanup error.
+@dataclass(frozen=True, slots=True)
+class CleanupFailure:
+    """One resource that a cleanup couldn't release.
 
-    Args:
+    Attributes:
         phase: The cleanup phase that failed.
-        resource_type: The type of resource that couldn't be released.
+        resource_type: The type of the resource.
         locator: The identifier of the resource.
         error: The failure.
-
-    Returns:
-        The structured failure record.
     """
-    return {
-        "phase": phase,
-        "resource_type": resource_type,
-        "locator": locator,
-        "error": error,
-    }
+
+    phase: str
+    resource_type: str
+    locator: str
+    error: Exception
 
 
 class DiavlosError(Exception):
@@ -64,15 +59,19 @@ class MountSetupError(DiavlosError):
 class MountCleanupError(DiavlosError):
     """Raised when a mount can't be released completely."""
 
-    def __init__(self, message: str, failures: list[dict[str, object]]) -> None:
+    def __init__(self, message: str, failures: list[CleanupFailure]) -> None:
         """Initialize an aggregate mount cleanup error.
 
         Args:
             message: The description of the incomplete cleanup.
-            failures: The structured descriptions of individual release failures.
+            failures: The descriptions of individual release failures.
         """
         super().__init__(message)
         self.failures = failures
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle both arguments, because `Exception` keeps only the message."""
+        return type(self), (str(self), self.failures), self.__dict__
 
 
 class MountRecoveryError(DiavlosError):
@@ -94,30 +93,38 @@ class ForwardSetupError(DiavlosError):
 class ForwardCleanupError(DiavlosError):
     """Raised when a port forward can't be released completely."""
 
-    def __init__(self, message: str, failures: list[dict[str, object]]) -> None:
+    def __init__(self, message: str, failures: list[CleanupFailure]) -> None:
         """Initialize an aggregate forward cleanup error.
 
         Args:
             message: The description of the incomplete cleanup.
-            failures: The structured descriptions of individual release failures.
+            failures: The descriptions of individual release failures.
         """
         super().__init__(message)
         self.failures = failures
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle both arguments, because `Exception` keeps only the message."""
+        return type(self), (str(self), self.failures), self.__dict__
 
 
 class SessionCleanupError(DiavlosError):
     """Raised when cleanup leaves one or more session-owned resources behind."""
 
-    def __init__(self, handle_id: str, failures: list[dict[str, object]]) -> None:
+    def __init__(self, handle_id: str, failures: list[CleanupFailure]) -> None:
         """Initialize the error with the session handle and cleanup failures.
 
         Args:
             handle_id: The identifier of the session whose cleanup failed.
-            failures: The structured descriptions of each failed cleanup operation.
+            failures: The descriptions of each failed cleanup operation.
         """
         super().__init__(f"Cleanup failed for session {handle_id!r}")
         self.handle_id = handle_id
         self.failures = failures
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle both arguments, because `Exception` keeps only the message."""
+        return type(self), (self.handle_id, self.failures), self.__dict__
 
 
 class SessionStateError(DiavlosError):
@@ -182,3 +189,7 @@ class BatchSyncError(DiavlosError):
         """
         super().__init__(message)
         self.errors = errors
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle both arguments, because `Exception` keeps only the message."""
+        return type(self), (str(self), self.errors), self.__dict__

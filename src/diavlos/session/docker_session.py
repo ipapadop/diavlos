@@ -726,11 +726,12 @@ class DockerSession(Session):
             TransportError: If staging or either copy fails.
         """
         async with self._host_staging() as host_temp:
-            staged = host_temp / PurePosixPath(remote_path).name
+            name = PurePosixPath(remote_path).name
+            # A path such as `/` or `..` doesn't end in the name of what it leads to.
+            staged = host_temp / (name if name not in {"", ".."} else "content")
 
-            await self._run_docker_cp(
-                host_temp, f"{self.container_id}:{remote_path}", f"{host_temp}/"
-            )
+            # The whole path, because `docker cp` copies only the contents of `<directory>/.`.
+            await self._run_docker_cp(host_temp, f"{self.container_id}:{remote_path}", str(staged))
 
             await self.transport.pull(str(staged), local_path)
 
@@ -748,7 +749,8 @@ class DockerSession(Session):
             The exit code, standard output, and standard error.
 
         Raises:
-            SessionExecutionError: If the Docker daemon can't run the command.
+            SessionExecutionError: If the Docker daemon can't run the command, or reports no exit
+                code.
         """
         failure = f"Could not run a command in container {self.container_id!r}"
         with daemon_errors(SessionExecutionError, failure):
@@ -762,9 +764,10 @@ class DockerSession(Session):
                 environment=None if env is None else dict(env),
             )
         stdout, stderr = cast("tuple[bytes | None, bytes | None]", output)
-        # The daemon reports no status only for a streamed or detached exec, and this is
-        # neither.
-        return CommandResult(command, int(exit_code or 0), _decode(stdout), _decode(stderr))
+        if exit_code is None:
+            msg = f"The Docker daemon reported no exit code for the command: {command}"
+            raise SessionExecutionError(msg)
+        return CommandResult(command, int(exit_code), _decode(stdout), _decode(stderr))
 
     async def _run_docker_cp(self, staging: PurePosixPath, source: str, destination: str) -> None:
         """Run `docker cp` on the Docker host in a way that `_host_staging` can stop.

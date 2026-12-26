@@ -20,8 +20,8 @@ programs of the features that use it.
 |---|---|---|
 | `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`) | `sshd` with the SFTP subsystem |
 | Jobs | | `base64`, `find`, and Linux `/proc`. For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
-| tmux sessions | | `tmux` 2.1 or later, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
-| dtach sessions | | `dtach`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
+| tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
+| dtach sessions | | `dtach`, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
 | Reverse forwards into Docker sessions | | `ss`, and `GatewayPorts clientspecified` in the configuration of `sshd` |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |

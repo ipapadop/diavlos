@@ -288,7 +288,7 @@ class SessionRegistry:
             return
         try:
             self._on_change(self.data)
-        except Exception:
+        except BaseException:
             if snapshot is not None:
                 sessions.clear()
                 sessions.update(snapshot)

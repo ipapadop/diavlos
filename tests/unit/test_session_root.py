@@ -22,11 +22,11 @@ from diavlos.private_directory import private_root_command
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.runtime.dtach import DtachStartCommand
-from diavlos.session import Session, SessionLifecycle
+from diavlos.session import Session
 from diavlos.session_root import SESSION_ROOT_FIELD, SessionRoot, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import SHELLS
+from tests.unit.fakes import SHELLS, make_lifecycle
 
 HANDLE = "handle"
 
@@ -219,11 +219,7 @@ async def test_cleanup_order() -> None:
     events: list[str] = []
     registry = SessionRegistry()
     _seed(registry, state=ResourceState.OWNED)
-    lifecycle = SessionLifecycle(
-        registry,
-        mount_manager=FakeMounts(events),  # type: ignore[arg-type]
-        session_root=FakeRoot(events),  # type: ignore[arg-type]
-    )
+    lifecycle = make_lifecycle(registry, mounts=FakeMounts(events), root=FakeRoot(events))
 
     async def release_runtime() -> None:
         events.append("runtime")
@@ -248,11 +244,7 @@ async def test_cleanup_keeps_used_root(failing: str) -> None:
             raise TransportError(msg)
 
     error = TransportError("unmount failed") if failing == "mounts" else None
-    lifecycle = SessionLifecycle(
-        registry,
-        mount_manager=FakeMounts(events, error),  # type: ignore[arg-type]
-        session_root=FakeRoot(events),  # type: ignore[arg-type]
-    )
+    lifecycle = make_lifecycle(registry, mounts=FakeMounts(events, error), root=FakeRoot(events))
 
     with pytest.raises(SessionCleanupError):
         await lifecycle.terminate(HANDLE, release_runtime)
@@ -268,15 +260,13 @@ async def test_cleanup_reports_unremoved_root(
     registry = SessionRegistry()
     root = await _created_root(local_session_root, registry)
     (root / "mounts" / "0").mkdir(parents=True)
-    lifecycle = SessionLifecycle(
-        registry, session_root=SessionRoot(LocalTransport(), registry, HANDLE)
-    )
+    lifecycle = make_lifecycle(registry, root=SessionRoot(LocalTransport(), registry, HANDLE))
 
     with pytest.raises(SessionCleanupError) as raised:
         await lifecycle.terminate(HANDLE, None)
 
     (failure,) = raised.value.failures
-    assert (failure["phase"], failure["locator"]) == ("session_root", str(root))
+    assert (failure.phase, failure.locator) == ("session_root", str(root))
     assert registry.get_session(HANDLE) is not None
     assert (root / "mounts" / "0").is_dir()
 

@@ -204,6 +204,25 @@ async def test_ssh_rejects_home_paths(mock_run: MagicMock, method: str, remote_p
     mock_run.assert_not_called()
 
 
+@pytest.mark.parametrize("method", ["push", "pull"])
+@patch("diavlos.transport.ssh_transport.run_process")
+async def test_ssh_rejects_empty_local_path(mock_run: MagicMock, method: str) -> None:
+    """`Path("")` is the working directory, which scp would copy as a whole."""
+    transport = SSHTransport(host="remote-host", multiplex=False)
+    paths = ("", "/dst") if method == "push" else ("/src", "")
+
+    with pytest.raises(ValueError, match="Local path must be non-empty"):
+        await getattr(transport, method)(*paths)
+    mock_run.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["run", "interactive"])
+async def test_local_wraps_start_failure(method: str) -> None:
+    """A command that is too long can't be started at all."""
+    with pytest.raises(TransportError, match="Argument list too long"):
+        await getattr(LocalTransport(), method)("true " + "x" * 200_000)
+
+
 @pytest.mark.parametrize(
     ("local_path", "operand"),
     [

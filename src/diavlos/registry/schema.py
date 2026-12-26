@@ -226,7 +226,8 @@ def validate_entry(handle_id: object, entry: object) -> None:
     if entry["schema_version"] != SCHEMA_VERSION:
         msg = f"session {handle_id!r} has unsupported schema_version"
         raise RegistryDataError(msg)
-    if entry["state"] not in set(SessionRecordState):
+    # The type first, because a list or a mapping can't be looked up in a set.
+    if not isinstance(entry["state"], str) or entry["state"] not in set(SessionRecordState):
         msg = f"session {handle_id!r} has unknown state {entry['state']!r}"
         raise RegistryDataError(msg)
     validate_session_data(handle_id, entry["type"], entry["data"])

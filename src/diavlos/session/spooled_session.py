@@ -7,7 +7,7 @@ from diavlos.command import CommandResult, validate_command_scope
 from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session.job import JobHost
 from diavlos.session.job_files import JobPaths, launch_line
-from diavlos.session.spool import run_spooled
+from diavlos.session.spool import run_spooled, send_in_time
 from diavlos.session_root import JOBS_DIRECTORY, session_root_path
 from diavlos.transport import Transport
 
@@ -46,7 +46,9 @@ class _ShellJobHost(JobHost):
 
     async def launch(self, paths: JobPaths) -> None:
         """Have the session's shell start a job; see `JobHost.launch()`."""
-        await self._send(launch_line(paths))
+        await send_in_time(
+            self._send(launch_line(paths)), f"job {paths.directory.name}", self._is_alive
+        )
 
     async def can_start(self, paths: JobPaths) -> bool:  # noqa: ARG002
         """Return whether the session's runtime exists; see `JobHost.can_start()`.
@@ -119,6 +121,17 @@ class SpooledSession(Session):
             The access to the jobs.
         """
         return _ShellJobHost(self.transport, self.handle_id, self._send_line, self._is_alive)
+
+    async def _deliver(self, command: str) -> None:
+        """Hand a command to the session's shell, unless the session has ended.
+
+        Args:
+            command: The command to send.
+
+        Raises:
+            SessionExecutionError: If the session ends before it takes the command.
+        """
+        await send_in_time(self._send_line(command), f"the command: {command}", self._is_alive)
 
     async def _is_alive(self) -> bool:
         """Return whether the session's runtime can still answer."""

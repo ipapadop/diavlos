@@ -4,9 +4,11 @@
 import asyncio
 import logging
 import os
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Generator, Sequence
@@ -443,7 +445,17 @@ async def test_upload_staging() -> None:
     transport.run.assert_any_call(_removal_command(staging))
 
 
-async def test_download_staging() -> None:
+@pytest.mark.parametrize(
+    ("remote_path", "name"),
+    [
+        ("/workspace/result.txt", "result.txt"),
+        ("/workspace/.", "workspace"),
+        ("/workspace/..", "content"),
+        ("/", "content"),
+    ],
+)
+async def test_download_staging(remote_path: str, name: str) -> None:
+    """The staged copy has a name of its own, also if the path doesn't end in one."""
     transport = MagicMock(spec=Transport)
     session = DockerSession(
         transport=transport,
@@ -456,11 +468,11 @@ async def test_download_staging() -> None:
     )
 
     with _fixed_staging() as staging:
-        await session.sync_remote_to_local("/workspace/result.txt", "/work/")
+        await session.sync_remote_to_local(remote_path, "/work/")
 
     transport.run.assert_any_call(_staging_command(staging))
-    transport.run.assert_any_call(f"docker cp container-id:/workspace/result.txt {staging}/")
-    transport.pull.assert_called_once_with(f"{staging}/result.txt", "/work/")
+    transport.run.assert_any_call(f"docker cp container-id:{remote_path} {staging}/{name}")
+    transport.pull.assert_called_once_with(f"{staging}/{name}", "/work/")
     transport.run.assert_any_call(_removal_command(staging))
 
 
@@ -1019,6 +1031,15 @@ async def test_exec_cmd_reports_a_daemon_failure() -> None:
     container.exec_run.side_effect = docker.errors.APIError("down")
 
     with pytest.raises(SessionExecutionError, match="Could not run a command"):
+        await _docker_session(container).exec_cmd("true")
+
+
+async def test_exec_cmd_without_exit_code() -> None:
+    """An unknown outcome must not pass for a success."""
+    container = MagicMock()
+    container.exec_run.return_value = (None, (b"", b""))
+
+    with pytest.raises(SessionExecutionError, match="no exit code"):
         await _docker_session(container).exec_cmd("true")
 
 
@@ -1923,16 +1944,24 @@ async def test_copy_during_removal(
     assert list(staging.parent.iterdir()) == []
 
 
+_ENDLESS_COPY = """
+import itertools, pathlib, sys, time
+for number in itertools.count():
+    file = pathlib.Path(sys.argv[1], str(number))
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.touch()
+    time.sleep(0.001)
+"""
+
+
 async def test_cancelled_copy_leaves_no_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_session_root: Path
 ) -> None:
     """The command runs on at the host without its ssh, and `docker cp` makes what is missing."""
     programs = {
         "ssh": 'for command; do :; done\nsetsid sh -c "$command" & wait $!',
-        "docker": (
-            'shift\nn=0\nwhile [ $n -lt 3000 ] && mkdir -p "$2/data" && : > "$2/data/$n"; do\n'
-            "n=$((n+1)); done"
-        ),
+        # One process, as the real one is: a child could outlive it and make the directory again.
+        "docker": f'exec {sys.executable} -c {shlex.quote(_ENDLESS_COPY)} "$3"',
     }
     for name, body in programs.items():
         (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")

@@ -9,12 +9,13 @@ import subprocess
 from collections.abc import Awaitable, Callable, Sequence
 from itertools import chain, repeat
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from diavlos.exceptions import (
+    CleanupFailure,
     ForwardCleanupError,
     MountCleanupError,
     RegistryDataError,
@@ -24,16 +25,16 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.forward import ForwardManager, ForwardSpec, ResolvedForward
-from diavlos.mount import MountManager, MountSpec, ResolvedMount
+from diavlos.mount import MountSpec, ResolvedMount
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
-from diavlos.session import SessionLifecycle
 from diavlos.session.lifecycle import create_session
 from diavlos.session_root import SessionRoot
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, SSHTransport, Transport
+from tests.unit.fakes import make_lifecycle
 
 TMUX_DATA = {
     "handle_id": "handle",
@@ -129,7 +130,7 @@ def test_begin_creation_record(tmp_path: Path) -> None:
     """Catch external creation starting without complete durable ownership data."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
     session_data = {**TMUX_DATA, "mounts": []}
 
     lifecycle.begin_creation("handle", SessionType.TMUX, session_data)
@@ -147,7 +148,7 @@ def test_activate_order(tmp_path: Path) -> None:
     """Catch activation becoming visible before its runtime locator is durable."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
     lifecycle.begin_creation("handle", SessionType.TMUX, {**TMUX_DATA, "session_name": "new"})
 
     lifecycle.activate("handle", {"session_name": "work"})
@@ -163,7 +164,7 @@ def test_activate_write_failure(tmp_path: Path) -> None:
     """Catch activation continuing after its write-ahead data write fails."""
     events: list[str] = []
     registry = make_registry(tmp_path, events)
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
     lifecycle.begin_creation("handle", SessionType.TMUX, TMUX_DATA)
 
     with pytest.raises(RegistryDataError, match="unknown fields: bogus"):
@@ -192,7 +193,7 @@ def test_activate_rejects_noncreating(
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=state)
     original = copy.deepcopy(registry.get_session("handle"))
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
 
     with pytest.raises(SessionStateError, match=state.value):
         lifecycle.activate("handle", {"session_name": "replacement"})
@@ -206,7 +207,7 @@ async def test_terminate_records_pending_first(tmp_path: Path) -> None:
     events: list[str] = []
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
 
     await lifecycle.terminate("handle", release_runtime=_releasing(events))
 
@@ -220,7 +221,7 @@ async def test_terminate_registry_failure(tmp_path: Path, monkeypatch: pytest.Mo
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
     manager = RecordingMountManager(events)
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
 
     def fail_transition(*args: object) -> None:
         msg = "transition failed"
@@ -233,14 +234,9 @@ async def test_terminate_registry_failure(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert events == []
     assert caught.value.failures == [
-        {
-            "phase": "registry",
-            "resource_type": "registry",
-            "locator": "handle",
-            "error": caught.value.failures[0]["error"],
-        }
+        CleanupFailure("registry", "registry", "handle", caught.value.failures[0].error)
     ]
-    assert isinstance(caught.value.failures[0]["error"], OSError)
+    assert isinstance(caught.value.failures[0].error, OSError)
     assert registry.get_session("handle")["state"] == "active"
 
 
@@ -249,7 +245,7 @@ async def test_terminate_retry(tmp_path: Path) -> None:
     events: list[str] = []
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.CLEANUP_PENDING)
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
 
     await lifecycle.terminate("handle", release_runtime=_releasing(events))
 
@@ -263,7 +259,7 @@ async def test_cleanup_with_empty_mount_list(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
     manager = RecordingMountManager(events)
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
 
     await lifecycle.terminate("handle", release_runtime=_releasing(events))
 
@@ -278,7 +274,7 @@ async def test_cleanup_with_empty_mount_list(tmp_path: Path) -> None:
 async def test_terminate_missing_record(tmp_path: Path) -> None:
     """Catch a completed cleanup retry invoking an external runtime callback."""
     events: list[str] = []
-    lifecycle = SessionLifecycle(make_registry(tmp_path, events))
+    lifecycle = make_lifecycle(make_registry(tmp_path, events))
 
     await lifecycle.terminate("missing", release_runtime=_releasing(events))
 
@@ -290,7 +286,7 @@ async def test_terminate_rejects_creating(tmp_path: Path) -> None:
     events: list[str] = []
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.CREATING)
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
 
     with pytest.raises(SessionStateError, match="creating"):
         await lifecycle.terminate("handle", release_runtime=_releasing(events))
@@ -305,7 +301,7 @@ async def test_rollback_records_pending_first(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.CREATING)
     manager = RecordingMountManager(events)
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
 
     await lifecycle.rollback_creation("handle", _releasing(events))
 
@@ -323,7 +319,7 @@ async def test_rollback_can_skip_runtime(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.CREATING)
     manager = RecordingMountManager(events)
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
 
     await lifecycle.rollback_creation("handle")
 
@@ -336,17 +332,12 @@ async def test_cleanup_manager_failures(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
     mount_error = RuntimeError("unmount failed")
-    mount_failure = {
-        "phase": "mount",
-        "resource_type": "sshfs",
-        "locator": "/session",
-        "error": mount_error,
-    }
+    mount_failure = CleanupFailure("mount", "sshfs", "/session", mount_error)
     manager = RecordingMountManager(
         events,
         release_error=MountCleanupError("mount cleanup failed", [mount_failure]),
     )
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
 
     with pytest.raises(SessionCleanupError) as caught:
         await lifecycle.terminate("handle", release_runtime=_releasing(events))
@@ -363,17 +354,12 @@ async def test_cleanup_after_runtime_failure(tmp_path: Path) -> None:
     mount = make_mount()
     seed_record(registry, state=SessionRecordState.ACTIVE, mounts=[mount])
     mount_error = RuntimeError("unmount failed")
-    mount_failure = {
-        "phase": "mount",
-        "resource_type": "sshfs",
-        "locator": "/session",
-        "error": mount_error,
-    }
+    mount_failure = CleanupFailure("mount", "sshfs", "/session", mount_error)
     manager = RecordingMountManager(
         events,
         release_error=MountCleanupError("mount cleanup failed", [mount_failure]),
     )
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
     runtime_error = RuntimeError("runtime failed")
 
     def fail_runtime() -> None:
@@ -385,12 +371,7 @@ async def test_cleanup_after_runtime_failure(tmp_path: Path) -> None:
 
     assert events == ["state:cleanup_pending", "runtime:release", "mount:release"]
     assert caught.value.failures == [
-        {
-            "phase": "runtime",
-            "resource_type": "runtime",
-            "locator": "handle",
-            "error": runtime_error,
-        },
+        CleanupFailure("runtime", "runtime", "handle", runtime_error),
         mount_failure,
     ]
     assert registry.get_session("handle")["state"] == "cleanup_pending"
@@ -404,20 +385,10 @@ async def test_cleanup_runtime_failures(tmp_path: Path) -> None:
     socket_error = RuntimeError("socket replaced")
     fifo_error = RuntimeError("fifo removal failed")
     runtime_failures = [
-        {
-            "phase": "runtime",
-            "resource_type": "dtach_socket",
-            "locator": "/tmp/session.sock",
-            "error": socket_error,
-        },
-        {
-            "phase": "runtime",
-            "resource_type": "dtach_fifo",
-            "locator": "/tmp/session.fifo",
-            "error": fifo_error,
-        },
+        CleanupFailure("runtime", "dtach_socket", "/tmp/session.sock", socket_error),
+        CleanupFailure("runtime", "dtach_fifo", "/tmp/session.fifo", fifo_error),
     ]
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
 
     def fail_runtime_resources() -> None:
         handle_id = "handle"
@@ -436,18 +407,15 @@ async def test_cleanup_deletion_failure(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
     registry.fail_delete = True
-    lifecycle = SessionLifecycle(registry)
+    lifecycle = make_lifecycle(registry)
 
     with pytest.raises(SessionCleanupError) as caught:
         await lifecycle.terminate("handle", release_runtime=_releasing(events))
 
-    assert caught.value.failures[0] == {
-        "phase": "registry",
-        "resource_type": "registry",
-        "locator": "handle",
-        "error": caught.value.failures[0]["error"],
-    }
-    assert isinstance(caught.value.failures[0]["error"], OSError)
+    assert caught.value.failures[0] == CleanupFailure(
+        "registry", "registry", "handle", caught.value.failures[0].error
+    )
+    assert isinstance(caught.value.failures[0].error, OSError)
     assert registry.get_session("handle")["state"] == "cleanup_pending"
 
 
@@ -457,17 +425,14 @@ async def test_cleanup_wraps_mount_failure(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
     manager = RecordingMountManager(events, release_error=RuntimeError("manager failed"))
-    lifecycle = SessionLifecycle(registry, cast("MountManager", manager))
+    lifecycle = make_lifecycle(registry, mounts=manager)
 
     with pytest.raises(SessionCleanupError) as caught:
         await lifecycle.terminate("handle", release_runtime=AsyncMock())
 
-    assert caught.value.failures[0] == {
-        "phase": "mount",
-        "resource_type": "mount",
-        "locator": "handle",
-        "error": caught.value.failures[0]["error"],
-    }
+    assert caught.value.failures[0] == CleanupFailure(
+        "mount", "mount", "handle", caught.value.failures[0].error
+    )
 
 
 def make_mount() -> ResolvedMount:
@@ -497,10 +462,8 @@ async def test_cleanup_order(
     registry = make_registry(tmp_path, events)
     mount = make_mount()
     seed_record(registry, state=SessionRecordState.ACTIVE, mounts=[mount])
-    lifecycle = SessionLifecycle(
-        registry,
-        cast("MountManager", RecordingMountManager(events)),
-        cast("ForwardManager", RecordingForwardManager(events)),
+    lifecycle = make_lifecycle(
+        registry, mounts=RecordingMountManager(events), forwards=RecordingForwardManager(events)
     )
 
     await lifecycle.terminate("handle", release_runtime=_releasing(events))
@@ -520,20 +483,12 @@ async def test_cleanup_after_forward_failure(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     mount = make_mount()
     seed_record(registry, state=SessionRecordState.ACTIVE, mounts=[mount])
-    failure = {
-        "phase": "forward",
-        "resource_type": "forward",
-        "locator": "8080",
-        "error": RuntimeError("stuck"),
-    }
-    lifecycle = SessionLifecycle(
+    failure = CleanupFailure("forward", "forward", "8080", RuntimeError("stuck"))
+    lifecycle = make_lifecycle(
         registry,
-        cast("MountManager", RecordingMountManager(events)),
-        cast(
-            "ForwardManager",
-            RecordingForwardManager(
-                events, release_error=ForwardCleanupError("forward cleanup failed", [failure])
-            ),
+        mounts=RecordingMountManager(events),
+        forwards=RecordingForwardManager(
+            events, release_error=ForwardCleanupError("forward cleanup failed", [failure])
         ),
     )
 
@@ -551,23 +506,14 @@ async def test_cleanup_wraps_forward_failure(tmp_path: Path) -> None:
     registry = make_registry(tmp_path, events)
     seed_record(registry, state=SessionRecordState.ACTIVE)
     error = RuntimeError("ssh vanished")
-    lifecycle = SessionLifecycle(
-        registry,
-        None,
-        cast("ForwardManager", RecordingForwardManager(events, release_error=error)),
+    lifecycle = make_lifecycle(
+        registry, forwards=RecordingForwardManager(events, release_error=error)
     )
 
     with pytest.raises(SessionCleanupError) as caught:
         await lifecycle.terminate("handle", release_runtime=None)
 
-    assert caught.value.failures == [
-        {
-            "phase": "forward",
-            "resource_type": "forward",
-            "locator": "handle",
-            "error": error,
-        }
-    ]
+    assert caught.value.failures == [CleanupFailure("forward", "forward", "handle", error)]
 
 
 async def test_cleanup_retry_resumes(tmp_path: Path) -> None:
@@ -577,13 +523,13 @@ async def test_cleanup_retry_resumes(tmp_path: Path) -> None:
     seed_record(registry, state=SessionRecordState.ACTIVE)
     forwards = [
         ResolvedForward(
-            ForwardSpec(80),
+            ForwardSpec(remote_port=80),
             9001,
             f"/run/diavlos-ssh-{os.getuid()}/fwd-handle-9001",
             ResourceState.OWNED,
         ),
         ResolvedForward(
-            ForwardSpec(80),
+            ForwardSpec(remote_port=80),
             9002,
             f"/run/diavlos-ssh-{os.getuid()}/fwd-handle-9002",
             ResourceState.OWNED,
@@ -605,7 +551,7 @@ async def test_cleanup_retry_resumes(tmp_path: Path) -> None:
             return ""
 
     manager = ForwardManager("user@host", registry, "handle", StuckOnceRunner())
-    lifecycle = SessionLifecycle(registry, None, manager)
+    lifecycle = make_lifecycle(registry, forwards=manager)
 
     with pytest.raises(SessionCleanupError):
         await lifecycle.terminate("handle", release_runtime=None)
@@ -630,11 +576,11 @@ async def test_release_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> 
 
     registry.fail_delete = True
     with pytest.raises(SessionCleanupError):
-        await SessionLifecycle(registry).terminate("handle", None)
+        await make_lifecycle(registry).terminate("handle", None)
     assert caplog.record_tuples == []
 
     registry.fail_delete = False
-    await SessionLifecycle(registry).terminate("handle", None)
+    await make_lifecycle(registry).terminate("handle", None)
     assert caplog.record_tuples == [(LIFECYCLE_LOGGER, logging.INFO, "Released session 'handle'")]
 
 
@@ -812,7 +758,7 @@ async def test_release_on_silent_host(tmp_path: Path, monkeypatch: pytest.Monkey
         },
         SessionType.TMUX,
     )
-    lifecycle = SessionLifecycle(registry, session_root=root)
+    lifecycle = make_lifecycle(registry, root=root)
     stuck.touch()
 
     async with asyncio.timeout(10):

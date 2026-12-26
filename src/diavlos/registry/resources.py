@@ -6,7 +6,7 @@ it reached. Mount and forward records hold the same states. Cleanup reads the re
 releases only what they show as acquiring or owned.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from enum import StrEnum
 from typing import NamedTuple, TypeVar, cast
 
@@ -138,3 +138,28 @@ def parse_records(
             raise error_type(msg)
         members.append(decode(cast("Mapping[str, object]", item)))
     return members
+
+
+def require_fields(
+    data: Mapping[str, object],
+    fields: Iterable[str],
+    noun: str,
+    error_type: type[DiavlosError],
+) -> None:
+    """Refuse a serialized value that lacks a field.
+
+    A default would guess at what the record doesn't say. A resource without its state, for
+    example, would look as if it was never made, and a release would leave it behind.
+
+    Args:
+        data: The serialized value.
+        fields: The fields that it must have.
+        noun: The noun for the value in the error message.
+        error_type: The exception to raise.
+
+    Raises:
+        DiavlosError: If a field is missing; an instance of `error_type`.
+    """
+    if missing := [field for field in fields if field not in data]:
+        msg = f"Serialized {noun} is missing {', '.join(missing)}"
+        raise error_type(msg)

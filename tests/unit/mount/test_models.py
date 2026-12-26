@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for provider-independent mount configuration models."""
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from diavlos.exceptions import MountConfigurationError
@@ -18,9 +21,20 @@ def test_mount_spec_defaults_to_read_only() -> None:
     assert MountSpec.from_dict(spec.to_dict()) == spec
 
 
-@pytest.mark.parametrize(("source", "target"), [("relative", "/target"), ("/source", "relative")])
-def test_mount_spec_rejects_relative_paths(source: str, target: str) -> None:
-    """Catch source or target paths that cannot be mounted safely."""
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("relative", "/target"),
+        ("/source", "relative"),
+        ("//source", "/target"),
+        ("/source", "//target"),
+        (Path("/source"), "/target"),
+        ("/source", Path("/target")),
+        (None, "/target"),
+    ],
+)
+def test_mount_spec_rejects_bad_paths(source: Any, target: Any) -> None:
+    """Catch source or target paths that cannot be mounted or recorded safely."""
     with pytest.raises(MountConfigurationError):
         MountSpec(source, target)
 
@@ -69,7 +83,11 @@ def test_config_rejects_bad_ports(port: int) -> None:
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("identity_file", "keys/id"), ("known_hosts_file", "keys/known_hosts")],
+    [
+        ("identity_file", "keys/id"),
+        ("known_hosts_file", "keys/known_hosts"),
+        ("identity_file", Path("/keys/id")),
+    ],
 )
 def test_config_rejects_relative_paths(field: str, value: str) -> None:
     """Catch credential paths resolved against an unpredictable working directory."""
@@ -94,7 +112,7 @@ def test_config_rejects_splitting_paths(field: str, value: str) -> None:
     with pytest.raises(MountConfigurationError):
         SSHFSConfig("alice@caller", **{field: value})
     with pytest.raises(MountConfigurationError):
-        SSHFSConfig.from_dict({"source_host": "alice@caller", field: value})
+        SSHFSConfig.from_dict({**SSHFSConfig("alice@caller").to_dict(), field: value})
 
 
 @pytest.mark.parametrize("value", ["/keys/id_ed25519", "/home/a.b/.ssh/id-rsa@host+1", "/k/%d"])
@@ -150,7 +168,7 @@ def test_config_options_are_immutable() -> None:
 def test_config_rejects_malformed(data: dict[str, object]) -> None:
     """Catch registry values that are coerced into a different SSHFS configuration."""
     with pytest.raises(MountConfigurationError):
-        SSHFSConfig.from_dict(data)
+        SSHFSConfig.from_dict(SSHFSConfig("alice@caller").to_dict() | data)
 
 
 def test_resolved_serialization() -> None:
@@ -248,10 +266,24 @@ def test_internal_types_are_not_exported() -> None:
     assert "MountHealth" not in diavlos.__all__
 
 
-def test_resolved_requires_spec() -> None:
-    """A truncated record must be reportable, so its session stays cleanable."""
-    with pytest.raises(MountConfigurationError, match="missing its mount specification"):
-        ResolvedMount.from_dict({"host_path": "/x", "state": "owned"})
+@pytest.mark.parametrize(
+    ("value", "field"),
+    [
+        (value, field)
+        for value in (
+            SSHFSConfig("alice@caller"),
+            ResolvedMount(MountSpec("/source", "/target"), "/target"),
+        )
+        for field in value.to_dict()
+    ],
+)
+def test_record_requires_each_field(value: SSHFSConfig | ResolvedMount, field: str) -> None:
+    """A default for a missing state would make a release leave the mount behind."""
+    data = value.to_dict()
+    del data[field]
+
+    with pytest.raises(MountConfigurationError, match=f"is missing {field}"):
+        type(value).from_dict(data)
 
 
 def test_a_new_mount_has_a_tag_of_its_own() -> None:
@@ -269,6 +301,3 @@ def test_resolved_requires_tag(state: str) -> None:
 
     with pytest.raises(MountConfigurationError, match="tag must be a string"):
         ResolvedMount.from_dict(data | {"state": state, "tag": None})
-    del data["tag"]
-    with pytest.raises(MountConfigurationError, match="tag must be a string"):
-        ResolvedMount.from_dict(data | {"state": state})

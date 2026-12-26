@@ -36,21 +36,23 @@ __all__: list[str] = [
 ]
 
 
-def __getattr__(name: str) -> Any:
-    """Import `DockerSession` on first use, so importing the package skips the Docker SDK.
+if not TYPE_CHECKING:
+    # Hidden from checkers, for which it would make every name exist.
+    def __getattr__(name: str) -> Any:
+        """Import `DockerSession` on first use, so importing the package skips the Docker SDK.
 
-    Args:
-        name: The attribute looked up on the package.
+        Args:
+            name: The attribute looked up on the package.
 
-    Returns:
-        The Docker session class.
+        Returns:
+            The Docker session class.
 
-    Raises:
-        AttributeError: For any other name.
-    """
-    if name == "DockerSession":
-        from .docker_session import DockerSession  # noqa: PLC0415
+        Raises:
+            AttributeError: For any other name.
+        """
+        if name == "DockerSession":
+            from .docker_session import DockerSession  # noqa: PLC0415
 
-        return DockerSession
-    msg = f"module {__name__!r} has no attribute {name!r}"
-    raise AttributeError(msg)
+            return DockerSession
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
