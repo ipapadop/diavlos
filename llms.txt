@@ -1,0 +1,34 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Diavlos
+
+> Python library and command line for crash-safe sessions in Docker, tmux, and dtach, on the local
+> machine or over SSH. Sessions run commands and long jobs, copy files, forward ports, and mount local
+> directories on a remote host with reverse SSHFS.
+
+To run your own work in sessions, read the guide for agents first. To change the code of Diavlos, read
+AGENTS.md.
+
+## Start here
+
+- [Guide for agents](https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md): how an agent runs commands and long jobs in sessions
+- [AGENTS.md](https://github.com/ipapadop/diavlos/blob/main/AGENTS.md): rules, commands, and checks for changing the code
+- [README](https://github.com/ipapadop/diavlos/blob/main/README.md): overview, installation, and quick start
+
+## Reference
+
+- [Command line](https://github.com/ipapadop/diavlos/blob/main/docs/cli.md): each command of `diavlos-cli`
+- [Sessions](https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md): session types, commands, jobs, output, and file copies
+- [SSHFS mounts](https://github.com/ipapadop/diavlos/blob/main/docs/sshfs-mounts.md): reverse SSHFS, its requirements, and its security
+- [Forwards](https://github.com/ipapadop/diavlos/blob/main/docs/forwards.md): forwards and reverse forwards
+- [Registry](https://github.com/ipapadop/diavlos/blob/main/docs/registry.md): persistence, session status, and recovery
+- [Requirements](https://github.com/ipapadop/diavlos/blob/main/docs/requirements.md): programs that each feature needs
+
+## Optional
+
+- [Transports](https://github.com/ipapadop/diavlos/blob/main/docs/transports.md): local and SSH transports
+- [Concurrency](https://github.com/ipapadop/diavlos/blob/main/docs/concurrency.md): parallel work and cancellation
+- [Configuration](https://github.com/ipapadop/diavlos/blob/main/docs/configuration.md): paths of programs, and logging
+- [Custom backends](https://github.com/ipapadop/diavlos/blob/main/docs/custom-backends.md): how to add a session type
+- [Architecture](https://github.com/ipapadop/diavlos/blob/main/docs/architecture.md): components, design rules, and code map
+- [Security policy](https://github.com/ipapadop/diavlos/blob/main/SECURITY.md): threat model and known limits

@@ -37,8 +37,8 @@ Initial public release.
 #### Forwards and mounts
 
 - Port forwards and reverse port forwards that a session owns. See [Forwards](docs/forwards.md).
-- SSHFS mounts of caller directories that a session owns, read-only by default. See
-  [SSHFS mounts](docs/sshfs-mounts.md).
+- Reverse SSHFS mounts, which make directories of the caller available in a session. The session owns
+  them, and they are read-only by default. See [SSHFS mounts](docs/sshfs-mounts.md).
 - Forwards and mounts can be declared at creation, or added and removed while a session runs. The
   linked pages give the limits for Docker sessions.
 

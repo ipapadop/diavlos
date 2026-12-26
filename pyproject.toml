@@ -39,6 +39,7 @@ diavlos-cli = "diavlos.cli:main"
 Homepage = "https://github.com/ipapadop/diavlos"
 Repository = "https://github.com/ipapadop/diavlos.git"
 Issues = "https://github.com/ipapadop/diavlos/issues"
+"Guide for agents" = "https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md"
 
 [project.optional-dependencies]
 docker-ssh = [

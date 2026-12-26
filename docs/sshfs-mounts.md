@@ -3,7 +3,8 @@
 # SSHFS mounts
 
 A session can mount directories of the **caller**, the machine that runs Diavlos, on the **session
-host**. This page describes how to configure, add, remove, secure, and recover these mounts.
+host**. This is reverse SSHFS: the remote host mounts the local directory. This page describes how to
+configure, add, remove, secure, and recover these mounts.
 
 The session owns its mounts:
 

@@ -44,6 +44,7 @@ from diavlos import (
     TransportError,
 )
 
+AGENT_GUIDE = "https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md"
 REGISTRY_VARIABLE = "DIAVLOS_REGISTRY"
 CONNECT_TIMEOUT_SECONDS = 10
 REMOTE_TIMEOUT_SECONDS = 60
@@ -800,7 +801,11 @@ def build_parser() -> argparse.ArgumentParser:
         The argument parser.
     """
     parser = argparse.ArgumentParser(
-        prog="diavlos-cli", description="Manage Diavlos sessions kept in a JSON file."
+        prog="diavlos-cli",
+        description="Manage Diavlos sessions kept in a JSON file.",
+        epilog=f"Guide for agents:\n  {AGENT_GUIDE}",
+        # The default one could break the address at its hyphen.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--registry",

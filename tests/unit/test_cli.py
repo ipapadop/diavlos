@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import signal
 import stat
 import sys
@@ -696,3 +697,29 @@ def test_an_unknown_job_is_an_error(
 ) -> None:
     assert _run(file, command, "h", "b" * 32) == cli.FAILURE
     assert capsys.readouterr().err == f"diavlos-cli: No job has the ID '{'b' * 32}'\n"
+
+
+def test_help_names_the_agent_guide(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An agent that has only the installed package finds the guide through it."""
+    monkeypatch.setenv("COLUMNS", "50")
+
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["--help"])
+
+    assert cli.AGENT_GUIDE in capsys.readouterr().out
+    path = cli.AGENT_GUIDE.partition("/blob/main/")[2]
+    assert (Path(__file__).parents[2] / path).is_file()
+
+
+@pytest.mark.parametrize("page", ["README.md", "llms.txt"])
+def test_links_name_files_that_exist(page: str) -> None:
+    """These pages use full addresses, which no other check compares with the repository."""
+    root = Path(__file__).parents[2]
+    text = (root / page).read_text(encoding="utf-8")
+    paths = re.findall(r"github\.com/ipapadop/diavlos/blob/main/([^\s)#]+)", text)
+
+    assert paths
+    assert [path for path in paths if not (root / path).is_file()] == []
+    assert re.findall(r"\]\((?!https:)[^)]*\)", text) == []
