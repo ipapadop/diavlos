@@ -702,9 +702,12 @@ class DockerSession(Session):
             TransportError: If staging or either copy fails.
         """
         async with self._host_staging() as host_temp:
-            staged = host_temp / Path(local_path).name
+            # Absolute, because a path such as `..` doesn't end in the name of what it leads to.
+            staged = host_temp / Path(os.path.abspath(local_path)).name  # noqa: ASYNC240, PTH100
 
-            await self.transport.push(local_path, f"{host_temp}/")
+            # The whole path, because `LocalTransport` copies the contents of a directory into one
+            # that exists, while `scp` copies the directory itself.
+            await self.transport.push(local_path, str(staged))
 
             await self._run_docker_cp(host_temp, str(staged), f"{self.container_id}:{remote_path}")
 

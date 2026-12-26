@@ -201,6 +201,45 @@ async def test_container_options_apply_to_every_command(
         network.remove()
 
 
+@pytest.mark.parametrize(
+    ("transport_fixture", "host_fixture"),
+    [
+        pytest.param("local_transport", None, marks=pytest.mark.local, id="local"),
+        pytest.param("ssh_transport", "ssh_host", marks=pytest.mark.ssh, id="ssh"),
+    ],
+)
+async def test_copy_directory(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    host_fixture: str | None,
+    docker_client: docker.DockerClient,
+    docker_image: str,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+) -> None:
+    """It takes a new name, or goes into a directory that exists, as with `docker cp`."""
+    host = request.getfixturevalue(host_fixture) if host_fixture is not None else None
+    source = tmp_path / "project"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "file").write_text("content")
+    session = await DockerSession.create(
+        request.getfixturevalue(transport_fixture),
+        isolated_registry,
+        host=host,
+        image=docker_image,
+        name=f"diavlos-integration-{uuid.uuid4().hex}",
+        stop_timeout=0,
+    )
+    try:
+        await session.sync_local_to_remote(source, "/var/new")
+        await session.sync_local_to_remote(source, "/var/tmp")
+
+        found = await session.exec_cmd("cat /var/new/sub/file /var/tmp/project/sub/file")
+        assert found.stdout == "contentcontent"
+    finally:
+        await session.terminate()
+
+
 @pytest.mark.local
 @pytest.mark.parametrize(
     "options",

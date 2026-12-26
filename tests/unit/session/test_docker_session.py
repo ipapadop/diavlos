@@ -440,7 +440,7 @@ async def test_sync_local_to_remote_uses_diavlos_staging_path() -> None:
         await session.sync_local_to_remote("/work/source.txt", "/workspace/")
 
     transport.run.assert_any_call(_staging_command(staging))
-    transport.push.assert_called_once_with("/work/source.txt", f"{staging}/")
+    transport.push.assert_called_once_with("/work/source.txt", f"{staging}/source.txt")
     transport.run.assert_any_call(f"docker cp {staging}/source.txt container-id:/workspace/")
     transport.run.assert_any_call(_removal_command(staging))
 
@@ -914,7 +914,31 @@ async def test_concurrent_syncs_stage_into_separate_directories() -> None:
     assert staged[0] != staged[1]
     for path in staged:
         assert path.startswith(f"{_STAGING_ROOT}/")
-        transport.run.assert_any_call(_staging_command(path.removesuffix("/")))
+        transport.run.assert_any_call(_staging_command(path.removesuffix("/source.txt")))
+
+
+@pytest.mark.parametrize(
+    ("source", "name"), [("project", "project"), (".", "work"), ("project/..", "work")]
+)
+async def test_upload_staging_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, name: str
+) -> None:
+    """The container gets this name, and `..` as a name would leave the staging directory."""
+    work = tmp_path / "work"
+    (work / "project").mkdir(parents=True)
+    monkeypatch.chdir(work)
+    transport = MagicMock(spec=Transport)
+
+    with _fixed_staging() as staging:
+        session = _session(transport=transport)
+        await session.sync_local_to_remote(source, "/workspace/")
+
+    transport.push.assert_called_once_with(source, f"{staging}/{name}")
+    commands = [args[0] for args, _ in transport.run.call_args_list]
+    assert any(
+        f"docker cp {staging}/{name} {session.container_id}:/workspace/" in command
+        for command in commands
+    )
 
 
 async def test_a_transfer_never_removes_the_shared_staging_root() -> None:
