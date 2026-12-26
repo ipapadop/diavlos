@@ -190,7 +190,8 @@ async def run_spooled(
 
     Raises:
         SessionTimeoutError: If the command doesn't finish before `timeout` elapses. It keeps
-            running, and its spool directory is left for `terminate()` to sweep.
+            running, unless the session didn't take it in that time, and its spool directory is
+            left for `terminate()` to sweep.
         SessionExecutionError: If the session ends before reporting, or if the recorded exit code
             can't be read as an integer.
         TransportError: If the spool can't be written, or the result can't be read in full. Output
@@ -209,7 +210,8 @@ async def run_spooled(
         # the session root before this command makes the directory in it again.
         await settled(transport.run(_write_script_command(paths, command, scope, token)))
     # Outside the guard, because a write to a dtach FIFO can block.
-    await send(_wrapper_line(paths, paths.script if scope is None else paths.scope))
+    line = _wrapper_line(paths, paths.script if scope is None else paths.scope)
+    await _send_in_time(send(line), command, timeout, deadline, is_alive)
 
     min_poll_interval_seconds = 0.05  # gap between the first two polls
     max_poll_interval_seconds = 1.0  # longest gap between two polls, reached by doubling
@@ -240,6 +242,54 @@ async def run_spooled(
             raise SessionTimeoutError(msg)
         await asyncio.sleep(interval if remaining is None else min(interval, remaining))
         interval = min(interval * 2, max_poll_interval_seconds)
+
+
+async def _send_in_time(
+    sending: Awaitable[None],
+    command: str,
+    timeout: float | None,
+    deadline: float | None,
+    is_alive: Callable[[], Awaitable[bool]] | None,
+) -> None:
+    """Wait until the session has taken a line, but not for one that can't take it any more.
+
+    Opening a dtach FIFO blocks while nothing reads it, as after the session has ended, and a
+    write blocks while the FIFO is full.
+
+    Args:
+        sending: The call that hands over the line. It is cancelled if this one gives up.
+        command: The command that the line runs, for the error.
+        timeout: The number of seconds that `deadline` allowed, for the error.
+        deadline: The `time.monotonic()` value to wait until, or `None` to wait indefinitely.
+        is_alive: An optional check for whether the session can still answer.
+
+    Raises:
+        SessionTimeoutError: If the session doesn't take the line before `deadline`.
+        SessionExecutionError: If the session ends before it takes the line.
+    """
+    task = asyncio.ensure_future(sending)
+    try:
+        while True:
+            pause = LIVENESS_CHECK_INTERVAL_SECONDS
+            if deadline is not None:
+                pause = min(pause, max(deadline - time.monotonic(), 0))
+            await asyncio.wait([task], timeout=pause)
+            if task.done():
+                task.result()
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                msg = (
+                    f"Session did not take the command within {timeout} seconds, "
+                    f"so it may never run: {command}"
+                )
+                raise SessionTimeoutError(msg)
+            if is_alive is not None and not await is_alive() and not task.done():
+                msg = f"Session ended before it took the command: {command}"
+                raise SessionExecutionError(msg)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait([task])
 
 
 def scope_script(script: str, cwd: str | None, env: Mapping[str, str] | None) -> str | None:

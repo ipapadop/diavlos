@@ -202,6 +202,9 @@ A non-zero exit code is a result, not an error. To raise `SessionExecutionError`
 A timeout leaves the command running, because sessions outlive the caller by design. Its result is
 then lost to the caller. If you need the result later, start a [durable job](#durable-jobs).
 
+If the session did not take the command in that time, for example because it has ended, the message
+of the exception says so. The command may then never run.
+
 ### Backend differences
 
 | Aspect | tmux and dtach | Docker |

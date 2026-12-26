@@ -91,7 +91,7 @@ class SpooledSession(Session):
             ValueError: If `cwd` isn't absolute, or `env` has an invalid variable name.
             SessionTimeoutError: If the command doesn't finish before `timeout` elapses. The command
                 keeps running, unless the message says that it wasn't started because other work
-                held the session.
+                held the session, or that the session didn't take it.
             SessionExecutionError: If the session ends before reporting, or if the recorded exit
                 code can't be read.
             SessionStateError: If the session isn't active, for example because it was terminated.

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+import asyncio
 import contextlib
 import shlex
 import stat
@@ -9,7 +10,12 @@ from pathlib import Path
 import pytest
 
 from diavlos import Diavlos
-from diavlos.exceptions import SessionCleanupError, SessionTimeoutError, TransportError
+from diavlos.exceptions import (
+    SessionCleanupError,
+    SessionExecutionError,
+    SessionTimeoutError,
+    TransportError,
+)
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.runtime import RuntimeStatus
@@ -128,6 +134,33 @@ async def test_dtach_lifecycle(
     assert rebuilt.handle_id not in isolated_registry.list_sessions()
     with pytest.raises(TransportError):
         await transport.run(f"test -e {shlex.quote(session_root)}")
+
+
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+@pytest.mark.parametrize(
+    ("timeout", "error"), [(1, SessionTimeoutError), (None, SessionExecutionError)]
+)
+async def test_exec_cmd_in_ended_session(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+    timeout: float | None,
+    error: type[Exception],
+) -> None:
+    """Its FIFO is still there, and opening it waits for a reader that never comes."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    workspace = await _workspace(request, transport)
+    session = await _create(request, transport, isolated_registry, wait_until, workspace)
+    await transport.run(DtachRuntime._kill_command(session.socket_path))
+
+    async with asyncio.timeout(20):
+        with pytest.raises(error, match=r"take the command|took the command"):
+            await session.exec_cmd("true", timeout=timeout)
+
+    if isinstance(transport, SSHTransport):
+        # The write still waits on the host, where only a reader ends it.
+        await transport.run(f"timeout 5 cat -- {shlex.quote(session.fifo_path)} >/dev/null")
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)

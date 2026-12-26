@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Tests for collecting command results from a line-oriented session."""
 
+import asyncio
 import os
 import re
 import shutil
@@ -213,6 +214,62 @@ async def test_run_spooled_times_out_without_removing_the_spool() -> None:
 
     # Only the poll removes the spool, and only once the exit code exists.
     assert all(command.startswith("if [ -f ") for command in transport.commands[1:])
+
+
+async def _blocked_send(_line: str) -> None:
+    """A line that the session never takes, such as one for a FIFO that nothing reads."""
+    await asyncio.Event().wait()
+
+
+async def test_send_timeout() -> None:
+    async with asyncio.timeout(5):
+        with pytest.raises(
+            SessionTimeoutError, match=r"did not take the command within 0\.01 seconds"
+        ):
+            await run_spooled(
+                FakeSpoolTransport(),
+                _blocked_send,
+                handle_id="handle",
+                command="true",
+                timeout=0.01,
+                is_alive=AsyncMock(return_value=True),
+            )
+
+
+async def test_send_to_ended_session(monkeypatch) -> None:
+    """Without a timeout, only the liveness check ends the wait."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.01)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionExecutionError, match="Session ended before it took"):
+            await run_spooled(
+                FakeSpoolTransport(),
+                _blocked_send,
+                handle_id="handle",
+                command="true",
+                is_alive=AsyncMock(side_effect=[True, False]),
+            )
+
+
+async def test_cancelled_send() -> None:
+    sending, stopped = asyncio.Event(), asyncio.Event()
+
+    async def send(_line: str) -> None:
+        sending.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    running = asyncio.create_task(
+        run_spooled(FakeSpoolTransport(), send, handle_id="handle", command="true")
+    )
+    await sending.wait()
+    running.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert stopped.is_set()
 
 
 async def test_run_spooled_polls_at_least_once_with_a_zero_timeout() -> None:
