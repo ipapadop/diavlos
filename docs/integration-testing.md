@@ -108,15 +108,14 @@ event loop of the test. `request.addfinalizer` would only call it.
 
 ## CI
 
-The integration workflow prepares tmux, dtach, Docker, and a pre-pulled test image on an ephemeral
-GitHub-hosted runner. It runs the local transport and session tests, and the local Docker tests.
+The integration workflow runs all integration tests on an ephemeral GitHub-hosted runner, each week, on
+demand, and for each pull request that changes the workflow. It installs tmux, dtach, and SSHFS, pulls
+the test image, and configures the SSH server of the runner. The runner is thus the SSH host, the
+Docker host, and the caller. The workflow fails if a test is skipped, because a skip means that the
+runner lacks something.
 
-The marker expressions of the workflow explicitly exclude the SSH-backed and SSHFS cases. Those
-cases need an SSH server. SSHFS also needs the session host to reach the caller over SSH. They
-therefore require a separately prepared ephemeral CI runner or service container.
-
-**Caution:** Such a workflow must use a dedicated disposable test target. Never use a developer or
-production SSH target.
+**Caution:** The workflow must use only a disposable test target, such as the runner itself. Never use a
+developer or production SSH target.
 
 ## Related pages
 

@@ -3,6 +3,10 @@ name: integration
 
 on:
   workflow_dispatch:
+  # A change to this file is tested before it is merged.
+  pull_request:
+    paths:
+      - .github/workflows/integration.yml
   schedule:
     - cron: "17 5 * * 1"
 
@@ -10,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  local-capabilities:
+  integration:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -25,16 +29,35 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install session executables
-        run: sudo apt-get update && sudo apt-get install --yes tmux dtach
+        run: sudo apt-get update && sudo apt-get install --yes tmux dtach openssh-server sshfs
+      # The runner is its own SSH host. It is discarded after the job, and so is the key.
+      - name: Prepare SSH to this runner
+        run: |
+          echo "GatewayPorts clientspecified" | sudo tee /etc/ssh/sshd_config.d/00-diavlos.conf
+          sudo systemctl restart ssh
+          install -d -m 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          chmod go-w ~
+          ssh-keyscan localhost >> ~/.ssh/known_hosts
+          ssh -o BatchMode=yes localhost true
+      - name: Prepare SSHFS
+        run: |
+          echo user_allow_other | sudo tee -a /etc/fuse.conf
+          mkdir "$RUNNER_TEMP/sshfs-source"
       - name: Install dependencies
         run: uv sync --locked
       - name: Prepare Docker image
         run: docker pull alpine:3.20
-      - name: Run prepared local integrations
+      - name: Run the integration tests
+        shell: bash # Sets pipefail, so that a failed test fails the step.
         env:
           DIAVLOS_TEST_DOCKER_IMAGE: alpine:3.20
-        run: uv run pytest --run-integration -m "integration and local and not docker and not sshfs" -ra
-      - name: Run Docker integrations
-        env:
-          DIAVLOS_TEST_DOCKER_IMAGE: alpine:3.20
-        run: uv run pytest --run-integration -m "integration and docker and not ssh and not sshfs" -ra
+          DIAVLOS_TEST_SSH_HOST: localhost
+        run: |
+          export DIAVLOS_TEST_SSHFS_SOURCE_HOST="$USER@localhost"
+          export DIAVLOS_TEST_SSHFS_SOURCE_PATH="$RUNNER_TEMP/sshfs-source"
+          uv run pytest --run-integration -m integration -rs | tee "$RUNNER_TEMP/tests.log"
+          # A test skips itself when something it needs is missing, and here nothing may be.
+          ! grep '^SKIPPED' "$RUNNER_TEMP/tests.log"

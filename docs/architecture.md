@@ -588,7 +588,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `workflows/quality.yml` | Locked lint, format, type, and unit-test checks on Python 3.11 to 3.14, with a coverage minimum. Other jobs check the spelling and the workflows, test the lowest supported dependencies, and build and smoke-test the wheel. |
-| `workflows/integration.yml` | Local and Docker integration tests on a hosted runner. |
+| `workflows/integration.yml` | All integration tests, with SSH and SSHFS, on a hosted runner. |
 | `workflows/release.yml` | PyPI publication, based on OIDC. It runs the quality workflow first. |
 | `dependabot.yml` | Weekly updates for the Actions pins and the `uv` lock. |
 | `ISSUE_TEMPLATE/`, `pull_request_template.md` | Templates for contributors. |

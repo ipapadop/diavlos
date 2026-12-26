@@ -100,8 +100,8 @@ examples. The unit suite also runs the custom backend of
 ### Continuous integration
 
 The workflows in [`.github/workflows/`](../.github/workflows/) run the unit suite on Python 3.11 to
-3.14. They run the local and Docker integration tests on Python 3.12. They do not run the SSH tests
-or the SSHFS tests.
+3.14. They run the integration tests, with SSH and SSHFS, on Python 3.12. In these tests, the runner
+is also the remote host.
 
 ## Related pages
 
