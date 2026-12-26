@@ -34,6 +34,7 @@ from diavlos import (
 from diavlos.concurrency import settled, was_abandoned
 from diavlos.registry import SessionRecordState, SessionRegistry
 from tests.diavlos.fakes import PerSessionTransport, tmux_data
+from tests.waiting import wait_until
 
 
 def _host(*running: str, error: str | None = None) -> PerSessionTransport:
@@ -515,24 +516,33 @@ def test_an_interrupted_create_says_what_it_waits_for(
         _add(registry, "old")
     step_seconds = 0.5 if interrupts == 1 else 60
 
+    def interrupt_in(seconds: float) -> None:
+        # To the main thread, as from a terminal: only that wakes a loop that waits for long.
+        main_thread = threading.main_thread().ident
+        threading.Timer(seconds, signal.pthread_kill, [main_thread, signal.SIGINT]).start()
+
+    async def interrupt_again(creation: asyncio.Task[Any]) -> None:
+        # Only once the first is handled: the system merges two that are pending into one.
+        await wait_until(lambda: creation.cancelling() > 0, description="the first interrupt")
+        interrupt_in(0.2)
+
     async def create_session(self: Diavlos, _kind: SessionType, **_options: Any) -> None:
         _add(self.registry, "new", state=SessionRecordState.CREATING)
+        creation = asyncio.current_task()
+        assert creation is not None
+        interrupt_in(0.2)
+        again = asyncio.create_task(interrupt_again(creation)) if interrupts == 2 else None
         try:
             await settled(asyncio.sleep(step_seconds), grace=None)
         except asyncio.CancelledError as exc:
             if not was_abandoned(exc):
                 self.registry.delete_session("new")
             raise
+        finally:
+            if again is not None:
+                again.cancel()
 
     monkeypatch.setattr(Diavlos, "create_session", create_session)
-    # To the main thread, as from a terminal: only that wakes a loop that waits for long.
-    main_thread = threading.main_thread().ident
-    timers = [
-        threading.Timer(0.2 * (index + 1), signal.pthread_kill, [main_thread, signal.SIGINT])
-        for index in range(interrupts)
-    ]
-    for timer in timers:
-        timer.start()
 
     assert _run(file, "create", "docker", "alpine") == cli.INTERRUPTED
 
