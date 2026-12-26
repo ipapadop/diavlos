@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Forwards
 
 A forward makes a port of a session reachable on the caller. A reverse forward makes a port of the

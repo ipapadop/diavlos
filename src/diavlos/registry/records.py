@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Shared ownership fields for backend session-data schemas."""
 
 from typing import Any, Required, TypedDict

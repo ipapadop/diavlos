@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The private directory on the destination that holds every working file of a session.
 
 A session keeps its `exec_cmd()` spool, its jobs, its Docker copy staging, its dtach socket and

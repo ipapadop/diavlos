@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests for destination directory inspection, creation, and removal on a real shell."""
 
 import stat

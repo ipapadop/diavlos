@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Fake transports, records of tmux sessions, and real shells, shared by the unit tests."""
 
 import asyncio

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """SSHFS implementation of the destination-host mount provider interface."""
 
 import asyncio

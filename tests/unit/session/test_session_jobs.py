@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests of the jobs of a session whose shell is a local process."""
 
 import asyncio

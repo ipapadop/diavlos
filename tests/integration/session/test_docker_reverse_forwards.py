@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests that a real container reaches a caller's service through its gateway."""
 
 import contextlib

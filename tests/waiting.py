@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Waiting for a condition, shared by the unit and integration tests."""
 
 import asyncio

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The Docker session record schema, kept apart from the Docker SDK.
 
 The schema is registered when the session package loads, so a registry holding Docker

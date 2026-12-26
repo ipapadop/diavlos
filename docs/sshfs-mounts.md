@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # SSHFS mounts
 
 A session can mount directories of the **caller**, the machine that runs Diavlos, on the **session

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Base class for the backend runtimes that sessions start, inspect, and release.
 
 A `Runtime` operates on registry records, never on a live session object, so an interrupted

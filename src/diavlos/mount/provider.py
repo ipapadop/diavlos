@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Abstract interfaces for destination-host mount providers."""
 
 from abc import ABC, abstractmethod

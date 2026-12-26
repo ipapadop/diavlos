@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Every program Diavlos runs is named by one class variable that can be repointed."""
 
 from contextlib import suppress

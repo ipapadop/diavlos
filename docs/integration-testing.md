@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Integration testing
 
 This page explains how to run the integration tests and what each group of tests needs. The tests

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Copy files into and out of a session, one by one and from a manifest.
 
 This example uses a local tmux session, so both sides of each copy are on this machine. The calls

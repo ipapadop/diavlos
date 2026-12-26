@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Provider-independent orchestration for session-owned mounts."""
 
 import asyncio

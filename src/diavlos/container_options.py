@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Typed options of the container that a Docker session creates.
 
 This module doesn't import the Docker SDK, so importing Diavlos still skips it.

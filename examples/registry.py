@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Save the registry, and find a session again from another program.
 
 Run this example two times:

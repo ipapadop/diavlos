@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Loading and resolving batch file-sync mappings from JSON manifests."""
 
 import json

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Sessions
 
 A session is a runtime on the session host, such as a container or a tmux session, together with the

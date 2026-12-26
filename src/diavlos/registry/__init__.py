@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Session registry: storage, entry schema, and lifecycle states."""
 
 from .records import SessionResourceData

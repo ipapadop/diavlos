@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """What a session records about the processes that can outlive its runtime.
 
 Only the running runtime leads to these processes, so their POSIX session IDs are recorded

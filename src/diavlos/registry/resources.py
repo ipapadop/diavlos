@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Ownership records for the external resources of a session.
 
 A session records each runtime and directory it owns as a locator plus the acquisition state

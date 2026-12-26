@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """What becomes of the processes a tmux or dtach session started, once it is terminated."""
 
 import contextlib

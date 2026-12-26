@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Instructions for agents
 
 This file gives the instructions for coding agents that work on this repository. Diavlos is a Python
@@ -130,7 +132,8 @@ These rules protect the resources of users. The architecture page gives the reas
 ### Style
 
 - Follow the rules under `[tool.ruff]` in `pyproject.toml`.
-- Start each Python file with `# SPDX-License-Identifier: MIT`.
+- Start each file with `SPDX-License-Identifier: Apache-2.0` in a comment, if its format has
+  comments. Generated files, such as `uv.lock`, are an exception.
 - Use `pathlib.Path` for local paths when practical.
 - Write Google-style docstrings for public modules, classes, functions, and methods where they are
   useful. Avoid docstring changes in tests that have no other purpose.

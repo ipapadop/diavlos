@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Implementations of different session types."""
 
 from typing import TYPE_CHECKING, Any

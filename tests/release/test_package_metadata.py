@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 import tomllib
 from pathlib import Path
 
@@ -14,7 +14,7 @@ def test_publishable_project_metadata() -> None:
     assert project["version"] == "0.1.0"
     assert project["requires-python"] == ">=3.11"
     assert project["readme"] == "README.md"
-    assert project["license"] == "MIT"
+    assert project["license"] == "Apache-2.0"
     assert project["license-files"] == ["LICENSE"]
     assert project["authors"] == [
         {"name": "Yiannis Papadopoulos", "email": "giannis.papadopoulos@gmail.com"}

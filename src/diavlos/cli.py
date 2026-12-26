@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The `diavlos-cli` command: sessions kept in a JSON file between runs.
 
 It is also an example of an application built on Diavlos. It uses only what the `diavlos` package

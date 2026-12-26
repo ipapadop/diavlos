@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Preparing, checking, and releasing the port forwards one session owns.
 
 A forward is an SSH master running on the caller's machine that offers a port of the session

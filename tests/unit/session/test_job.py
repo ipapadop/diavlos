@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests of a job that runs in a real shell on this machine."""
 
 import asyncio

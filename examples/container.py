@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Configure the container of a Docker session.
 
 This example starts a local container with an environment, a directory, a user, and limits. It

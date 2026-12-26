@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The lock that serializes changes to one session's owned resources."""
 
 import asyncio

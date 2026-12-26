@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Preparing, checking, and releasing the reverse port forwards one session owns.
 
 A reverse forward makes a port of the caller's machine reachable from inside a session,

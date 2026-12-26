@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Mount directories of the caller in a session on another host.
 
 This example declares one mount when it creates the session, and adds another one while the session

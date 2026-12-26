@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """A custom backend: a shell that reads its commands from a FIFO.
 
 `docs/custom-backends.md` explains each part. The backend needs only POSIX tools, `pgrep`,

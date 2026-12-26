@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Inspection, creation, and removal of the destination directories mounts are made in."""
 
 import shlex

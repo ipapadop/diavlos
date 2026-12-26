@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Security policy
 
 This page explains how to report a vulnerability in Diavlos, what Diavlos trusts, and which limits

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Diavlos manages local and remote shell-like sessions."""
 
 import logging

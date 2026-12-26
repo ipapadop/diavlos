@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The dtach runtime: a detached process and the private directory holding its files.
 
 Every path a dtach session uses is derived from its handle: a directory inside the session's

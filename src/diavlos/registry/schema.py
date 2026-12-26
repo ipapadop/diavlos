@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Registry entry shape: lifecycle states, per-type schemas, and validation."""
 
 import re

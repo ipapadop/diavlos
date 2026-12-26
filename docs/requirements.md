@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Requirements
 
 This page lists the platforms that Diavlos supports, the programs that each feature needs, and the

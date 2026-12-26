@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Decoding of forward ownership collections from registry data."""
 
 from collections.abc import Callable, Mapping

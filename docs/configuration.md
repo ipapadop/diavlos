@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Configuration
 
 This page describes how to set the path of each program that Diavlos runs, and how to configure

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests that a recorded mount acts only on the host path Diavlos resolved for it.
 
 Release and reconcile unmount, create, and remove the recorded `host_path`, so a tampered

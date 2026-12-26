@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Main diavlos module for managing sessions across multiple hosts."""
 
 import logging

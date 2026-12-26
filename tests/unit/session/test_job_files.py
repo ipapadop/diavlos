@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests of the files and shell commands of a job, run by real shells."""
 
 import base64

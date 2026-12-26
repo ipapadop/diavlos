@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 r"""Open an interactive shell in a session of any type, on this machine or another host.
 
 Only the arguments of `create_session()` depend on the session type, and only the transport depends

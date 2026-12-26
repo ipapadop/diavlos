@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The files of a job, and the shell commands that write, probe, read, and cancel it.
 
 A job is a command that runs in the background of a session and keeps its state in a directory

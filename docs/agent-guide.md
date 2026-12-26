@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Guide for agents that use Diavlos
 
 This page tells an agent how to run its work in Diavlos sessions: create a session, run commands in

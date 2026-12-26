@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Backend runtimes: starting, inspecting, and releasing what a session runs on."""
 
 from typing import TYPE_CHECKING, Any

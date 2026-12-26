@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Transports
 
 A transport runs the commands and copies the files of a session. This page describes the local

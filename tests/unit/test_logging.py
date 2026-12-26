@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """How Diavlos behaves as a library in the logging of its host application."""
 
 import ast

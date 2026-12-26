@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Run commands in a session and read their results.
 
 This example uses a local tmux session and shows these calls:

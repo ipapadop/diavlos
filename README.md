@@ -1,9 +1,11 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Diavlos
 
 [![quality](https://github.com/ipapadop/diavlos/actions/workflows/quality.yml/badge.svg)](https://github.com/ipapadop/diavlos/actions/workflows/quality.yml)
 [![PyPI](https://img.shields.io/pypi/v/diavlos)](https://pypi.org/project/diavlos/)
 [![Python versions](https://img.shields.io/pypi/pyversions/diavlos)](https://pypi.org/project/diavlos/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 **Status:** alpha. Diavlos is at 0.x, and its API may change between minor versions.
 
@@ -171,4 +173,6 @@ names from untrusted users. Before you give a session code that you do not contr
 
 ## License
 
-Diavlos is released under the MIT License. See [`LICENSE`](LICENSE).
+Copyright 2025-2026 Yiannis Papadopoulos.
+
+Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`](LICENSE).

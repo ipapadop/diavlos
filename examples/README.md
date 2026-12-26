@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Examples
 
 Each example is a complete program for one part of Diavlos. Start with `commands.py`, which needs

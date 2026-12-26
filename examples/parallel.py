@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Run work in several sessions at the same time.
 
 Each worker creates a local tmux session, runs one command in it, and terminates it. All workers

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests that Diavlos acts only on a tmux session tagged with the record's handle.
 
 The caller chooses the tmux session name, so after a Diavlos session ends, the user or

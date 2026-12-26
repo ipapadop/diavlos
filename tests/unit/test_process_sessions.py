@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Killing the processes that outlive a runtime, against real processes."""
 
 import asyncio

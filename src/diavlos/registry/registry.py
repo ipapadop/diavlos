@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """In-memory registry of session metadata."""
 
 from collections.abc import Callable

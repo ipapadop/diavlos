@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Reporting Docker SDK failures as Diavlos exceptions."""
 
 from collections.abc import Generator

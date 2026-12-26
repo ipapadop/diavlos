@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Telling a transport that its commands release something, so that it limits their time.
 
 A command that a caller asked for may take as long as it needs, and only the caller can tell

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests for adding and removing mounts and forwards while a session runs."""
 
 import asyncio

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Custom backends
 
 This page explains how to write a backend and register it with `register_session`. A backend is a

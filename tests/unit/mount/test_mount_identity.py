@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests that a recorded mount acts only on the mount Diavlos made, not on its path.
 
 A tmux or dtach mount is made at its caller-chosen target. If it vanishes while its record

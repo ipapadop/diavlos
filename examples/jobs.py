@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Run commands in the background of a session as durable jobs.
 
 A job keeps its output and its exit code in the session, so it does not need the program that

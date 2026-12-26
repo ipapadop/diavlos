@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Command line
 
 `diavlos-cli` manages sessions from a shell. It records them in a JSON file, so that a later command

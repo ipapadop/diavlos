@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Collecting command results from a session that only accepts a line of shell.
 
 tmux and dtach hand a line of text to a shell that is already running. Neither gives the

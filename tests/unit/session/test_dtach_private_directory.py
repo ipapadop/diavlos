@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests that a dtach session keeps its socket, FIFO, and log in a directory of its own.
 
 Every path is derived from the session handle, inside the session's private root, so no two

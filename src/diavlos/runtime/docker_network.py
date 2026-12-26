@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """How the ports of a Docker container are reached, at creation and while it runs."""
 
 import shlex

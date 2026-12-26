@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """The SSH-master lifecycle shared by every kind of session-owned tunnel.
 
 Each tunnel is an SSH master of its own, started on the caller's machine and named by a

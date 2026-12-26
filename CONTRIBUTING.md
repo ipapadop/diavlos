@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Contributing
 
 Thank you for contributing to Diavlos. This page explains how to set up the project, check a change,

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Tests that a recorded tunnel acts only on the control socket and address Diavlos made.
 
 A registry record is read back from storage the caller owns, so a tampered or stale record

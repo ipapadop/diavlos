@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Concurrency and cancellation
 
 This page describes which work Diavlos overlaps, how to use its objects from an event loop, and what

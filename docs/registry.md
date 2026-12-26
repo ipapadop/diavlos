@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Session registry
 
 This page describes the registry: what it records, how to save it, and how to use it to check,

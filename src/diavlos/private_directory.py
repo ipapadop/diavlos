@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Creating a private working directory under a fixed root in a shared directory.
 
 Sessions keep their working files under a fixed root in `/tmp` on the destination, named

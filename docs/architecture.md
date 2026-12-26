@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Architecture
 
 This page describes the components of Diavlos, the design rules that they follow, the reason for
@@ -608,7 +610,7 @@ lists the pages.
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow |
 | [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting, threat model, and known limits |
 | [`CHANGELOG.md`](../CHANGELOG.md) | History in the Keep a Changelog format; user-visible changes go under `Unreleased` |
-| [`LICENSE`](../LICENSE) | MIT license of the distribution |
+| [`LICENSE`](../LICENSE) | Apache 2.0 license of the distribution |
 | `pyproject.toml`, `uv.lock` | Package metadata, tool configuration, and locked dependencies |
 | `.pre-commit-config.yaml` | Optional local hooks that run ruff and pyright through `uv` |
 

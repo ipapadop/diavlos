@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """A cancelled attach must not leave its program holding the terminal."""
 
 import asyncio

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Reach a service of the caller from a session on another host.
 
 A reverse forward makes a port of the caller available in the session. This example starts a small
