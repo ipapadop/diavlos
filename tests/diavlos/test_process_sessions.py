@@ -22,6 +22,7 @@ from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
+from tests.waiting import wait_until
 
 _TMUX_DATA = {
     "handle_id": "h",
@@ -222,7 +223,12 @@ async def test_a_recorded_session_is_found_again_while_its_process_runs(
 
     stubborn.kill()
     stubborn.wait()
-    assert await recorded.still_running(transport, "pgrep") == []
+
+    # The last `sleep` of the shell belongs to the session too, and outlives the shell briefly.
+    async def ended() -> bool:
+        return await recorded.still_running(transport, "pgrep") == []
+
+    await wait_until(ended, description="the recorded session to end")
 
 
 async def test_a_host_without_proc_is_refused_with_the_way_out(
