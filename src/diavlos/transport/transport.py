@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MIT
+import os
+from abc import ABC, abstractmethod
+
+from diavlos.command import Command
+
+
+class Transport(ABC):
+    """Abstract base class for command transports."""
+
+    @staticmethod
+    def _resolve(command: str | Command) -> str:
+        """Resolve a command to its string representation.
+
+        Args:
+            command: A string or a `Command` object.
+
+        Returns:
+            The string representation of the command.
+        """
+        if isinstance(command, Command):
+            return command.render()
+        return command
+
+    @abstractmethod
+    async def run(self, command: str | Command) -> str:
+        """Run a command and return its output.
+
+        Bytes that can't be decoded are replaced with U+FFFD, so output that isn't text
+        never raises.
+
+        Args:
+            command: The command to run.
+
+        Returns:
+            The standard output of the command.
+
+        Raises:
+            TransportError: If the command fails.
+        """
+
+    @abstractmethod
+    async def interactive(self, command: str | Command) -> None:
+        """Run a command interactively.
+
+        Args:
+            command: The command to run.
+
+        Raises:
+            TransportError: If the command fails.
+        """
+
+    @abstractmethod
+    async def push(self, local_path: str | os.PathLike[str], remote_path: str) -> None:
+        """Push a file or directory to the remote destination.
+
+        Args:
+            local_path: The local source path.
+            remote_path: The remote destination path, taken literally.
+
+        Raises:
+            TransportError: If the transfer fails.
+        """
+
+    @abstractmethod
+    async def pull(self, remote_path: str, local_path: str | os.PathLike[str]) -> None:
+        """Pull a file or directory from the remote source.
+
+        Args:
+            remote_path: The remote source path, taken literally.
+            local_path: The local destination path.
+
+        Raises:
+            TransportError: If the transfer fails.
+        """

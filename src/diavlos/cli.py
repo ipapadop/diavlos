@@ -1,0 +1,890 @@
+# SPDX-License-Identifier: MIT
+"""The `diavlos-cli` command: sessions kept in a JSON file between runs.
+
+It is also an example of an application built on Diavlos. It uses only what the `diavlos` package
+exports, and does the three things the library leaves to its caller:
+
+- `RegistryFile` persists the registry, through the `on_change` hook of `SessionRegistry`.
+- `connect` chooses the transport that reaches the host of a session.
+- `configure_logging` decides what is logged.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import fcntl
+import json
+import logging
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from diavlos import (
+    Diavlos,
+    DiavlosError,
+    Job,
+    LocalTransport,
+    RegistryDataError,
+    Session,
+    SessionCleanupError,
+    SessionExecutionError,
+    SessionFactory,
+    SessionRegistry,
+    SessionSetupError,
+    SessionStateError,
+    SessionStatus,
+    SessionType,
+    SSHTransport,
+    TransportError,
+)
+
+REGISTRY_VARIABLE = "DIAVLOS_REGISTRY"
+CONNECT_TIMEOUT_SECONDS = 10
+REMOTE_TIMEOUT_SECONDS = 60
+PROBE_WORKERS = 8
+LOCK_POLL_SECONDS = 0.05
+FAILURE = 1
+INTERRUPTED = 130
+
+
+class RegistryFile:
+    """A session registry in a JSON file that several processes can use.
+
+    A process that changes the registry holds a lock from loading the file until its last change is
+    saved, so no process overwrites the changes of another. Reading needs no lock, because a save
+    replaces the whole file at once. The lock is advisory: it protects only against processes that
+    also take it, and it needs a local filesystem.
+
+    Attributes:
+        path: The JSON file, with symbolic links resolved so that a save keeps them.
+    """
+
+    def __init__(self, path: Path) -> None:
+        """Name the file, which is created by the first change.
+
+        Args:
+            path: The JSON file.
+        """
+        self.path = path.expanduser().resolve()
+        self._locked = False
+
+    def read(self) -> SessionRegistry:
+        """Load the registry for a command that changes nothing.
+
+        Returns:
+            The registry; empty if the file doesn't exist.
+
+        Raises:
+            RegistryDataError: If the file doesn't hold a valid registry.
+        """
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = None
+        except ValueError as exc:
+            msg = f"{self.path} is not a JSON file: {exc}"
+            raise RegistryDataError(msg) from exc
+        return SessionRegistry(data, on_change=self._save)
+
+    @asynccontextmanager
+    async def locked(self) -> AsyncGenerator[SessionRegistry]:
+        """Load the registry and save each change to it, while no other process can.
+
+        The lock is on a file of its own, because a save replaces the registry file. It ends with
+        the process, so a crash doesn't leave it behind. A lock that another process holds is
+        tried again at intervals, because a blocking wait would also keep the event loop from
+        delivering an interrupt.
+
+        Yields:
+            The registry. A change made after the block ends is refused.
+
+        Raises:
+            RegistryDataError: If the file doesn't hold a valid registry.
+        """
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if not _try_lock(descriptor):
+                print(f"Waiting for another process to release {lock_path}", file=sys.stderr)
+                # Another process holds the lock, so nothing in this one can signal its release.
+                while not _try_lock(descriptor):  # noqa: ASYNC110
+                    await asyncio.sleep(LOCK_POLL_SECONDS)
+            self._locked = True
+            yield self.read()
+        finally:
+            self._locked = False
+            os.close(descriptor)
+
+    def _save(self, data: dict[str, Any]) -> None:
+        """Replace the file durably, as `on_change` must before Diavlos acts on a change.
+
+        The file is readable by its owner alone, because it names hosts, paths, and `user_data`.
+
+        Args:
+            data: The registry contents.
+
+        Raises:
+            RuntimeError: If the lock isn't held, so the save could lose a change of another
+                process.
+        """
+        if not self._locked:
+            msg = "The registry was changed without holding its lock"
+            raise RuntimeError(msg)
+        descriptor, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            Path(temporary).replace(self.path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+        # Without this, a power failure could bring the old file back.
+        directory = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Take the exclusive lock of an open file if no other process holds it.
+
+    Args:
+        descriptor: The open lock file.
+
+    Returns:
+        `True` if the lock was taken; `False` otherwise.
+    """
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def connect(registry: SessionRegistry, host: str | None) -> Diavlos:
+    """Return an entry point for the sessions of one host.
+
+    A `Diavlos` reaches every session through its one transport, and refuses a session on another
+    host, so each session needs the entry point of its own host.
+    A record names no machine for a local session, so a registry file must stay on one machine.
+
+    Args:
+        registry: The registry holding the sessions.
+        host: The SSH host, such as `user@address`, or `None` for the local machine.
+
+    Returns:
+        The entry point.
+    """
+    transport = (
+        LocalTransport()
+        if host is None
+        # Never prompt: several hosts are asked at once. `attach` still uses the terminal.
+        # The connect timeout doesn't cover a shared connection whose host stopped answering.
+        else SSHTransport(
+            host,
+            batch_mode=True,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
+            timeout=REMOTE_TIMEOUT_SECONDS,
+        )
+    )
+    return Diavlos(transport, SessionFactory(), registry, host)
+
+
+def get_record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
+    """Return the record of a session that must exist.
+
+    Args:
+        registry: The registry to search.
+        handle_id: The handle of the session.
+
+    Returns:
+        The registry record.
+
+    Raises:
+        SessionStateError: If the registry has no such session.
+    """
+    record = registry.get_session(handle_id)
+    if record is None:
+        msg = f"No session has the handle {handle_id!r}"
+        raise SessionStateError(msg)
+    return record
+
+
+def connect_to(registry: SessionRegistry, handle_id: str) -> Diavlos:
+    """Return the entry point for the host of one session.
+
+    Args:
+        registry: The registry holding the session.
+        handle_id: The handle of the session.
+
+    Returns:
+        The entry point.
+
+    Raises:
+        SessionStateError: If the registry has no such session.
+    """
+    return connect(registry, get_record(registry, handle_id)["data"]["host"])
+
+
+async def open_session(file: RegistryFile, handle_id: str) -> Session:
+    """Rebuild a running session, restoring any of its mounts and forwards that are down.
+
+    The lock is released on return, so a long command or attach doesn't block other processes.
+    The returned session can run commands, but it can't change the registry. It doesn't notice
+    if another process terminates the session: its next command fails, and can leave an empty
+    session root in `/tmp`.
+
+    Args:
+        file: The registry file.
+        handle_id: The handle of the session.
+
+    Returns:
+        The session. The caller closes it.
+
+    Raises:
+        SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
+    """
+    async with file.locked() as registry:
+        state = get_record(registry, handle_id)["state"]
+        if state != "active":
+            msg = (
+                f"Session {handle_id!r} is {state}; end it with: diavlos-cli terminate {handle_id}"
+            )
+            raise SessionStateError(msg)
+        session = await connect_to(registry, handle_id).get_session(handle_id)
+    if session is None:
+        msg = f"Session {handle_id!r} no longer runs"
+        raise SessionStateError(msg)
+    return session
+
+
+async def probe(registry: SessionRegistry) -> dict[str, SessionStatus | Exception]:
+    """Ask the host of each session for its status, several at once.
+
+    Args:
+        registry: The registry holding the sessions.
+
+    Returns:
+        The status of each handle, or the error if its host couldn't answer.
+    """
+    slots = asyncio.Semaphore(PROBE_WORKERS)
+
+    async def status(handle_id: str) -> SessionStatus | Exception:
+        """Return one status, or the error, so that one host can't hide the others."""
+        async with slots:
+            try:
+                return await connect_to(registry, handle_id).session_status(handle_id)
+            except Exception as exc:
+                return exc
+
+    handle_ids = registry.list_sessions(include_incomplete=True)
+    return dict(zip(handle_ids, await asyncio.gather(*map(status, handle_ids)), strict=True))
+
+
+async def create(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Create a session and print its handle.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+
+    Raises:
+        ValueError: If the workspace on a remote host is relative.
+    """
+    session_type = SessionType(args.type)
+    options: dict[str, Any]
+    if session_type is SessionType.DOCKER:
+        options = {"image": args.image, "name": args.name}
+    else:
+        workspace = args.workspace
+        if args.host is None:
+            # Reads only the working directory of this process, which waits on nothing.
+            workspace = str(Path(workspace).absolute())  # noqa: ASYNC240
+        elif not workspace.startswith("/"):
+            msg = f"The workspace on a remote host must be an absolute path: {workspace!r}"
+            raise ValueError(msg)
+        options = {"workspace": workspace}
+        if session_type is SessionType.TMUX:
+            options["session_name"] = args.name
+        else:
+            options["keep_log"] = args.keep_log
+    async with file.locked() as registry:
+        existing = registry.list_sessions(include_incomplete=True)
+        creation = asyncio.ensure_future(
+            connect(registry, args.host).create_session(session_type, **options)
+        )
+        try:
+            await asyncio.wait([creation])
+        except asyncio.CancelledError:
+            # An interrupt reaches a running command as a cancellation. Diavlos then releases
+            # what it made, but first waits for a step that it can't stop, such as an image
+            # pull. A second interrupt ends that wait, because it cancels every task.
+            print(
+                "Interrupted; waiting for the current step to end before releasing the session. "
+                "Interrupt again to stop waiting.",
+                file=sys.stderr,
+            )
+            creation.cancel()
+            while not creation.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait([creation])
+            if not creation.cancelled() and creation.exception() is None:
+                creation.result().close()
+            for handle_id in registry.list_sessions(include_incomplete=True):
+                if handle_id not in existing:
+                    print(f"To release it: diavlos-cli terminate {handle_id}", file=sys.stderr)
+            raise
+        with creation.result() as session:
+            print(session.handle_id)
+    return 0
+
+
+async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print each session with its type, host, and status.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    registry = file.read()
+    rows: list[dict[str, str | None]] = []
+    for handle_id, status in (await probe(registry)).items():
+        record = get_record(registry, handle_id)
+        failed = isinstance(status, Exception)
+        rows.append(
+            {
+                "handle_id": handle_id,
+                "type": record["type"],
+                "host": record["data"]["host"],
+                "status": "unreachable" if failed else status.value,
+                "error": str(status).strip() if failed else None,
+            }
+        )
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    layout = "{:<36}  {:<6}  {:<11}  {}"
+    print(layout.format("HANDLE", "TYPE", "STATUS", "HOST"))
+    for row in rows:
+        print(layout.format(row["handle_id"], row["type"], row["status"], row["host"] or "local"))
+        if row["error"] is not None:
+            print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
+    return 0
+
+
+async def inspect(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print the status and the whole record of one session as JSON.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    registry = file.read()
+    status = await connect_to(registry, args.handle).session_status(args.handle)
+    print(json.dumps({"status": status, **get_record(registry, args.handle)}, indent=2))
+    return 0
+
+
+def command_line(name: str, words: list[str]) -> str:
+    """Return the line of shell that the last arguments of a command name.
+
+    Args:
+        name: The name of the command, for the error.
+        words: The arguments.
+
+    Returns:
+        The line of shell.
+
+    Raises:
+        ValueError: If there are no arguments.
+    """
+    # Python versions differ in whether argparse removes the `--` before the command.
+    words = words[1:] if words[:1] == ["--"] else words
+    if not words:
+        msg = f"{name} needs a command to run"
+        raise ValueError(msg)
+    # One argument is a line of shell; several are the words of one command.
+    return words[0] if len(words) == 1 else shlex.join(words)
+
+
+async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Run a command in a session, and print its output once it ends.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status of the command.
+
+    Raises:
+        ValueError: If there is no command.
+    """
+    command = command_line("exec", args.command)
+    with await open_session(file, args.handle) as session:
+        if isinstance(session.transport, SSHTransport):
+            session.transport.timeout = None  # the command can take longer; see `--timeout`
+        result = await session.exec_cmd(command, timeout=args.timeout)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    return result.exit_code
+
+
+async def start(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Start a command in the background of a session, and print the ID of its job.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+
+    Raises:
+        ValueError: If there is no command.
+    """
+    command = command_line("start", args.command)
+    with await open_session(file, args.handle) as session:
+        print((await session.start_job(command)).id)
+    return 0
+
+
+async def get_job(session: Session, job_id: str) -> Job:
+    """Return a job that must exist.
+
+    Args:
+        session: The session of the job.
+        job_id: The ID of the job.
+
+    Returns:
+        The job.
+
+    Raises:
+        SessionStateError: If the session has no such job.
+    """
+    job = await session.get_job(job_id)
+    if job is None:
+        msg = f"No job has the ID {job_id!r}"
+        raise SessionStateError(msg)
+    return job
+
+
+def printable(text: str) -> str:
+    """Escape what could control a terminal, because a session can rewrite the text.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The text, with an escape sequence in place of each character that isn't printable.
+    """
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+
+
+def printable_lines(text: str) -> str:
+    """Escape what could control a terminal in each line of an error.
+
+    Args:
+        text: The text of the error, which can hold the output of a command in a session.
+
+    Returns:
+        The text without surrounding white space, with its line breaks kept.
+    """
+    return "\n".join(map(printable, text.strip().splitlines()))
+
+
+async def list_jobs(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print each job of a session with its status and command, oldest first.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        slots = asyncio.Semaphore(PROBE_WORKERS)
+
+        async def describe(job: Job) -> dict[str, str] | None:
+            """Return one row, or `None` if the job was removed after it was listed."""
+            async with slots:
+                try:
+                    status = await job.status()
+                except SessionExecutionError:
+                    if await session.get_job(job.id) is None:
+                        return None
+                    raise
+            return {"id": job.id, "status": status, "command": job.command}
+
+        described = await asyncio.gather(*map(describe, await session.list_jobs()))
+    rows = [row for row in described if row is not None]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    layout = "{:<32}  {:<9}  {}"
+    print(layout.format("JOB", "STATUS", "COMMAND"))
+    for row in rows:
+        first, *rest = map(printable, row["command"].splitlines() or [""])
+        print(layout.format(row["id"], row["status"], f"{first} ..." if rest else first))
+    return 0
+
+
+async def logs(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Copy what a job wrote to stdout and stderr.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        job = await get_job(session, args.job)
+        async for chunk in job.stream(follow=args.follow):
+            stream = sys.stdout if chunk.stream == "stdout" else sys.stderr
+            stream.write(chunk.text)
+            stream.flush()
+    return 0
+
+
+async def wait(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Wait for a job to end, and print its output.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status of the job.
+    """
+    with await open_session(file, args.handle) as session:
+        result = await (await get_job(session, args.job)).wait(args.timeout)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    return result.exit_code
+
+
+async def cancel(file: RegistryFile, args: argparse.Namespace) -> int:
+    """End the processes of a job, or keep it from starting.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        await (await get_job(session, args.job)).cancel()
+    return 0
+
+
+async def remove_job(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Delete the output and the exit code of a job that has ended.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        await (await get_job(session, args.job)).remove()
+    return 0
+
+
+async def attach(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Attach the terminal to a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status of the program that had the terminal, which reports its own errors. A
+        Docker shell exits with the status of its last command.
+    """
+    with await open_session(file, args.handle) as session:
+        try:
+            await session.interactive_shell()
+        except TransportError as exc:
+            if isinstance(exc.__cause__, subprocess.CalledProcessError):
+                return exc.__cause__.returncode
+            raise
+    return 0
+
+
+async def terminate(file: RegistryFile, args: argparse.Namespace) -> int:
+    """End a session in any state, and release everything it owns.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    async with file.locked() as registry:
+        await connect_to(registry, args.handle).terminate_session(
+            args.handle, kill_children=not args.keep_children
+        )
+    return 0
+
+
+async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Release what is left of the sessions that no longer run.
+
+    `Diavlos.reconcile()` releases only the sessions of its one host, which suits an application
+    with one host. The sessions here can be on several, so each is probed and released through its
+    own.
+
+    The hosts are probed without the lock, because one that doesn't answer would block other
+    processes until its timeout. What the probe found may have changed once the lock is held, so
+    each session is checked again before it is released.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status: nonzero if a session couldn't be probed or released.
+    """
+    releasable = {SessionStatus.VANISHED}
+    if args.incomplete:
+        releasable.add(SessionStatus.INCOMPLETE)
+    exit_status = 0
+    stale: list[str] = []
+    for handle_id, status in (await probe(file.read())).items():
+        if isinstance(status, Exception):
+            report_error(status, handle_id)
+            exit_status = FAILURE
+        elif status not in releasable:
+            print(f"{handle_id}: {status}, kept")
+        elif args.dry_run:
+            print(f"{handle_id}: {status}, would be released")
+        else:
+            stale.append(handle_id)
+    if not stale:
+        return exit_status
+    async with file.locked() as registry:
+        for handle_id in stale:
+            if registry.get_session(handle_id) is None:
+                continue  # another process released it
+            try:
+                diavlos = connect_to(registry, handle_id)
+                status = await diavlos.session_status(handle_id)
+                if status in releasable:
+                    await diavlos.terminate_session(handle_id)
+            except (DiavlosError, OSError) as exc:
+                report_error(exc, handle_id)
+                exit_status = FAILURE
+            else:
+                print(f"{handle_id}: {status}, {'released' if status in releasable else 'kept'}")
+    return exit_status
+
+
+def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
+    """Print an error, with each resource that a failed cleanup left behind.
+
+    Args:
+        error: The error.
+        subject: The subject of the error.
+    """
+    print(f"{subject}: {printable_lines(str(error))}", file=sys.stderr)
+    cleanup = error.cleanup_error if isinstance(error, SessionSetupError) else error
+    if isinstance(cleanup, SessionCleanupError):
+        for failure in cleanup.failures:
+            print(
+                f"  not released: {failure['resource_type']} {failure['locator']}: "
+                f"{printable_lines(str(failure['error']))}",
+                file=sys.stderr,
+            )
+        print(f"  to retry: diavlos-cli terminate {cleanup.handle_id}", file=sys.stderr)
+
+
+def configure_logging(verbosity: int) -> None:
+    """Send log records to stderr: warnings, and more from Diavlos if asked.
+
+    Args:
+        verbosity: The number of times `--verbose` was given.
+    """
+    logging.basicConfig(format="%(levelname)s: %(message)s")
+    if verbosity:
+        logging.getLogger("diavlos").setLevel(logging.INFO if verbosity == 1 else logging.DEBUG)
+
+
+def default_registry() -> Path:
+    """Return the registry file to use when no option names one.
+
+    Returns:
+        The file that `DIAVLOS_REGISTRY` names, or one in the user's state directory.
+    """
+    if configured := os.environ.get(REGISTRY_VARIABLE):
+        return Path(configured)
+    state = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
+    return Path(state) / "diavlos" / "sessions.json"
+
+
+def add_command_line(parser: argparse.ArgumentParser) -> None:
+    """Have a command take a line of shell as its last arguments.
+
+    Args:
+        parser: The parser of the command.
+    """
+    parser.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,  # the only form that keeps each `--` of the command itself
+        help="one line of shell, or a program and its arguments; options go before HANDLE",
+    )
+
+
+def add_job_commands(
+    add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
+) -> None:
+    """Add the commands that start and manage the jobs of a session.
+
+    Args:
+        add_parser: The function that adds a command.
+        handle: The parser of the handle, which each command takes first.
+    """
+    command = add_parser(
+        "start", parents=[handle], help="start a command in the background, and print its job ID"
+    )
+    command.set_defaults(run=start)
+    add_command_line(command)
+    command = add_parser("jobs", parents=[handle], help="list the jobs of a session")
+    command.set_defaults(run=list_jobs)
+    command.add_argument("--json", action="store_true", help="print JSON")
+    job = argparse.ArgumentParser(add_help=False, parents=[handle])
+    job.add_argument("job", help="ID of the job")
+    command = add_parser("logs", parents=[job], help="print what a job wrote")
+    command.set_defaults(run=logs)
+    command.add_argument("-f", "--follow", action="store_true", help="go on until the job ends")
+    command = add_parser(
+        "wait", parents=[job], help="wait for a job, print its output, and exit with its status"
+    )
+    command.set_defaults(run=wait)
+    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    command = add_parser("cancel", parents=[job], help="end a job")
+    command.set_defaults(run=cancel)
+    command = add_parser("remove-job", parents=[job], help="delete a job that has ended")
+    command.set_defaults(run=remove_job)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the parser, in which each command names the function that runs it.
+
+    Returns:
+        The argument parser.
+    """
+    parser = argparse.ArgumentParser(
+        prog="diavlos-cli", description="Manage Diavlos sessions kept in a JSON file."
+    )
+    parser.add_argument(
+        "--registry",
+        type=Path,
+        default=default_registry(),
+        metavar="FILE",
+        help=f"registry file; the default is ${REGISTRY_VARIABLE} or %(default)s",
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="count", default=0, help="log changes; -vv logs every step"
+    )
+    commands = parser.add_subparsers(title="commands", required=True, metavar="COMMAND")
+
+    command = commands.add_parser("create", help="create a session and print its handle")
+    command.set_defaults(run=create)
+    types = command.add_subparsers(title="types", required=True, dest="type", metavar="TYPE")
+    host = argparse.ArgumentParser(add_help=False)
+    host.add_argument("--host", help="SSH host, such as user@address; the default is this machine")
+    tmux = types.add_parser("tmux", parents=[host], help="a tmux session")
+    tmux.add_argument("name", help="name of the tmux session")
+    tmux.add_argument("workspace", help="directory the session starts in")
+    dtach = types.add_parser("dtach", parents=[host], help="a dtach session")
+    dtach.add_argument("workspace", help="directory recorded for the session; not entered")
+    dtach.add_argument("--keep-log", action="store_true", help="keep a log of the output")
+    docker = types.add_parser("docker", parents=[host], help="a Docker container")
+    docker.add_argument("image", help="image to run")
+    docker.add_argument("--name", help="name of the container")
+
+    command = commands.add_parser("list", help="list the sessions with their status")
+    command.set_defaults(run=list_sessions)
+    command.add_argument("--json", action="store_true", help="print JSON")
+
+    handle = argparse.ArgumentParser(add_help=False)
+    handle.add_argument("handle", help="handle of the session")
+    command = commands.add_parser("inspect", parents=[handle], help="print one record as JSON")
+    command.set_defaults(run=inspect)
+    command = commands.add_parser("attach", parents=[handle], help="attach the terminal")
+    command.set_defaults(run=attach)
+    command = commands.add_parser(
+        "exec", parents=[handle], help="run a command, and exit with its status"
+    )
+    command.set_defaults(run=execute)
+    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    add_command_line(command)
+    add_job_commands(commands.add_parser, handle)
+
+    command = commands.add_parser("terminate", parents=[handle], help="end a session in any state")
+    command.add_argument(
+        "--keep-children",
+        action="store_true",
+        help="leave the processes running that outlive the terminal, also if they cannot be killed",
+    )
+    command.set_defaults(run=terminate)
+
+    command = commands.add_parser("reconcile", help="release sessions that no longer run")
+    command.set_defaults(run=reconcile)
+    command.add_argument("--dry-run", action="store_true", help="only print what would be released")
+    command.add_argument(
+        "--incomplete",
+        action="store_true",
+        help="also release sessions whose creation or release was interrupted",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one command.
+
+    Args:
+        argv: The arguments, or `None` to use those of the process.
+
+    Returns:
+        The exit status.
+    """
+    args = build_parser().parse_args(argv)
+    configure_logging(args.verbose)
+    try:
+        return asyncio.run(args.run(RegistryFile(args.registry), args))
+    except (DiavlosError, OSError, ValueError) as exc:
+        report_error(exc)
+        return FAILURE
+    except KeyboardInterrupt:
+        return INTERRUPTED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

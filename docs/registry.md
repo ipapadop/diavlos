@@ -1,0 +1,211 @@
+# Session registry
+
+This page describes the registry: what it records, how to save it, and how to use it to check,
+sweep, and clean up sessions. The snippets run in a coroutine and use a `diavlos` object, an
+instance of `Diavlos`.
+
+`SessionRegistry` keeps the metadata of sessions in memory only. Each session has one record, stored
+under its handle.
+
+## Persistence
+
+Your application saves the registry. Serialize `registry.data`, a JSON-compatible dictionary, in any
+way, and pass it back as `SessionRegistry(data)` to rebuild sessions later.
+
+### Save each change
+
+Session creation and termination record each step in the registry before they act on it, so an
+interrupted operation can be found and cleaned up later. This record survives a crash only if you
+save the registry each time it changes.
+
+To do so, pass `on_change`. Diavlos calls it with `registry.data` after every mutation. The callback
+must write the data durably before it returns. If it raises an exception, the registry rolls back
+the mutation in memory, and the operation stops before it touches any external resource.
+
+```python
+import json
+import os
+from pathlib import Path
+
+from diavlos import SessionRegistry
+
+path = Path("sessions.json")
+
+
+def save(data: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w") as stream:
+        json.dump(data, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+
+
+registry = SessionRegistry(json.loads(path.read_text()) if path.exists() else None, on_change=save)
+```
+
+This example is sufficient for one process. For a file that several processes share, see
+`RegistryFile` in [`src/diavlos/cli.py`](../src/diavlos/cli.py), which adds a lock.
+
+## Record contents
+
+Each record has these parts:
+
+| Key | Content |
+| --- | --- |
+| `schema_version` | The version of the record shape. |
+| `type` | The session type: a `SessionType` value, or a name that a [custom backend](custom-backends.md) registered. |
+| `state` | The lifecycle state. See [Lifecycle states](#lifecycle-states). |
+| `data` | The data that Diavlos manages. It must match the schema of the type exactly. |
+| `user_data` | A value of the caller. See [User data](#user-data). |
+
+The schemas of the built-in types are `DockerSessionData`, `TmuxSessionData`, and
+`DtachSessionData`. The `handle_id` in `data` must be equal to the key of the record.
+
+A handle names host paths that cleanup removes. It must therefore have 1 to 40 characters, each a
+letter, a digit, `_`, `.`, or `-`, and it must start with a letter or digit. Generated handles are
+UUIDs.
+
+The constructor and `set_session()` raise `RegistryDataError` if a record breaks these rules.
+`SessionRegistry.validate(data)` does the same check without building a registry.
+
+### Lifecycle states
+
+The state of a record only moves forward:
+
+| State | Meaning |
+| --- | --- |
+| `creating` | Creation is in progress, or it was interrupted. |
+| `active` | Creation is complete. |
+| `cleanup_pending` | Release of the session started and is not complete. |
+
+A record in the `creating` or `cleanup_pending` state is incomplete. `list_sessions()` returns only
+the active sessions, unless you pass `include_incomplete=True`.
+
+### User data
+
+A record can hold `user_data`, any value that the caller wants to associate with the session. The
+default is `None`. Diavlos stores the value but never reads or validates it. If you save
+`registry.data`, keep the value serializable.
+
+- To set the value when you store a session, pass it to `create_session(..., user_data=...)` or
+  `set_session(..., user_data=...)`.
+- To read the value, call `registry.get_user_data(handle_id)`.
+- To replace the value, call `registry.set_user_data(handle_id, value)`.
+
+## Session status
+
+`session_status()` reports the status of one handle and changes nothing:
+
+```python
+from diavlos import SessionStatus
+
+match await diavlos.session_status(handle_id):
+    case SessionStatus.ACTIVE:
+        ...  # record active, runtime present
+    case SessionStatus.VANISHED:
+        ...  # record active, runtime gone
+    case SessionStatus.INCOMPLETE:
+        ...  # creating or cleanup-pending
+    case SessionStatus.UNUSABLE:
+        ...  # record cannot be read
+    case SessionStatus.UNKNOWN:
+        ...  # no such handle
+```
+
+`get_session()` gives less detail, and it can release resources:
+
+| Status | Result of `get_session()` |
+| --- | --- |
+| `ACTIVE` | Rebuilds the session and returns it. |
+| `VANISHED` | Releases the remaining resources of the session, deletes its record, and returns `None`. |
+| `INCOMPLETE` | Raises `SessionStateError`. See [Interrupted sessions](#interrupted-sessions). |
+| `UNUSABLE` | Returns `None`. |
+| `UNKNOWN` | Returns `None`. |
+
+For a session on another host, `session_status()` and `get_session()` both raise `SessionHostError`.
+
+## Reconciliation
+
+`get_session()` looks only at the handle that you give it, so records whose runtime is gone
+accumulate unnoticed. `reconcile()` sweeps the whole registry. It probes the runtimes concurrently
+and releases the resources of each session whose runtime is gone or whose record cannot be read.
+Then it reports what it found:
+
+```python
+report = await diavlos.reconcile()
+print(report.active, report.released, report.incomplete, report.failed)
+```
+
+| Field | Content |
+| --- | --- |
+| `active` | The handles whose runtime is present. |
+| `released` | The handles whose resources were released and whose records were deleted. |
+| `incomplete` | The handles of incomplete records, which the sweep did not change. |
+| `failed` | The exception for each handle that could not be probed or released. |
+
+A failure on one handle does not stop the sweep. In these two cases, Diavlos always keeps the record
+and reports the handle in `failed`:
+
+- The session is on another host. The exception is a `SessionHostError`. If you use several hosts,
+  call `reconcile()` on the `Diavlos` object of each host.
+- The handle is not a safe path component. The exception is a `RegistryDataError`, and Diavlos never
+  releases such a record.
+
+### Incomplete records
+
+By default, `reconcile()` reports incomplete records and does not change them. In the registry, a
+record that a crash left looks exactly like the record of a session that is being created now.
+
+**Caution:** Do not pass `cleanup_incomplete=True` while a session is being created against the
+registry. The sweep would release that session and break its creation.
+
+If no session is being created, pass `cleanup_incomplete=True` to release the incomplete records
+too. Alternatively, release them one at a time with `cleanup_session()`.
+
+## Interrupted sessions
+
+A crash or a failed cleanup can interrupt the creation or the termination of a session. The registry
+then holds an incomplete record, and `cleanup_session()` completes the release. After a crash, this
+is possible only if the registry was [saved at each change](#save-each-change).
+
+**Caution:** Run this loop only when no session is being created against the registry, because it
+also releases a session whose creation is in progress.
+
+```python
+for handle_id in diavlos.list_sessions(include_incomplete=True):
+    if handle_id not in diavlos.list_sessions():
+        await diavlos.cleanup_session(handle_id)
+```
+
+`cleanup_session()` releases the resources in this order, and then deletes the record:
+
+1. The runtime.
+2. The forwards and reverse forwards.
+3. The mounts, and the directories made for them.
+4. The session root.
+
+If a resource cannot be released, `cleanup_session()` raises `SessionCleanupError`, which lists each
+failure in `failures`. The record stays, so you can try again later. For an active session,
+`cleanup_session()` raises `SessionStateError`.
+
+Cleanup removes only what the registry proves that Diavlos created. For the effect on mount targets,
+see [Interrupted sessions with mounts](sshfs-mounts.md#interrupted-sessions).
+
+### Sessions that cannot be rebuilt
+
+`get_session()` can fail to rebuild a session, for example with `MountRecoveryError` because a mount
+cannot be restored. The record then stays active, so `cleanup_session()` refuses it. Release the
+session by its handle, which needs no `Session` object:
+
+```python
+await diavlos.terminate_session(handle_id)
+```
+
+## Related pages
+
+- [Sessions](sessions.md): create, use, and end a session.
+- [SSHFS mounts](sshfs-mounts.md): how mounts are recorded, restored, and released.
+- [Forwards](forwards.md): how forwards are recorded and restored.
+- [Architecture](architecture.md#session-lifecycle): the design of the session lifecycle.
+- [Command line](cli.md#registry-file): the registry file of `diavlos-cli`.

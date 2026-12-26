@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: MIT
+from dataclasses import dataclass
+
+from diavlos.manifest import SyncMapping
+
+
+@dataclass(frozen=True, slots=True)
+class SyncFailure:
+    """One file transfer that failed during a batch sync."""
+
+    mapping: SyncMapping
+    error: Exception
+
+
+def cleanup_failure(
+    phase: str, resource_type: str, locator: str, error: Exception
+) -> dict[str, object]:
+    """Build one structured record for the `failures` list of a cleanup error.
+
+    Args:
+        phase: The cleanup phase that failed.
+        resource_type: The type of resource that couldn't be released.
+        locator: The identifier of the resource.
+        error: The failure.
+
+    Returns:
+        The structured failure record.
+    """
+    return {
+        "phase": phase,
+        "resource_type": resource_type,
+        "locator": locator,
+        "error": error,
+    }
+
+
+class DiavlosError(Exception):
+    """Base exception for all errors raised by Diavlos."""
+
+
+class MountConfigurationError(DiavlosError):
+    """Raised when typed mount or SSHFS configuration is invalid."""
+
+
+class MountSetupError(DiavlosError):
+    """Raised when a mount can't be created or made available."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        cleanup_error: "MountCleanupError | None" = None,
+    ) -> None:
+        """Initialize a setup error with optional rollback failure context.
+
+        Args:
+            message: The description of the mount setup failure.
+            cleanup_error: The aggregate failure raised while rolling back setup.
+        """
+        super().__init__(message)
+        self.cleanup_error = cleanup_error
+
+
+class MountCleanupError(DiavlosError):
+    """Raised when a mount can't be released completely."""
+
+    def __init__(self, message: str, failures: list[dict[str, object]]) -> None:
+        """Initialize an aggregate mount cleanup error.
+
+        Args:
+            message: The description of the incomplete cleanup.
+            failures: The structured descriptions of individual release failures.
+        """
+        super().__init__(message)
+        self.failures = failures
+
+
+class MountRecoveryError(DiavlosError):
+    """Raised when a mount can't be safely reconciled during recovery."""
+
+
+class ContainerConfigurationError(DiavlosError):
+    """Raised when the options of a Docker session's container are invalid."""
+
+
+class ForwardConfigurationError(DiavlosError):
+    """Raised when typed port-forward configuration is invalid."""
+
+
+class ForwardSetupError(DiavlosError):
+    """Raised when a port forward can't be established."""
+
+
+class ForwardCleanupError(DiavlosError):
+    """Raised when a port forward can't be released completely."""
+
+    def __init__(self, message: str, failures: list[dict[str, object]]) -> None:
+        """Initialize an aggregate forward cleanup error.
+
+        Args:
+            message: The description of the incomplete cleanup.
+            failures: The structured descriptions of individual release failures.
+        """
+        super().__init__(message)
+        self.failures = failures
+
+
+class SessionCleanupError(DiavlosError):
+    """Raised when cleanup leaves one or more session-owned resources behind."""
+
+    def __init__(self, handle_id: str, failures: list[dict[str, object]]) -> None:
+        """Initialize the error with the session handle and cleanup failures.
+
+        Args:
+            handle_id: The identifier of the session whose cleanup failed.
+            failures: The structured descriptions of each failed cleanup operation.
+        """
+        super().__init__(f"Cleanup failed for session {handle_id!r}")
+        self.handle_id = handle_id
+        self.failures = failures
+
+
+class SessionStateError(DiavlosError):
+    """Raised when an operation is incompatible with a session lifecycle state."""
+
+
+class SessionHostError(DiavlosError):
+    """Raised when a session is on a host that the `Diavlos` it is asked of doesn't reach."""
+
+
+class SessionSetupError(DiavlosError):
+    """Raised when a session fails to initialize or connect."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        handle_id: str | None = None,
+        cleanup_error: SessionCleanupError | None = None,
+    ) -> None:
+        """Initialize a setup error with optional lifecycle recovery context.
+
+        Args:
+            message: The description of the setup failure.
+            handle_id: The provisional session identifier available for cleanup.
+            cleanup_error: The cleanup failure raised while rolling back setup.
+        """
+        super().__init__(message)
+        self.handle_id = handle_id
+        self.cleanup_error = cleanup_error
+
+
+class RegistryDataError(DiavlosError):
+    """Raised when session registry data has an invalid structure."""
+
+
+class TransportError(DiavlosError):
+    """Raised when transport or command execution fails."""
+
+
+class SessionExecutionError(DiavlosError):
+    """Raised when a command fails in a session, or its result or output can't be read."""
+
+
+class SessionTimeoutError(DiavlosError):
+    """Raised when a command doesn't finish inside a session before its timeout.
+
+    The command keeps running, because sessions outlive the caller by design. A timeout
+    means that Diavlos stopped waiting, not that the command stopped.
+    """
+
+
+class BatchSyncError(DiavlosError):
+    """Raised when one or more transfers fail during a batch sync operation."""
+
+    def __init__(self, message: str, errors: list[SyncFailure]) -> None:
+        """Initialize the batch sync error with individual transfer failures.
+
+        Args:
+            message: The summary error message.
+            errors: The details of each failed transfer.
+        """
+        super().__init__(message)
+        self.errors = errors

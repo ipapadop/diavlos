@@ -1,0 +1,130 @@
+# Security policy
+
+This page explains how to report a vulnerability in Diavlos, what Diavlos trusts, and which limits
+are known.
+
+## Supported versions
+
+Diavlos is at 0.x. Only the latest release gets security fixes.
+
+## Reporting a vulnerability
+
+Do not open a public issue. Report vulnerabilities privately through [GitHub Security
+Advisories](https://github.com/ipapadop/diavlos/security/advisories/new). Include the Diavlos
+version, the session type and transport, and the steps to reproduce.
+
+## Threat model
+
+Diavlos runs shell commands on local and remote hosts by design. It trusts its caller:
+
+- Diavlos executes the commands passed to `run_cmd()` and `exec_cmd()` as given, with the
+  permissions of the user that runs them.
+- Host names, paths, session names, image names, and manifest contents must not come from untrusted
+  users. Diavlos quotes them where it renders commands, but it does not decide whether a caller may
+  use them.
+- `SSHTransport` uses the system `ssh` and `scp` clients and their configuration, including host key
+  checking. Diavlos does not handle passwords or keys.
+- The registry is held in memory. An application that saves it owns the file and its permissions.
+  See [Persistence](docs/registry.md#persistence).
+
+A vulnerability is a way for input that respects these rules to do something that the caller did not
+ask for. Examples are to run commands, to read or write files, and to open network access.
+
+### Known limits
+
+The caller is trusted. What runs inside a session is not trusted. A session can run code that the
+caller does not control, such as an agent. That code can write files, listen on ports, and use every
+credential that the session user can read. The following limits are known. They are not
+vulnerabilities.
+
+#### A pull follows symlinks
+
+A session can put a symlink where the caller expects a file. The caller then receives any file of
+the session host, or of the Docker host, that the transport user can read. See [Copying
+files](docs/sessions.md#copying-files).
+
+#### A read-only mount does not restrict the mount key
+
+The session host mounts with an SSH key. Unless the caller restricts that key, it gives every
+process of the session user a shell on the caller account. The commands of a tmux or dtach session
+are such processes. See [Restricting the mount key](docs/sshfs-mounts.md#restricting-the-mount-key).
+
+#### Forwards accept every connection that reaches them
+
+Diavlos adds no authentication to a forward or a reverse forward. These users and containers can
+reach them:
+
+| Session | Forward | Reverse forward |
+|---|---|---|
+| Every session | Every local user of the caller | Every local user of the session host |
+| Docker session, in addition | Every local user of the Docker host | Every local user of the Docker host, and every container on that host |
+
+See [Port forwards](docs/forwards.md#port-forwards) and [Reverse
+forwards](docs/forwards.md#reverse-forwards).
+
+#### Command text is not secret
+
+Exceptions that report a command include its text, and so does the traceback of a command that
+failed. An application may log them, though Diavlos does not. Other users of a host can also see
+command text in process arguments. See [Secrets in commands](docs/sessions.md#secrets-in-commands).
+
+#### A session root that vanishes can be taken
+
+A session keeps its working files in the [session root](docs/architecture.md#session-root),
+`/tmp/diavlos-session-<handle>`. Diavlos makes it with mode 0700 at creation, before anything on the
+session host names the handle.
+
+The root can be removed while the session runs, for example when `/tmp` is cleaned. Another local
+user who knows the handle can then create the root first. `ps` shows the handle once the session
+runs.
+
+Diavlos refuses such a root. `exec_cmd()`, copies, and new mounts fail and do not write into it.
+Termination leaves it alone.
+
+#### A tmux tag does not prove who set it
+
+A tmux session carries its handle in the user option `@diavlos-handle`. Diavlos acts only on a
+session with the recorded name and that tag. The tag proves that Diavlos created a session, but not
+who set the tag:
+
+- Any process of the session user can set `@diavlos-handle`.
+- tmux reads a server, window, or pane option of that name before the option of the session. It
+  reads a global session option when the session has none.
+
+#### A mount tag does not prove who made a mount
+
+Diavlos gives each mount a random source name, `diavlos-<32 hex digits>`. It unmounts a recorded
+mount, or reports it healthy, only while the mount at its path still has that name. The name proves
+only which mount Diavlos made. Two risks follow:
+
+- **A copied name.** The name is in the mount table of the session host, which every local user can
+  read. After the mount of the session vanishes, a process that can mount at the same path can mount
+  there under that name. Releasing the record then unmounts that mount. fusermount still refuses to
+  unmount the mount of another user.
+- **A mount between the check and the unmount.** The check and the unmount are two programs in one
+  shell command. A mount placed at the path between them is unmounted instead. fusermount unmounts
+  only a FUSE mount of the session user.
+
+The risk depends on the mount point:
+
+| Mount | At risk | Reason |
+|---|---|---|
+| Staged mount of a Docker session | No | Its point, `<session root>/mounts/<tag>`, is named by its own tag, so no other mount is ever made there. Only the session user can create anything in the session root. |
+| tmux or dtach mount | Yes | The caller chooses its target. |
+| Late mount of a Docker session | Yes | Its point is `<session root>/mounts/late/<target name>`. The container sees the mount by that name, and a later mount at the same target reuses the point. Only a process of the session user can place a mount there. The container cannot, because it sees the directory that holds the point read-only, unless its options let it mount file systems, as `privileged` does. A session that was created before this protection was added keeps a writable directory, so create it again. |
+
+See [Mount identity](docs/sshfs-mounts.md#mount-identity).
+
+#### An interactive attach applies the caller's ssh_config
+
+Commands and transfers forward nothing that the ssh_config of the caller sets. `interactive()` uses
+that ssh_config unchanged, on a master of its own. As a result, its agent, X11, and port forwarding
+open, and its `LocalCommand` runs.
+
+A forwarded agent lets root and the session user on the session host sign with the keys of the
+caller. The agent and the port forwards stay open for as long as that master runs: during the attach
+and for 60 seconds after it ends. A connection through one of those port forwards keeps the master
+alive for as long as the connection lasts.
+
+`SSHTransport.close()` ends an idle master at once, but not a master with such a connection. See
+[SSH configuration](docs/transports.md#ssh-configuration).

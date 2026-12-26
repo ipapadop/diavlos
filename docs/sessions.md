@@ -1,0 +1,536 @@
+# Sessions
+
+A session is a runtime on the session host, such as a container or a tmux session, together with the
+resources that it owns. This page covers the session types, how to run commands and read their
+output, how to copy files, and how to end a session.
+
+The snippets on this page run in a coroutine, and use these objects:
+
+```python
+from diavlos import Diavlos, LocalTransport, SessionFactory, SessionType
+
+diavlos = Diavlos(LocalTransport(), SessionFactory())
+session = await diavlos.create_session(SessionType.TMUX, session_name="work", workspace="/tmp")
+```
+
+To reach another host, see [Transports](transports.md#ssh-usage). The programs that each session
+type needs are in [Requirements](requirements.md#required-programs).
+
+## Session types
+
+Every session supports command execution, interactive attachment, file synchronization, rebuild from
+the registry, and termination. The [examples](../examples/README.md) show the arguments that are
+specific to each type.
+
+| Type | Runtime | Reached through |
+|---|---|---|
+| `SessionType.DOCKER` | A container | The Docker SDK and a reachable Docker daemon |
+| `SessionType.TMUX` | A tmux session | The selected transport |
+| `SessionType.DTACH` | A dtach process and a FIFO | The selected transport |
+
+Every session keeps its working files on the session host in one private directory, the session
+root: `/tmp/diavlos-session-<handle>`. Only the session user can access it. Termination removes it.
+See [Session root](architecture.md#session-root).
+
+A session can also own [forwards](forwards.md) and SSHFS mounts of caller directories. See
+[SSHFS mounts](sshfs-mounts.md).
+
+### Docker
+
+A Docker session runs a container from the `image` that you give. To configure the container, use
+[container options](#container-options).
+
+### tmux
+
+A tmux session needs tmux 2.1 or later on the session host. On an older version, creation raises
+`SessionSetupError`.
+
+The session name must meet these rules, or creation raises `SessionSetupError`:
+
+- It is not empty.
+- It contains no whitespace, control character, `:`, `.`, `/`, `#`, or backslash.
+- It does not start with `$`, `@`, `%`, `=`, or `-`.
+- It does not end with `;`.
+
+The command that creates the tmux session also tags it: it sets the tmux user option
+`@diavlos-handle` to the session handle. Every later tmux command acts only on the tmux session that
+has exactly the recorded name and that tag.
+
+A tmux session with the same name but without that tag counts as absent. An example is one that the
+user started after the Diavlos session ended. Diavlos never types into it, captures it, or kills it.
+
+### dtach
+
+Diavlos derives every path of a dtach session from the handle. The socket, the FIFO, and any log are
+in `<session root>/dtach`.
+
+To attach without Diavlos, run `dtach -a <session.socket_path>` on the session host. To detach,
+press `Ctrl-\`.
+
+### Stop timeout
+
+Docker and dtach sessions take `stop_timeout`. This value is the number of whole seconds, zero or
+more, that the runtime has to exit on `SIGTERM` when the session is released. After that time, the
+runtime is killed.
+
+| Type | Default | How it is applied |
+|---|---|---|
+| Docker | 1 | Diavlos passes it to the Docker daemon, which kills the container when the time has passed. |
+| dtach | 2 | Diavlos sends `SIGKILL` when the time has passed. |
+
+The record stores the value, so `cleanup_session()` and `reconcile()` in a later process use the
+same one. The registry rejects negative and boolean values when it loads or stores a record.
+
+The shell of a Docker container ignores `SIGTERM`, so the release of such a container always waits
+for the full timeout. To avoid the wait, set the timeout to zero:
+
+```python
+session = await diavlos.create_session(SessionType.DOCKER, image="alpine:3.20", stop_timeout=0)
+```
+
+### Custom types
+
+To add a session type of your own, call `register_session("name")`. `create_session()` then takes
+that name, and the registry stores the records of that type. See [Custom
+backends](custom-backends.md) and
+[examples/custom_backend.py](../examples/custom_backend.py).
+
+## Container options
+
+`ContainerOptions` configures the container of a Docker session:
+
+```python
+from diavlos import ContainerOptions
+
+session = await diavlos.create_session(
+    SessionType.DOCKER,
+    image="python:3.13",
+    options=ContainerOptions(
+        environment={"PYTHONUNBUFFERED": "1"},
+        working_dir="/work",
+        user="1000:1000",
+        mem_limit="8g",
+        cpus=2,
+        gpus="all",
+        extra={"shm_size": "1g"},
+    ),
+)
+```
+
+If you do not give a field, the image or the Docker daemon decides its value. `exec_cmd()`,
+`run_cmd()`, and `interactive_shell()` use the environment, directory, and user of the container.
+
+| Field | Meaning |
+|---|---|
+| `environment` | The environment variables of the container. |
+| `working_dir` | The directory in the container that commands start in. |
+| `user` | The user that commands run as: a name or UID, optionally followed by `:` and a group. |
+| `command` | The command of the main process. |
+| `entrypoint` | The program of the main process. It receives `command` as arguments. |
+| `mem_limit` | The memory limit in bytes, or with a unit, such as `8g`. |
+| `cpus` | The number of CPUs that the container can use, such as `1.5`. |
+| `gpus` | The number of GPUs to attach, or `all`. |
+| `devices` | The host devices to add, each as `host path:container path:permissions`. |
+| `network` | The name of an existing network to join. |
+| `extra` | Other arguments of the Docker SDK. |
+
+**Main process.** The session runs commands only while the main process of the container runs. If
+you give a `command` that ends, the session can run no commands after it ends.
+
+**Network.** Diavlos neither creates nor removes the network. A container on `host`, on `none`, or
+on the network of another container has no address of its own. Creation therefore refuses
+[forwards](forwards.md) with such a network.
+
+**Visibility.** Diavlos does not record or log the options. But `docker inspect` shows them,
+including the values of `environment`, to anyone who can reach the Docker daemon.
+
+### Extra Docker SDK arguments
+
+`extra` takes any other argument of the
+[`containers.run()`](https://docker-py.readthedocs.io/en/stable/containers.html) function of the
+Docker SDK. Diavlos does not check the values of these arguments.
+
+An argument in `extra` overrides the field that sets the same argument. It replaces the whole value:
+`environment` in `extra` is not merged with the `environment` field. The fields have the names of
+the SDK arguments, with two exceptions:
+
+| Field | Name in `extra` |
+|---|---|
+| `cpus` | `nano_cpus` |
+| `gpus` | `device_requests` |
+
+Diavlos sets some arguments itself, to own and release the container. It refuses these arguments in
+`extra`: `auto_remove`, `detach`, `image`, `labels`, `name`, `ports`, `remove`, and `volumes`.
+
+## Running commands
+
+A session has two methods that run a command. To get the exit code and output of a command, use
+`exec_cmd()`. To give a command to the session without waiting for a tmux or dtach shell to finish
+it, use `run_cmd()`.
+
+| Behavior | `exec_cmd()` | `run_cmd()` on Docker | `run_cmd()` on tmux and dtach |
+|---|---|---|---|
+| Returns when | The command ends | The command ends | The detached shell has been sent the command |
+| Returns | A `CommandResult` | The output of the command | A confirmation |
+| Non-zero exit code | In the result | Raises `SessionExecutionError` | Not reported |
+
+### Run a command to completion
+
+`exec_cmd()` reports how the command ended in the same way on every backend:
+
+```python
+result = await session.exec_cmd("pytest -q", timeout=600)
+if not result.ok:
+    print(result.exit_code, result.stderr)
+
+# Or let a failure raise:
+(await session.exec_cmd("make build")).check()
+
+# In a directory and with variables of its own:
+await session.exec_cmd("pytest -q", cwd="/work/app", env={"CI": "1"})
+```
+
+A non-zero exit code is a result, not an error. To raise `SessionExecutionError` for it, call
+`CommandResult.check()`.
+
+| Argument | Effect |
+|---|---|
+| `cwd` | Runs this command in the given directory, which must be an absolute path. If the session cannot enter it, the command does not run and the exit code is not zero. |
+| `env` | Adds variables to the environment of the session for this command. They override variables of the same name. |
+| `timeout` | Limits the wait, in seconds. If the command has not finished in that time, `exec_cmd()` raises `SessionTimeoutError`. |
+
+A timeout leaves the command running, because sessions outlive the caller by design. Its result is
+then lost to the caller. If you need the result later, start a [durable job](#durable-jobs).
+
+### Backend differences
+
+| Aspect | tmux and dtach | Docker |
+|---|---|---|
+| Where `exec_cmd()` runs the command | In the shell of the session, or in a subshell of it if you give `cwd` or `env` | In an independent `/bin/sh -c` in the container |
+| A `cd` or an export in the command | Stays in effect for the next command, unless the command ran in a subshell | Does not carry over |
+| A command that ends in `exit` | Ends the session, as if you typed it, unless the command ran in a subshell | Does not end the session |
+| A command that starts while another one runs | Waits until the current foreground command of the shell ends | Does not wait |
+
+tmux and dtach have no channel that returns the result of a command. `exec_cmd()` therefore writes
+the output and exit code to files, the spool, in the session root, and polls for the result. This
+method has these effects:
+
+- Each poll is one round trip of the transport.
+- A command can wait for an earlier one, because the session has one shell. To limit the wait, pass
+  a `timeout`.
+- `terminate()` removes the spool.
+
+### Commands that read input
+
+The standard input of an `exec_cmd()` command is empty on every backend. A program that asks for
+input fails, or continues with an empty answer. To answer it, pipe the answers into it, for example
+`echo yes | ./configure`. To answer it from an attached terminal, use `run_cmd()` instead.
+
+**Caution:** In a tmux or dtach session, do not run a program that opens the terminal itself, as
+`sudo` and `ssh` do for a password. It takes the next line that Diavlos sends as its input, so the
+next command does not run. Use `sudo -n` or `ssh -o BatchMode=yes`, which fail instead.
+
+### Shell syntax on Docker
+
+On Docker, `run_cmd()` does not run a command string through a shell, but `exec_cmd()` does. For a
+pipeline or a redirection, use `exec_cmd()`.
+
+## Durable jobs
+
+A job is a command that runs in the background of a session. It keeps running after your program
+exits, and a later process can get its output and exit code:
+
+```python
+job = await session.start_job("make -j8", cwd="/work/app", env={"CI": "1"})
+print(job.id)  # Save it, with the handle of the session.
+
+# In a later process, after get_session():
+job = await session.get_job(job_id)
+result = await job.wait(timeout=600)
+print(result.exit_code, result.stdout)
+```
+
+| Method | Effect |
+|---|---|
+| `session.start_job(command, cwd=, env=)` | Starts a job and returns it. The arguments mean the same as for `exec_cmd()`. |
+| `session.get_job(job_id)` | Returns the job, or `None` if the session has no such job. |
+| `session.list_jobs()` | Returns the jobs, oldest first. Use it if your program ended before it saved an ID. |
+| `job.status()` | Returns the [status](#job-status). |
+| `job.stream(follow=True)` | Yields the output from the start, as `JobOutput` objects with a `stream` and a `text`. It ends with the job, or with `follow=False` after the present output. |
+| `job.wait(timeout=)` | Waits for the end and returns a `CommandResult`. On a timeout, it raises `SessionTimeoutError`, and the job keeps running. |
+| `job.cancel()` | Ends the processes of the job: `SIGTERM`, then `SIGKILL` after at least two seconds. |
+| `job.remove()` | Deletes the output and the exit code of a job that has ended. |
+
+Reading a job does not change it, so you can call `stream()` and `wait()` again. The output stays in
+the session until you call `remove()` or end the session. It has no size limit, and `wait()` holds
+all of it in memory. For a large output, use `stream()`.
+
+### Job status
+
+| `JobStatus` | Meaning |
+|---|---|
+| `PENDING` | The shell of the session did not start the job yet, because it runs a foreground command |
+| `RUNNING` | The process of the job exists |
+| `FINISHED` | The job recorded an exit code |
+| `CANCELLED` | The job was cancelled, and recorded no exit code |
+| `LOST` | The job ended and recorded no exit code, for example because something killed it, or it can no longer start |
+
+For a cancelled or lost job, `wait()` raises `SessionExecutionError`, but `stream()` still yields
+its output.
+
+### Where a job runs
+
+| Aspect | tmux and dtach | Docker |
+|---|---|---|
+| Started by | The shell of the session, in a subshell | `/bin/sh` in the container |
+| Directory and variables at the start | Those of the shell | Those of the container |
+| Files of the job | `jobs` in the session root | `/tmp/diavlos-jobs-<handle>` in the container |
+
+A job cannot change the directory or the variables of the session, and an `exit` in it ends only the
+job. Its input is empty.
+
+### Limits of jobs
+
+- `terminate()` kills the jobs of the session. It cannot find a process that started a session of
+  its own, for example with `setsid`.
+- A job in tmux or dtach is `PENDING` until its line reaches the shell. If your program ended before
+  it sent the line, or a foreground program read the line as input, the job stays `PENDING`. Use a
+  timeout with `wait()`, and call `cancel()` if you do not need the job any more. In Docker, nothing
+  delays a job, so one that did not start within two minutes is `LOST`.
+- A job ends when its command ends. A process that the command left in the background keeps running,
+  and `cancel()` does not end it. In the command, use `wait` to include it in the job.
+- `cancel()` marks a job that is already `LOST` as `CANCELLED`.
+- `list_jobs()` orders jobs by the time of a file. If `ls` compares only whole seconds, as in
+  Alpine, jobs that started in the same second can be in any order.
+- zsh starts background work at a lower priority, unless its option `BG_NICE` is off. This applies
+  to jobs too.
+- `cancel()` ends the process group of the job and all descendants of the job, such as the command
+  that `timeout` runs. It cannot find a process that left the group and whose parent has exited, as
+  a daemon does.
+- If the disk of the session is full when a job ends, the exit code is lost, and the job is `LOST`.
+  You can still read its output and remove it. A job that starts on a full disk does not run, and is
+  `LOST` too.
+- If a tmux or dtach session ends without `terminate()`, a job can keep running, but no session is
+  left to read it.
+- If the shell of the session cannot give a job a process group of its own, `cancel()` raises
+  `SessionExecutionError`. It signals nothing, because the signal would end the session. This
+  applies to a dtach session with dash as its shell.
+- The command is in a file and, on tmux and dtach, in process arguments. See
+  [Secrets in commands](#secrets-in-commands).
+
+## Finding a session again
+
+`get_session()` rebuilds a session from its record. If the session no longer runs, it returns
+`None`:
+
+```python
+found = await diavlos.get_session(session.handle_id)
+if found is not None:
+    with found:
+        print((await found.exec_cmd("pwd")).stdout)
+```
+
+`with` closes the connections of the object, such as its Docker client. It does not end the session.
+A later process must first load the saved registry. See [Persistence](registry.md#persistence).
+
+## Opening an interactive shell
+
+`interactive_shell()` attaches your terminal to a tmux or dtach session. In a Docker session, it
+starts a new shell in the container: `bash` if the image has it, or else `sh`.
+
+```python
+await session.interactive_shell()
+```
+
+## Secrets in commands
+
+**Caution:** Do not put secrets in command text or in `env`. Other users of a host can see them, and
+an application can log them. Give a command its secret in a file that only the session user can
+read.
+
+Diavlos never logs command text, but the text can appear in these places:
+
+- **Exceptions.** `SessionTimeoutError` and other exceptions that report a command include its text.
+  The traceback of an exception from a failed command includes it too. An application that logs
+  either one logs the command.
+- **Process arguments on tmux and dtach.** Other users can list the `ssh` command line on the
+  caller. They can also list the shell that runs the command on the session host.
+- **Process arguments in Docker.** Other users can list the process of the command itself. The
+  Docker host lists it too.
+- **The spool.** On tmux and dtach, `exec_cmd()` writes the command to a script in the private spool
+  of the session.
+- **The files of a job.** `start_job()` writes the command and `env` to private files, which stay
+  until you remove the job or end the session.
+- **tmux scrollback and shell history.** tmux shows a `run_cmd()` line in the scrollback that
+  `capture_output()` returns. The shell in tmux can also save that line to its history. For
+  `exec_cmd()`, the scrollback holds only the line that runs the spooled script, not the command.
+  That line starts with a space, so a shell that ignores such lines does not save it to its history.
+  Set `HISTCONTROL=ignorespace` in bash, or `setopt HIST_IGNORE_SPACE` in zsh.
+
+The values of `env` have the same risk. On tmux and dtach, Diavlos sends them to the session host as
+command text. They are therefore visible in the same places, including the traceback of an
+exception.
+
+## Reading session output
+
+`capture_output()` returns the scrollback of the session, with the most recent output last. The
+scrollback is what an attached terminal shows:
+
+```python
+print(await session.capture_output(lines=50))
+```
+
+It does not report the output of one command. For that, use `exec_cmd()`. On tmux and dtach, the two
+do not overlap: `exec_cmd()` redirects the output of the command to the spool, so only the commands
+that `run_cmd()` sends reach the scrollback.
+
+| Type | Source of the output | Setup |
+|---|---|---|
+| tmux | The scrollback of the pane. The visible lines of the pane are returned in addition to `lines`. | None |
+| Docker | The logs of the container | None |
+| dtach | A log file, because dtach keeps no scrollback | Create the session with `keep_log=True` |
+
+### Keep a log of a dtach session
+
+To capture the output of a dtach session, create it with a log:
+
+```python
+session = await diavlos.create_session(SessionType.DTACH, workspace="/tmp/work", keep_log=True)
+```
+
+Without `keep_log=True`, `capture_output()` raises `SessionExecutionError`.
+
+The path of the log is `session.log_path`, in the private directory of the session. Diavlos removes
+the log together with that directory. A log has two costs:
+
+- It grows without bound.
+- The output reaches the log through `tee`, so the standard output of the shell is a pipe and not a
+  tty. Programs that check for a terminal can behave differently.
+
+## Copying files
+
+`sync_local_to_remote()` copies a file or directory from the caller into a session.
+`sync_remote_to_local()` copies one back:
+
+```python
+await session.sync_local_to_remote("data/input.csv", "/tmp/input.csv")
+await session.sync_remote_to_local("/tmp/report.txt", "report.txt")
+```
+
+A Docker session stages each copy in its session root on the Docker host. `docker cp` moves the copy
+between the container and the staging directory. The transport moves it between the staging
+directory and the caller.
+
+### Symlinks in a copy from a session
+
+**Caution:** If a session runs untrusted code, copy only paths that the session cannot write, or
+treat the copied files as data from the session host. The session can put a link where you expect a
+file. It can then give you any file of the session host that the transport user can read.
+
+`sync_remote_to_local()` follows symlinks: it copies the file or directory that a link points to,
+not the link. In a Docker session, `docker cp` keeps the links of the container as links in the
+staging directory. They then resolve on the Docker host, outside the container.
+
+### Copy the files of a manifest
+
+`sync_from_manifest()` copies the files that a JSON manifest lists from the caller to the session.
+The manifest is a list of objects, each with a `src` and a `dest` string:
+
+```json
+[
+  {"src": "config/app.toml", "dest": "{home}/app.toml"},
+  {"src": "$DATA_DIR/input.csv", "dest": "/tmp/input.csv"}
+]
+```
+
+```python
+await session.sync_from_manifest("manifest.json")
+```
+
+Diavlos resolves `src` and `dest` in this order:
+
+1. It expands environment variables, such as `$NAME`, from the environment of the caller. An unset
+   variable stays as it is.
+2. It fills the `{name}` placeholders in the table below. An unknown placeholder stays as it is. For
+   a literal brace, write `{{` or `}}`.
+3. It resolves a relative `src` against `base_path`, which defaults to the directory of the
+   manifest.
+
+| Placeholder | Value |
+|---|---|
+| `{handle_id}` | The handle of the session. |
+| `{home}` | The home directory in the session. If there is none, Diavlos logs a warning and uses `/root`. |
+| `{container_id}` | The ID of the container. Docker sessions only. |
+
+The transfers run concurrently, so they can finish in any order. To run them in manifest order, pass
+`max_workers=1`. See [Concurrency](concurrency.md#concurrency).
+
+| Exception | Cause |
+|---|---|
+| `ValueError` | The manifest cannot be read or is malformed, or `max_workers` is not positive. |
+| `BatchSyncError` | One or more transfers failed. Its `errors` list holds each failure, in manifest order. |
+
+## Ending a session
+
+`terminate()` ends the runtime and every process that it can find in it, and releases the mounts and
+forwards of the session. It removes the session root last:
+
+```python
+await session.terminate()
+```
+
+If one of these resources cannot be released, `terminate()` raises `SessionCleanupError` and leaves
+the session root in place. To release a session that you know only by its handle, use
+`Diavlos.terminate_session()`. See [Interrupted sessions](registry.md#interrupted-sessions).
+
+### Processes that outlive the terminal
+
+When a tmux or dtach session closes its terminal, a process can ignore the hangup. An example is a
+process that was started with `nohup`. `terminate()` kills these processes too:
+
+1. It sends `SIGTERM` to the process.
+2. If the process does not exit in time, it sends `SIGKILL`. The limit is two seconds for a tmux
+   session, and the `stop_timeout` for a dtach session.
+
+`terminate()` cannot find a process that started a session of its own, for example with `setsid`.
+That process keeps running.
+
+### Leave the processes running
+
+To leave these processes running, pass `kill_children=False`:
+
+```python
+await session.terminate(kill_children=False)
+```
+
+If one of the processes still uses a mount of the session, `terminate()` then raises
+`SessionCleanupError`.
+
+A Docker session raises `ValueError` for `kill_children=False`, because the removal of a container
+stops every process in it.
+
+### Retries
+
+`Diavlos.terminate_session()` also kills these processes when it ends an active session. If a
+release fails or is cancelled, the record keeps the IDs of the processes. A later call to
+`terminate()`, `terminate_session()`, or `cleanup_session()` then kills those that are left.
+
+There are two exceptions:
+
+- The host may have given the ID of a process to another process since. Diavlos then leaves the
+  process running and logs a warning.
+- After `kill_children=False`, a retry by handle leaves the processes running too.
+
+If the processes cannot be killed, every retry fails. This occurs, for example, if the host has no
+`pkill` or no Linux `/proc`. To give up the processes, do one of these:
+
+- Pass `kill_children=False` to `terminate_session()` or `cleanup_session()`.
+- Pass `--keep-children` to [`diavlos-cli terminate`](cli.md#commands).
+
+## Related pages
+
+- [Registry](registry.md): persistence, session status, and the cleanup of interrupted sessions.
+- [Concurrency](concurrency.md): the event loop, overlapping work, and cancellation.
+- [Forwards](forwards.md): ports between the caller and a session.
+- [SSHFS mounts](sshfs-mounts.md): caller directories in a session.
+- [Architecture](architecture.md): the components and the session root.

@@ -1,0 +1,503 @@
+# SPDX-License-Identifier: MIT
+"""The dtach runtime: a detached process and the private directory holding its files.
+
+Every path a dtach session uses is derived from its handle: a directory inside the session's
+private root, holding the dtach socket, the FIFO the shell reads commands from, and
+optionally a log of its output. No two sessions share a path, so releasing one record never
+touches another session. Release refuses a record that names any other socket.
+"""
+
+import re
+import shlex
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import Any
+
+from diavlos.command import Command
+from diavlos.exceptions import SessionSetupError, SessionStateError
+from diavlos.mount.models import ResolvedMount
+from diavlos.private_directory import owned_root_command, private_directory_command
+from diavlos.registry import SessionRegistry
+from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
+from diavlos.registry.schema import validate_stop_timeout
+from diavlos.session_root import DTACH_DIRECTORY, session_root_path
+from diavlos.session_type import SessionType
+from diavlos.transport import Transport
+
+from .runtime import Runtime, RuntimeStatus
+
+
+@dataclass(frozen=True, slots=True)
+class DtachPaths:
+    """The files one dtach session runs on.
+
+    Attributes:
+        socket: The dtach socket.
+        fifo: The FIFO the session's shell reads commands from.
+        log: The file the session appends its output to, or `None` if it keeps no log.
+    """
+
+    socket: str
+    fifo: str
+    log: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DtachStartCommand(Command):
+    """Command to start a dtach session whose shell reads commands from a FIFO.
+
+    Attributes:
+        socket: The path the dtach socket will use.
+        fifo: The path of the FIFO the shell reads commands from.
+        shell: The shell the dtach process runs.
+        log: The file that all output is also appended to, or `None` for no log. `tee` still sends
+            the output to an attached terminal, but the shell's stdout and stderr are then a pipe,
+            not a tty.
+        executable: The dtach program, taken from `DtachRuntime` when not given.
+    """
+
+    socket: str
+    fifo: str
+    shell: str = "/bin/bash"
+    log: str | None = None
+    executable: str = field(default_factory=lambda: DtachRuntime.executable)
+
+    def render(self) -> str:
+        """Render the dtach command, with the FIFO piped into the shell.
+
+        Returns:
+            The dtach shell command string.
+        """
+        inner_command = f"tail -f {shlex.quote(self.fifo)} | {shlex.quote(self.shell)}"
+        if self.log is not None:
+            inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
+        return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
+
+
+STOP_TIMEOUT_SECONDS = 2
+"""Default seconds a dtach process has to exit on `SIGTERM` before it is sent `SIGKILL`."""
+
+
+class DtachRuntime(Runtime):
+    """Runtime that starts, inspects, and releases one session's dtach process and directory.
+
+    The files are in `<session root>/dtach`, made by `private_directory_command` in the
+    session root, which must be a directory of the session user with mode 0700. Only the
+    process is recorded, by its socket. The directory needs no state of its own, because it
+    is derived from the handle and removed idempotently once the process is gone.
+    """
+
+    session_type = SessionType.DTACH
+    locator_key = "socket"
+    label = "dtach runtime"
+    executable = "dtach"
+    _stop_polls = 20
+    """Waits of `_stop_poll_seconds` that a process gets after `SIGKILL` to exit."""
+    _stop_poll_seconds = 0.1
+    _present_sentinel = "__DIAVLOS_DTACH_PRESENT__"
+    _absent_sentinel = "__DIAVLOS_DTACH_ABSENT__"
+
+    def __init__(
+        self,
+        transport: Transport,
+        registry: SessionRegistry,
+        *,
+        workspace: str,
+        shell: str = "/bin/bash",
+        host: str | None = None,
+        keep_log: bool = False,
+        stop_timeout: int = STOP_TIMEOUT_SECONDS,
+    ) -> None:
+        """Initialize the dtach runtime for one session.
+
+        Args:
+            transport: The transport reaching the destination host.
+            registry: The registry holding the session record.
+            workspace: The working directory recorded for the session.
+            shell: The shell the dtach process runs.
+            host: The host string, such as `user@address`, or `None` for the local machine.
+            keep_log: `True` if the session appends its output to a log in its directory; `False`
+                otherwise.
+            stop_timeout: The number of seconds the process has to exit on `SIGTERM` before it is
+                sent `SIGKILL`, recorded so that every later release uses them.
+
+        Raises:
+            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more.
+        """
+        self.stop_timeout = validate_stop_timeout(stop_timeout)
+        super().__init__(transport, registry)
+        self.workspace = workspace
+        self.shell = shell
+        self.host = host
+        self.keep_log = keep_log
+        self._handle_id: str | None = None
+
+    @property
+    def locator(self) -> str:
+        """The dtach socket this creation intends to own, once `plan` has named the handle.
+
+        Returns:
+            The socket path.
+
+        Raises:
+            SessionStateError: If no handle has been planned yet.
+        """
+        return self.paths.socket
+
+    @property
+    def paths(self) -> DtachPaths:
+        """The files this creation uses, once `plan` has named the handle.
+
+        Returns:
+            The derived socket, FIFO, and log paths.
+
+        Raises:
+            SessionStateError: If no handle has been planned yet.
+        """
+        if self._handle_id is None:
+            msg = "A dtach session's paths are derived from its handle, which is not planned yet"
+            raise SessionStateError(msg)
+        return self.session_paths(self._handle_id, keep_log=self.keep_log)
+
+    @classmethod
+    def session_directory(cls, handle_id: str) -> PurePosixPath:
+        """Return the private directory that holds one session's files.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+
+        Returns:
+            `<session root>/dtach`.
+
+        Raises:
+            RegistryDataError: If the handle isn't a safe path component.
+        """
+        return session_root_path(handle_id) / DTACH_DIRECTORY
+
+    @classmethod
+    def session_paths(cls, handle_id: str, *, keep_log: bool) -> DtachPaths:
+        """Return the socket, FIFO, and log a session with this handle uses.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+            keep_log: `True` if the session keeps a log; `False` otherwise.
+
+        Returns:
+            The paths, all inside `session_directory(handle_id)`.
+
+        Raises:
+            RegistryDataError: If the handle isn't a safe path component.
+        """
+        directory = cls.session_directory(handle_id)
+        log = str(directory / "log") if keep_log else None
+        return DtachPaths(str(directory / "socket"), str(directory / "fifo"), log)
+
+    def plan(self, handle_id: str) -> dict[str, Any]:
+        """Return the provisional record for a new dtach session.
+
+        Args:
+            handle_id: The preallocated session handle.
+
+        Returns:
+            The session data naming the process this creation will own, by its socket.
+        """
+        self._handle_id = handle_id
+        return {
+            "handle_id": handle_id,
+            "host": self.host,
+            "workspace": self.workspace,
+            "keep_log": self.keep_log,
+            "stop_timeout": self.stop_timeout,
+            "runtime": OwnedResource(self.locator, ResourceState.PLANNED).to_dict(self.locator_key),
+        }
+
+    async def acquire(self, handle_id: str, mounts: Sequence[ResolvedMount]) -> str:
+        """Create the directory, FIFO, and log, then start dtach.
+
+        The directory must not exist yet and is created private, so nothing else can be at
+        the FIFO or log path; both are also created owner-only.
+
+        Args:
+            handle_id: The owning session handle, already recorded as acquiring.
+            mounts: The mounts already prepared for this session; dtach binds nothing.
+
+        Returns:
+            The dtach socket path.
+        """
+        paths = self.session_paths(handle_id, keep_log=self.keep_log)
+        setup_command = (
+            f"{private_directory_command(self.session_directory(handle_id))} "
+            f"&& mkfifo -m 600 -- {shlex.quote(paths.fifo)}"
+        )
+        if paths.log is not None:
+            setup_command = f"{setup_command} && : > {shlex.quote(paths.log)}"
+        await self.transport.run(setup_command)
+        await self.transport.run(
+            DtachStartCommand(paths.socket, paths.fifo, self.shell, paths.log, self.executable)
+        )
+        return paths.socket
+
+    @classmethod
+    def recorded_locator(cls, data: dict[str, Any]) -> str:
+        """Return the socket path derived from the handle in session data.
+
+        Args:
+            data: The session data from the registry record.
+
+        Returns:
+            The socket derived from the handle, whatever the record says.
+        """
+        return cls.session_paths(data["handle_id"], keep_log=False).socket
+
+    @classmethod
+    async def kill(
+        cls, connection: Transport, locator: str, *, stop_timeout: int | None = None
+    ) -> None:
+        """Kill the dtach process owning one socket, and wait until it has exited.
+
+        The process is sent `SIGTERM`, then `SIGKILL` if it is still running after
+        `stop_timeout` elapsed seconds. The call returns only once no process matches.
+
+        The wait is up to `stop_timeout` plus `_stop_polls` sleeps of
+        `_stop_poll_seconds`, about four seconds by default. The probes and signals add to
+        it, each bounded to `_runtime_timeout_seconds`. A transport timeout must allow for
+        the total.
+
+        The call waits only for the process `probe` matches, the dtach master. The shell
+        and jobs it started exit when its terminal closes, or not at all if they ignore
+        `SIGHUP`. `kill_process_sessions` kills those.
+
+        Args:
+            connection: The transport reaching the destination host.
+            locator: The path to the dtach socket.
+            stop_timeout: The number of seconds the process has to exit on `SIGTERM`; `None` for
+                `STOP_TIMEOUT_SECONDS`.
+
+        Raises:
+            TransportError: If the process is still running `_stop_polls` waits after `SIGKILL`, or
+                a signal or probe fails.
+        """
+        await connection.run(
+            cls._kill_command(
+                locator, STOP_TIMEOUT_SECONDS if stop_timeout is None else stop_timeout
+            )
+        )
+
+    @classmethod
+    async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
+        """Return the ID of the POSIX session that dtach started for its shell.
+
+        dtach runs its child on a new terminal, so the child leads a session whose ID is the
+        child's process ID.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Returns:
+            The session ID; empty if the dtach process is gone.
+        """
+        bounded = (
+            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
+            f"{shlex.quote(cls.pgrep_executable)}"
+        )
+        processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
+        output = await transport.run(
+            f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
+            'if [ "$dtach_rc" -eq 1 ]; then exit 0; fi; '
+            'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi; '
+            f'for dtach_pid in $dtach_pids; do {bounded} -P "$dtach_pid"; dtach_rc=$?; '
+            'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
+        )
+        return [int(pid) for pid in output.split()]
+
+    @classmethod
+    async def release(
+        cls,
+        transport: Transport,
+        registry: SessionRegistry,
+        handle_id: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Kill the session's dtach process, then remove its directory.
+
+        Both are found from the handle alone. A record naming any other socket is refused
+        before anything runs. The directory is removed only once the process is confirmed
+        gone, so a failed kill, or a process that outlives `SIGKILL`, leaves the directory in
+        place for a retry. Every release removes the directory again, because removing one
+        that is gone does nothing. A process still recorded as planned has no directory, so
+        none is removed. The session root is removed later, with the session.
+
+        Args:
+            transport: The transport used to reach the runtime.
+            registry: The registry holding the session record.
+            handle_id: The owning session handle.
+            data: The session data to use if the registry holds no record for the handle.
+
+        Raises:
+            SessionSetupError: If the recorded ownership metadata is malformed or names a
+                socket other than the one derived from the handle, or the recorded stop
+                timeout is invalid.
+            TransportError: If the process can't be probed or killed, or the directory can't be
+                removed.
+        """
+        record = registry.get_session(handle_id)
+        recorded = record["data"] if record is not None else data
+        socket = cls.session_paths(handle_id, keep_log=False).socket
+        raw_runtime = recorded.get("runtime")
+        process = (
+            OwnedResource(socket, ResourceState.OWNED)
+            if raw_runtime is None
+            else parse_owned_resource(raw_runtime, cls.locator_key, cls.label)
+        )
+        if process.locator != socket:
+            msg = (
+                f"Recorded dtach socket {process.locator!r} is not {socket!r}, the path "
+                f"derived from handle {handle_id!r}"
+            )
+            raise SessionSetupError(msg)
+        located = recorded | {"runtime": process.to_dict(cls.locator_key)}
+        await super().release(transport, registry, handle_id, located)
+        # A planned process means creation stopped before it made the dtach directory.
+        if process.state is not ResourceState.PLANNED:
+            await transport.run(cls._remove_root_command(handle_id))
+
+    @classmethod
+    async def probe(cls, connection: Transport, locator: str) -> RuntimeStatus:
+        """Inspect the live dtach process through bounded positive sentinels.
+
+        Args:
+            connection: The transport reaching the destination host.
+            locator: The path to the dtach socket.
+
+        Returns:
+            `RuntimeStatus.PRESENT` if the dtach process runs; `RuntimeStatus.ABSENT` otherwise.
+
+        Raises:
+            SessionSetupError: If the inspection result can't be interpreted.
+        """
+        present = shlex.quote(f"{cls._present_sentinel}\\n")
+        absent = shlex.quote(f"{cls._absent_sentinel}\\n")
+        command = (
+            f"if {cls._present_command(locator)}; then printf {present}; else dtach_status=$?; "
+            f'if [ "$dtach_status" -eq 1 ]; then printf {absent}; '
+            'else exit "$dtach_status"; fi; fi'
+        )
+        status = (await connection.run(command)).strip()
+        if status == cls._present_sentinel:
+            return RuntimeStatus.PRESENT
+        if status == cls._absent_sentinel:
+            return RuntimeStatus.ABSENT
+        msg = f"Unexpected dtach runtime inspection result for {locator!r}"
+        raise SessionSetupError(msg)
+
+    @classmethod
+    def _remove_root_command(cls, handle_id: str) -> str:
+        """Build a command that removes the session's directory and the files Diavlos made.
+
+        The command removes only the socket, FIFO, and log, then the directory with
+        `rmdir`. It never descends into a mount made below the directory, because `rmdir`
+        fails instead. The session root is left for the session to remove. A root that is
+        absent, or that isn't a directory of this user, is left alone, because nothing of
+        this session is in it. Another user can own the root if they re-created the name
+        after an earlier release.
+
+        Args:
+            handle_id: The owning session handle.
+
+        Returns:
+            The shell command, which succeeds when nothing of the session is left.
+        """
+        root = session_root_path(handle_id)
+        directory = cls.session_directory(handle_id)
+        quoted_directory = shlex.quote(str(directory))
+        files = " ".join(shlex.quote(str(directory / name)) for name in ("socket", "fifo", "log"))
+        return owned_root_command(
+            root,
+            f"rm -f -- {files} && "
+            f"{{ [ ! -d {quoted_directory} ] || rmdir -- {quoted_directory}; }}",
+        )
+
+    @classmethod
+    def _kill_command(cls, socket_path: str, stop_timeout: int = STOP_TIMEOUT_SECONDS) -> str:
+        """Build a command that kills the dtach process for a socket and waits for it to exit.
+
+        `timeout_executable` bounds every probe. The command sends `SIGTERM`, then
+        probes the process every `_stop_poll_seconds`. It sends `SIGKILL` once `stop_timeout`
+        seconds have elapsed, and fails if the process is still running `_stop_polls` waits
+        later. A signal that matches no process isn't an error, because the process may
+        exit on its own. A signal or probe that fails is an error.
+
+        Args:
+            socket_path: The path to the dtach socket.
+            stop_timeout: The number of seconds the process has to exit on `SIGTERM` before
+                `SIGKILL`.
+
+        Returns:
+            The shell command, which succeeds only once no process matches.
+        """
+        pattern = cls._process_pattern(socket_path)
+        survived = shlex.quote(f"dtach process for {socket_path} survived SIGKILL")
+        report = f'printf "%s\\n" {survived} >&2'
+        grace: list[str] = []
+        if stop_timeout:
+            wait = "; ".join(
+                [
+                    "while :; do " + cls._present_command(socket_path),
+                    'dtach_rc=$?; if [ "$dtach_rc" -eq 1 ]; then exit 0; fi',
+                    # Keep a probe's timeout distinct from the grace deadline's status.
+                    'if [ "$dtach_rc" -eq 124 ]; then exit 125; fi',
+                    'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi',
+                    f"sleep {cls._stop_poll_seconds}; done",
+                ]
+            )
+            grace = [
+                f"{shlex.quote(cls.timeout_executable)} {stop_timeout} sh -c {shlex.quote(wait)}",
+                'dtach_rc=$?; if [ "$dtach_rc" -eq 0 ]; then exit 0; fi',
+                'if [ "$dtach_rc" -ne 124 ]; then exit "$dtach_rc"; fi',
+            ]
+        return "; ".join(
+            [
+                cls.signal_command(pattern, "TERM"),
+                *grace,
+                cls.signal_command(pattern, "KILL"),
+                "dtach_polls=0; while :; do " + cls._present_command(socket_path),
+                'dtach_rc=$?; if [ "$dtach_rc" -eq 1 ]; then exit 0; fi',
+                'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi',
+                f'if [ "$dtach_polls" -ge {cls._stop_polls} ]; then {report}; exit 1; fi',
+                f"dtach_polls=$((dtach_polls + 1)); sleep {cls._stop_poll_seconds}; done",
+            ]
+        )
+
+    @classmethod
+    def _present_command(cls, socket_path: str) -> str:
+        """Build a bounded probe for the dtach process serving a socket.
+
+        Args:
+            socket_path: The path to the dtach socket.
+
+        Returns:
+            A command that exits 0 if the process runs, 1 if it doesn't, and any other status if the
+            probe failed.
+        """
+        pattern = cls._process_pattern(socket_path)
+        return f"{cls.own_processes_command(pattern)} >/dev/null 2>&1"
+
+    @classmethod
+    def _process_pattern(cls, socket_path: str) -> str:
+        """Build the pattern matching the dtach process that owns one socket.
+
+        The pattern follows the configured executable's name, so pointing the runtime at
+        `/opt/bin/dtach` still finds the process it started. Its first character is
+        bracketed, which keeps the pattern from matching the `pgrep` carrying it.
+
+        Args:
+            socket_path: The path to the dtach socket.
+
+        Returns:
+            The extended regular expression matching that process.
+        """
+        name = PurePosixPath(cls.executable).name
+        bracketed = f"[{re.escape(name[:1])}]{re.escape(name[1:])}"
+        return rf"(^|/){bracketed} -n {re.escape(socket_path)}([[:space:]]|$)"

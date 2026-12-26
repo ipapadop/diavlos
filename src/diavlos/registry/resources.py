@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MIT
+"""Ownership records for the external resources of a session.
+
+A session records each runtime and directory it owns as a locator plus the acquisition state
+it reached. Mount and forward records hold the same states. Cleanup reads the records and
+releases only what they show as acquiring or owned.
+"""
+
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import NamedTuple, cast
+
+from diavlos.exceptions import DiavlosError, SessionSetupError
+
+
+class ResourceState(StrEnum):
+    """Acquisition states persisted for a session-owned resource."""
+
+    PLANNED = "planned"
+    ACQUIRING = "acquiring"
+    RESTORING = "restoring"
+    """Owned before, and now being acquired again; only mounts reach it."""
+    OWNED = "owned"
+    RELEASED = "released"
+
+    @property
+    def needs_release(self) -> bool:
+        """Whether something external may still exist in this state."""
+        return self.unfinished or self is ResourceState.OWNED
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether an acquisition was begun and isn't known to have ended."""
+        return self in {ResourceState.ACQUIRING, ResourceState.RESTORING}
+
+
+class OwnedResource(NamedTuple):
+    """A locator and the acquisition state recorded for it."""
+
+    locator: str
+    state: ResourceState
+
+    def to_dict(self, locator_key: str) -> dict[str, str]:
+        """Return the JSON-compatible record for this resource.
+
+        Args:
+            locator_key: The field name holding the locator, such as `path` or `container_id`.
+
+        Returns:
+            The resource record.
+        """
+        return {locator_key: self.locator, "state": self.state.value}
+
+    def released(self) -> "OwnedResource":
+        """Return the same resource marked released.
+
+        Returns:
+            A copy in the released state.
+        """
+        return OwnedResource(self.locator, ResourceState.RELEASED)
+
+    @property
+    def needs_release(self) -> bool:
+        """Whether something external may still exist in the recorded state.
+
+        Returns:
+            `False` if the resource is planned or released; `True` otherwise.
+        """
+        return self.state.needs_release
+
+
+def parse_owned_resource(
+    raw: object,
+    locator_key: str,
+    what: str,
+    error_type: type[DiavlosError] = SessionSetupError,
+) -> OwnedResource:
+    """Validate one persisted resource record.
+
+    Args:
+        raw: The persisted record.
+        locator_key: The field name holding the locator, such as `path` or `container_id`.
+        what: A noun naming the resource in error messages, such as `dtach runtime`.
+        error_type: The exception raised for an invalid record.
+
+    Returns:
+        The recorded locator and state.
+
+    Raises:
+        DiavlosError: Of `error_type`, if the record is malformed.
+    """
+    if not isinstance(raw, Mapping):
+        msg = f"Invalid persisted {what} ownership metadata"
+        raise error_type(msg)
+    record = cast("Mapping[str, object]", raw)
+    locator = record.get(locator_key)
+    if not isinstance(locator, str) or not locator:
+        msg = f"Invalid persisted {what} locator"
+        raise error_type(msg)
+    state = record.get("state")
+    if not isinstance(state, str) or state not in set(ResourceState):
+        msg = f"Invalid persisted {what} state {state!r}"
+        raise error_type(msg)
+    return OwnedResource(locator, ResourceState(state))

@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: MIT
+"""What becomes of the processes a tmux or dtach session started, once it is terminated."""
+
+import contextlib
+import shlex
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import docker
+import pytest
+
+from diavlos import Diavlos
+from diavlos.exceptions import SessionCleanupError, TransportError
+from diavlos.mount import MountSpec
+from diavlos.registry import SessionRegistry
+from diavlos.runtime.dtach import DtachRuntime
+from diavlos.runtime.process_sessions import ProcessSessions
+from diavlos.session import SessionFactory
+from diavlos.session.session import Session
+from diavlos.session_type import SessionType
+from diavlos.transport import SSHTransport, Transport
+from tests import waiting
+
+from .. import support
+from ..conftest import SSHFSEnvironment
+
+pytestmark = pytest.mark.integration
+
+BACKENDS = [
+    pytest.param(
+        kind,
+        f"{place}_{kind.value}_transport",
+        marks=[getattr(pytest.mark, "local" if place == "local" else "ssh"), mark],
+        id=f"{kind.value}-{place}",
+    )
+    for kind, mark in ((SessionType.TMUX, pytest.mark.tmux), (SessionType.DTACH, pytest.mark.dtach))
+    for place in ("local", "ssh")
+]
+
+NOHUP = "nohup {} >/dev/null 2>&1 &"
+IGNORES_HUP_AND_TERM = "sh -c 'trap \"\" HUP TERM; {}; :' >/dev/null 2>&1 &"
+SETSID = "setsid {} >/dev/null 2>&1 &"
+
+
+class _Child:
+    """A process a session started, told apart by its unique sleep duration."""
+
+    def __init__(self, transport: Transport) -> None:
+        self.transport = transport
+        self.command = f"sleep 9{uuid.uuid4().int % 10**8:08d}"
+
+    async def runs(self) -> bool:
+        pattern = f"[s]{self.command[1:]}"
+        output = await self.transport.run(f"pgrep -f -- {shlex.quote(pattern)} || true")
+        return bool(output.strip())
+
+    async def kill(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.transport.run(f"pkill -KILL -f -- {shlex.quote(f'[s]{self.command[1:]}')}")
+
+
+async def _start(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport: Transport,
+    registry: SessionRegistry,
+    line: str,
+    wait_until: Callable[..., None],
+) -> tuple[Session, _Child]:
+    host = transport.host if isinstance(transport, SSHTransport) else None
+    name = {"session_name": f"diavlos-{uuid.uuid4().hex}"} if kind is SessionType.TMUX else {}
+    session = await SessionFactory().create(
+        kind, transport, registry, host=host, workspace="/tmp", **name
+    )
+    child = _Child(transport)
+
+    async def cleanup() -> None:
+        await child.kill()
+        with contextlib.suppress(Exception):
+            await session.terminate()
+
+    support.add_finalizer(request, cleanup)
+    await session.run_cmd(line.format(child.command))
+    await wait_until(child.runs, description="the child process to start")
+    return session, child
+
+
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_terminate_without_kill_children_leaves_a_process_that_ignores_the_hangup(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+) -> None:
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+
+    await session.terminate(kill_children=False)
+
+    assert await child.runs()
+
+
+@pytest.mark.parametrize("line", [NOHUP, IGNORES_HUP_AND_TERM], ids=["nohup", "ignores-term"])
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_terminate_stops_a_process_that_ignores_the_hangup(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+    line: str,
+) -> None:
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, line, wait_until)
+
+    await session.terminate()
+
+    assert not await child.runs()
+    assert isolated_registry.get_session(session.handle_id) is None
+
+
+class _LostConnection:
+    """Fails the commands of a transport that hold a text, until it is restored."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, transport: Transport, text: str) -> None:
+        self.lost = True
+        run = transport.run
+
+        async def failing(command: str) -> str:
+            if self.lost and text in str(command):
+                msg = "connection lost"
+                raise TransportError(msg)
+            return await run(command)
+
+        monkeypatch.setattr(transport, "run", failing)
+
+
+@pytest.mark.parametrize("text", ["child_end", "pgrep"], ids=["at-the-kill", "at-the-lookup"])
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_a_retry_stops_the_processes_that_a_failed_release_left(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+    text: str,
+) -> None:
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+    connection = _LostConnection(monkeypatch, transport, text)
+    with pytest.raises(SessionCleanupError):
+        await session.terminate()
+    connection.lost = False
+    assert await child.runs()
+
+    await Diavlos(transport, SessionFactory(), isolated_registry).terminate_session(
+        session.handle_id
+    )
+
+    assert not await child.runs()
+    assert isolated_registry.get_session(session.handle_id) is None
+
+
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_a_retry_can_leave_the_processes_running(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+) -> None:
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+    connection = _LostConnection(monkeypatch, transport, "child_end")
+    with pytest.raises(SessionCleanupError):
+        await session.terminate()
+    connection.lost = False
+
+    await session.terminate(kill_children=False)
+
+    assert await child.runs()
+
+
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_terminate_leaves_a_process_in_a_session_of_its_own(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+) -> None:
+    """Nothing ties a `setsid` process to the terminal, so it cannot be found."""
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, SETSID, wait_until)
+
+    await session.terminate()
+
+    assert await child.runs()
+
+
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_terminate_session_stops_a_process_that_ignores_the_hangup(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+) -> None:
+    """Ending a session by its handle does what `terminate()` does by default."""
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP, wait_until)
+
+    await Diavlos(transport, SessionFactory(), isolated_registry).terminate_session(
+        session.handle_id
+    )
+
+    assert not await child.runs()
+
+
+@pytest.mark.local
+@pytest.mark.docker
+async def test_the_commands_work_with_busybox(
+    docker_client: docker.DockerClient, docker_image: str
+) -> None:
+    """BusyBox reports an option it does not support with the status that means "no match"."""
+    container = docker_client.containers.run(
+        docker_image, ["sleep", "60"], detach=True, init=True, auto_remove=True
+    )
+
+    def run(command: str) -> str:
+        status, output = container.exec_run(["sh", "-c", command])
+        if status:
+            raise TransportError(output.decode())
+        return output.decode()
+
+    transport = MagicMock(spec=Transport)
+    transport.run.side_effect = run
+    data = {"handle_id": "busybox"}
+    socket = DtachRuntime.recorded_locator(data)
+    child = "trap '' HUP TERM; while :; do sleep 1; done"
+    try:
+        # A script named dtach stands in for the program, with its child in its own session.
+        script = f"setsid sh -c {shlex.quote(child)} & wait"
+        run(f"printf '%s\\n' {shlex.quote(script)} > /tmp/dtach")
+        container.exec_run(["sh", "/tmp/dtach", "-n", socket], detach=True)
+
+        async def started() -> bool:
+            return bool(await DtachRuntime.process_sessions(data, transport))
+
+        await waiting.wait_until(started, description="the stand-in to start")
+        [session_id] = await DtachRuntime.process_sessions(data, transport)
+        assert run(f"pgrep -s {session_id}")
+
+        seen = await ProcessSessions.seen_now(transport, [session_id])
+        assert await seen.still_running(transport, "pgrep") == [session_id]
+        assert await seen._replace(seen_at=1).still_running(transport, "pgrep") == []
+
+        await DtachRuntime.kill_process_sessions(transport, [session_id], 1)
+
+        assert run(f"pgrep -s {session_id} || true") == ""
+    finally:
+        container.remove(force=True)
+
+
+@pytest.mark.local
+@pytest.mark.tmux
+@pytest.mark.sshfs
+async def test_terminate_releases_a_mount_that_a_child_keeps_busy(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    sshfs_environment: SSHFSEnvironment,
+    isolated_registry: SessionRegistry,
+    wait_until: Callable[..., None],
+) -> None:
+    transport = local_tmux_transport
+    diavlos = Diavlos(transport, SessionFactory(), isolated_registry)
+    target = f"/tmp/diavlos-sshfs-target-{uuid.uuid4().hex}"
+
+    async def start() -> tuple[Session, _Child]:
+        session = await diavlos.create_session(
+            SessionType.TMUX,
+            session_name=f"diavlos-{uuid.uuid4().hex}",
+            workspace="/tmp",
+            mounts=[MountSpec(sshfs_environment.source_path, target)],
+            mount_config=sshfs_environment.config,
+        )
+        child = _Child(transport)
+
+        async def cleanup() -> None:
+            await child.kill()
+            with contextlib.suppress(Exception):
+                await diavlos.cleanup_session(session.handle_id)
+
+        support.add_finalizer(request, cleanup)
+        await session.run_cmd(f"cd {shlex.quote(target)}; {NOHUP.format(child.command)}")
+        await wait_until(child.runs, description="the child process to start")
+        return session, child
+
+    session, child = await start()
+    with pytest.raises(SessionCleanupError):
+        await session.terminate(kill_children=False)
+    assert await child.runs()
+    await child.kill()
+    await diavlos.cleanup_session(session.handle_id)
+
+    session, child = await start()
+    await session.terminate()
+
+    assert not await child.runs()
+    assert not Path(target).exists()

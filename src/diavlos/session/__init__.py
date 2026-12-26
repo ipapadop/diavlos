@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT
+"""Implementations of different session types."""
+
+from typing import TYPE_CHECKING, Any
+
+from .docker_data import DockerSessionData
+from .dtach_session import DtachSession, DtachSessionData
+from .job import Job, JobHost, JobOutput, JobStatus
+from .lifecycle import SessionLifecycle, create_session
+from .session import Session
+from .session_factory import SessionFactory, register_session
+from .spooled_session import SpooledSession
+from .tmux_session import TmuxSession, TmuxSessionData
+
+if TYPE_CHECKING:
+    # Typed for checkers only; at runtime `__getattr__` imports it on first use.
+    from .docker_session import DockerSession
+
+__all__: list[str] = [
+    "DockerSession",
+    "DockerSessionData",
+    "DtachSession",
+    "DtachSessionData",
+    "Job",
+    "JobHost",
+    "JobOutput",
+    "JobStatus",
+    "Session",
+    "SessionFactory",
+    "SessionLifecycle",
+    "SpooledSession",
+    "TmuxSession",
+    "TmuxSessionData",
+    "create_session",
+    "register_session",
+]
+
+
+def __getattr__(name: str) -> Any:
+    """Import `DockerSession` on first use, so importing the package skips the Docker SDK.
+
+    Args:
+        name: The attribute looked up on the package.
+
+    Returns:
+        The Docker session class.
+
+    Raises:
+        AttributeError: For any other name.
+    """
+    if name == "DockerSession":
+        from .docker_session import DockerSession  # noqa: PLC0415
+
+        return DockerSession
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)

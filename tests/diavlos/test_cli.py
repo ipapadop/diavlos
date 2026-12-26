@@ -1,0 +1,687 @@
+# SPDX-License-Identifier: MIT
+"""The command line, against fake hosts and a real registry file."""
+
+import ast
+import asyncio
+import contextlib
+import fcntl
+import json
+import os
+import signal
+import stat
+import sys
+import threading
+from collections.abc import AsyncGenerator, Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from diavlos import (
+    CommandResult,
+    Diavlos,
+    Job,
+    JobOutput,
+    JobStatus,
+    LocalTransport,
+    Session,
+    SessionExecutionError,
+    SessionType,
+    TransportError,
+    cli,
+)
+from diavlos.concurrency import settled, was_abandoned
+from diavlos.registry import SessionRecordState, SessionRegistry
+from tests.diavlos.fakes import PerSessionTransport, tmux_data
+
+
+def _host(*running: str, error: str | None = None) -> PerSessionTransport:
+    """Return a host that runs the sessions with these handles, or that does not answer."""
+    host = PerSessionTransport({f"diavlos-{handle_id}" for handle_id in running})
+    host.probe_error = TransportError(error) if error is not None else None
+    return host
+
+
+@pytest.fixture
+def file(tmp_path: Path) -> cli.RegistryFile:
+    return cli.RegistryFile(tmp_path / "state" / "sessions.json")
+
+
+@pytest.fixture
+def hosts(monkeypatch: pytest.MonkeyPatch) -> dict[str | None, PerSessionTransport]:
+    """Replace both transports with the fake of the host they are asked for."""
+    fakes: dict[str | None, PerSessionTransport] = {}
+    monkeypatch.setattr(cli, "LocalTransport", lambda: fakes[None])
+
+    class FakeSSHTransport:
+        """Stays a class, for `isinstance`."""
+
+        def __new__(cls, host: str, **_options: Any) -> PerSessionTransport:
+            return fakes[host]
+
+    monkeypatch.setattr(cli, "SSHTransport", FakeSSHTransport)
+    return fakes
+
+
+def _add(
+    registry: SessionRegistry,
+    handle_id: str,
+    host: str | None = None,
+    state: SessionRecordState = SessionRecordState.ACTIVE,
+) -> None:
+    data = tmux_data(handle_id, runtime={"session_name": f"diavlos-{handle_id}", "state": "owned"})
+    data["host"] = host
+    registry.set_session(handle_id, data, SessionType.TMUX, state=state)
+
+
+@contextlib.contextmanager
+def _locked(file: cli.RegistryFile) -> Iterator[SessionRegistry]:
+    """Hold the lock in a test that is not a coroutine, on a loop that lasts as long as the hold."""
+    with asyncio.Runner() as runner:
+        manager = file.locked()
+        registry = runner.run(manager.__aenter__())
+        try:
+            yield registry
+        finally:
+            runner.run(manager.__aexit__(*sys.exc_info()))
+
+
+def _run(file: cli.RegistryFile, *arguments: str) -> int:
+    return cli.main(["--registry", str(file.path), *arguments])
+
+
+def _handles(file: cli.RegistryFile) -> list[str]:
+    return file.read().list_sessions(include_incomplete=True)
+
+
+def test_a_change_is_saved_at_once_in_a_private_file(file: cli.RegistryFile) -> None:
+    with _locked(file) as registry:
+        _add(registry, "h")
+        assert _handles(file) == ["h"]
+
+    assert stat.S_IMODE(file.path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(file.path.parent.stat().st_mode) == 0o700
+
+
+def test_a_missing_file_is_an_empty_registry(file: cli.RegistryFile) -> None:
+    assert _handles(file) == []
+    assert not file.path.parent.exists()
+
+
+def test_a_failed_save_keeps_the_file_and_the_record(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _locked(file) as registry:
+        _add(registry, "h")
+        monkeypatch.setattr(cli.os, "fsync", MagicMock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            _add(registry, "other")
+        assert registry.list_sessions() == ["h"]
+
+    assert _handles(file) == ["h"]
+    assert sorted(path.name for path in file.path.parent.iterdir()) == [
+        "sessions.json",
+        "sessions.json.lock",
+    ]
+
+
+def test_a_save_keeps_a_symbolic_link(tmp_path: Path) -> None:
+    target, link = tmp_path / "real.json", tmp_path / "link.json"
+    link.symlink_to(target)
+
+    with _locked(cli.RegistryFile(link)) as registry:
+        _add(registry, "h")
+
+    assert link.is_symlink()
+    assert "h" in json.loads(target.read_text())["sessions"]
+
+
+def test_a_change_without_the_lock_is_refused(file: cli.RegistryFile) -> None:
+    with _locked(file) as registry:
+        _add(registry, "h")
+
+    with pytest.raises(RuntimeError, match="lock"):
+        registry.delete_session("h")
+
+    assert _handles(file) == ["h"]
+
+
+def test_concurrent_changes_are_all_kept(file: cli.RegistryFile) -> None:
+    """Each thread opens the lock file itself, so they exclude each other as processes do."""
+
+    def add(index: int) -> None:
+        with _locked(cli.RegistryFile(file.path)) as registry:
+            _add(registry, f"h{index}")
+
+    threads = [threading.Thread(target=add, args=(index,)) for index in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(_handles(file)) == [f"h{index}" for index in range(10)]
+
+
+@pytest.mark.parametrize("content", ["{", "[]"])
+def test_an_invalid_file_is_reported_and_kept(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    file.path.parent.mkdir()
+    file.path.write_text(content)
+
+    assert _run(file, "reconcile") == cli.FAILURE
+
+    assert capsys.readouterr().err.startswith("diavlos-cli: ")
+    assert file.path.read_text() == content
+
+
+def test_the_default_file_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(cli.REGISTRY_VARIABLE, raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    assert cli.default_registry() == Path("~/.local/state/diavlos/sessions.json")
+
+    monkeypatch.setenv("XDG_STATE_HOME", "/state")
+    assert cli.default_registry() == Path("/state/diavlos/sessions.json")
+
+    monkeypatch.setenv(cli.REGISTRY_VARIABLE, "/mine.json")
+    assert cli.default_registry() == Path("/mine.json")
+
+
+def test_list_asks_each_session_of_its_own_host(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts.update({None: _host("a"), "far": _host("b"), "down": _host(error="x")})
+    with _locked(file) as registry:
+        _add(registry, "a")
+        _add(registry, "b", "far")
+        _add(registry, "c", "down")
+        _add(registry, "d")
+
+    assert _run(file, "list", "--json") == 0
+
+    rows = json.loads(capsys.readouterr().out)
+    assert [(row["handle_id"], row["host"], row["status"], row["error"]) for row in rows] == [
+        ("a", None, "active", None),
+        ("b", "far", "active", None),
+        ("c", "down", "unreachable", "x"),
+        ("d", None, "vanished", None),
+    ]
+
+
+def test_reconcile_releases_only_what_no_longer_runs_on_its_own_host(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts.update({None: _host(), "far": _host("b"), "down": _host(error="x")})
+    with _locked(file) as registry:
+        _add(registry, "a")
+        _add(registry, "b", "far")
+        _add(registry, "c", "down")
+        _add(registry, "d", state=SessionRecordState.CREATING)
+
+    assert _run(file, "reconcile", "--dry-run") == cli.FAILURE
+    assert _handles(file) == ["a", "b", "c", "d"]
+    assert "a: vanished, would be released" in capsys.readouterr().out
+
+    assert _run(file, "reconcile") == cli.FAILURE
+    assert _handles(file) == ["b", "c", "d"]
+    output = capsys.readouterr()
+    assert output.out == "b: active, kept\nd: incomplete, kept\na: vanished, released\n"
+    assert output.err == "c: x\n"
+
+    assert _run(file, "reconcile", "--incomplete") == cli.FAILURE
+    assert _handles(file) == ["b", "c"]
+
+
+def test_reconcile_checks_again_once_it_holds_the_lock(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Between the probe and the lock, one session was finished and another released."""
+    hosts[None] = _host("h")
+    with _locked(file) as registry:
+        _add(registry, "h")
+
+    async def outdated_probe(_registry: SessionRegistry) -> dict[str, cli.SessionStatus]:
+        async with file.locked():
+            return {"h": cli.SessionStatus.INCOMPLETE, "gone": cli.SessionStatus.VANISHED}
+
+    monkeypatch.setattr(cli, "probe", outdated_probe)
+
+    assert _run(file, "reconcile", "--incomplete") == 0
+
+    assert capsys.readouterr().out == "h: active, kept\n"
+    assert _handles(file) == ["h"]
+
+
+def test_exec_names_the_command_that_ends_an_incomplete_session(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _locked(file) as registry:
+        _add(registry, "h", state=SessionRecordState.CREATING)
+
+    assert _run(file, "exec", "h", "true") == cli.FAILURE
+    assert "is creating; end it with: diavlos-cli terminate h" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options", [[], ["--keep-children"]])
+def test_terminate_ends_a_running_session_through_its_host(
+    file: cli.RegistryFile, hosts: dict[str | None, PerSessionTransport], options: list[str]
+) -> None:
+    hosts["far"] = _host("b")
+    with _locked(file) as registry:
+        _add(registry, "b", "far")
+
+    assert _run(file, "terminate", *options, "b") == 0
+
+    assert any("kill-session" in command for command in hosts["far"].commands)
+    looked_up = any("list-panes" in command for command in hosts["far"].commands)
+    assert looked_up == (not options)
+    assert _handles(file) == []
+
+
+@pytest.mark.parametrize("command", [["list"], ["terminate", "c"]])
+def test_an_error_escapes_control_characters_but_keeps_its_lines(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    """An error can hold the output of a command that ran in the session."""
+    hosts["down"] = _host(error="first\x1b]0;title\x07\nsecond\x1b[2K\n")
+    with _locked(file) as registry:
+        _add(registry, "c", "down")
+
+    _run(file, *command)
+
+    error = capsys.readouterr().err
+    assert "first\\x1b]0;title\\x07\nsecond\\x1b[2K\n" in error
+    assert all(line.isprintable() for line in error.splitlines())
+
+
+@pytest.mark.parametrize("command", ["inspect", "attach", "terminate"])
+def test_an_unknown_handle_is_an_error(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    assert _run(file, command, "nope") == cli.FAILURE
+    assert capsys.readouterr().err == "diavlos-cli: No session has the handle 'nope'\n"
+
+
+def test_a_failed_release_names_what_is_left(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts["down"] = _host(error="no route\n")
+    with _locked(file) as registry:
+        _add(registry, "c", "down")
+
+    assert _run(file, "terminate", "c") == cli.FAILURE
+
+    error = capsys.readouterr().err
+    assert "not released: runtime c: no route\n  to retry" in error
+    assert "to retry: diavlos-cli terminate c" in error
+    assert _handles(file) == ["c"]
+
+
+@pytest.mark.parametrize(
+    ("words", "command"),
+    [
+        (["ls | wc -l"], "ls | wc -l"),
+        (["--", "ls", "-l", "a b"], "ls -l 'a b'"),
+        (["--", "git", "checkout", "--", "main"], "git checkout -- main"),
+    ],
+    ids=["shell-line", "arguments", "inner-dashes"],
+)
+def test_exec_passes_on_the_output_and_status_without_holding_the_lock(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    words: list[str],
+    command: str,
+) -> None:
+    hosts[None] = _host()
+    with _locked(file) as registry:
+        _add(registry, "h")
+    session = MagicMock()
+    session.__enter__.return_value = session
+
+    async def exec_cmd(command: str, *, timeout: float | None) -> CommandResult:
+        with Path(f"{file.path}.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return CommandResult(command, 3, "out", f"err {timeout}")
+
+    session.exec_cmd = AsyncMock(side_effect=exec_cmd)
+    monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=session))
+
+    assert _run(file, "exec", "--timeout", "5", "h", *words) == 3
+
+    assert session.exec_cmd.call_args.args == (command,)
+    assert capsys.readouterr() == ("out", "err 5.0")
+    session.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "session_type", "options"),
+    [
+        (["tmux", "work", "sub"], "tmux", {"session_name": "work", "workspace": "{cwd}/sub"}),
+        (
+            ["dtach", "/w", "--keep-log", "--host", "far"],
+            "dtach",
+            {"workspace": "/w", "keep_log": True},
+        ),
+        (["docker", "alpine", "--name", "box"], "docker", {"image": "alpine", "name": "box"}),
+    ],
+)
+def test_create_prints_the_handle(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    session_type: str,
+    options: dict[str, Any],
+) -> None:
+    hosts.update({None: _host(), "far": _host()})
+    session = MagicMock(handle_id="new")
+    session.__enter__.return_value = session
+    created: list[tuple[str | None, str, dict[str, Any]]] = []
+
+    async def create_session(self: Diavlos, kind: SessionType, **kwargs: Any) -> MagicMock:
+        created.append((self.host, kind, kwargs))
+        return session
+
+    monkeypatch.setattr(Diavlos, "create_session", create_session)
+
+    assert _run(file, "create", *arguments) == 0
+
+    expected = {
+        key: value.format(cwd=Path.cwd()) if isinstance(value, str) else value
+        for key, value in options.items()
+    }
+    assert created == [("far" if "far" in arguments else None, session_type, expected)]
+    assert capsys.readouterr().out == "new\n"
+
+
+def test_attach_exits_with_the_status_of_the_shell(
+    file: cli.RegistryFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A shell exits with the status of its last command, which is not a failure to attach."""
+    session = MagicMock()
+    session.__enter__.return_value = session
+    session.__exit__.return_value = False
+
+    async def interactive_shell() -> None:
+        await LocalTransport().interactive("exit 130")
+
+    session.interactive_shell = interactive_shell
+    monkeypatch.setattr(cli, "open_session", AsyncMock(return_value=session))
+
+    assert _run(file, "attach", "h") == 130
+
+    assert capsys.readouterr().err == ""
+
+
+def test_exec_limits_the_rebuild_of_a_remote_session_but_not_the_command(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limits: list[float | None] = []
+    session = MagicMock()
+    session.__enter__.return_value = session
+
+    async def get_session(self: Diavlos, _handle: str) -> MagicMock:
+        session.transport = self.transport
+        limits.append(self.transport.timeout)
+        return session
+
+    async def exec_cmd(command: str, **_options: Any) -> CommandResult:
+        limits.append(session.transport.timeout)
+        return CommandResult(command, 0, "", "")
+
+    session.exec_cmd = AsyncMock(side_effect=exec_cmd)
+    monkeypatch.setattr(Diavlos, "get_session", get_session)
+    with _locked(file) as registry:
+        _add(registry, "h", "far")
+
+    assert _run(file, "exec", "h", "sleep 1000") == 0
+
+    assert limits == [cli.REMOTE_TIMEOUT_SECONDS, None]
+
+
+def test_exec_needs_a_command(file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(file, "exec", "h") == cli.FAILURE
+    assert "command" in capsys.readouterr().err
+
+
+def test_an_interrupt_ends_the_wait_for_the_lock(
+    file: cli.RegistryFile, hosts: dict[str | None, PerSessionTransport]
+) -> None:
+    """A blocking wait would keep the event loop from delivering the interrupt."""
+    hosts[None] = _host("h")
+    with _locked(file) as registry:
+        _add(registry, "h")
+    holder = os.open(file.path.with_name(f"{file.path.name}.lock"), os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    interrupt = threading.Timer(0.3, signal.raise_signal, [signal.SIGINT])
+    interrupt.start()
+    try:
+        assert _run(file, "terminate", "h") == cli.INTERRUPTED
+    finally:
+        interrupt.cancel()
+        os.close(holder)
+
+    assert _handles(file) == ["h"]
+
+
+def test_create_refuses_a_relative_workspace_on_a_remote_host(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(file, "create", "tmux", "work", "sub", "--host", "far") == cli.FAILURE
+    assert "absolute path: 'sub'" in capsys.readouterr().err
+
+
+def test_the_command_line_uses_only_the_public_package() -> None:
+    """It is an example, so it must not rely on what an application should not import."""
+    tree = ast.parse(Path(cli.__file__).read_text(encoding="utf-8"))
+    imported = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("diavlos")
+    }
+
+    assert imported == {"diavlos"}
+
+
+@pytest.mark.parametrize("interrupts", [1, 2])
+def test_an_interrupted_create_says_what_it_waits_for(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    interrupts: int,
+) -> None:
+    """A step that nothing can stop holds the first interrupt, and a second one ends the wait."""
+    hosts[None] = _host()
+    with _locked(file) as registry:
+        _add(registry, "old")
+    step_seconds = 0.5 if interrupts == 1 else 60
+
+    async def create_session(self: Diavlos, _kind: SessionType, **_options: Any) -> None:
+        _add(self.registry, "new", state=SessionRecordState.CREATING)
+        try:
+            await settled(asyncio.sleep(step_seconds), grace=None)
+        except asyncio.CancelledError as exc:
+            if not was_abandoned(exc):
+                self.registry.delete_session("new")
+            raise
+
+    monkeypatch.setattr(Diavlos, "create_session", create_session)
+    # To the main thread, as from a terminal: only that wakes a loop that waits for long.
+    main_thread = threading.main_thread().ident
+    timers = [
+        threading.Timer(0.2 * (index + 1), signal.pthread_kill, [main_thread, signal.SIGINT])
+        for index in range(interrupts)
+    ]
+    for timer in timers:
+        timer.start()
+
+    assert _run(file, "create", "docker", "alpine") == cli.INTERRUPTED
+
+    error = capsys.readouterr().err
+    assert error.count("Interrupt again") == 1
+    assert ("diavlos-cli terminate new" in error) == (interrupts == 2)
+    assert "terminate old" not in error
+    assert _handles(file) == (["old"] if interrupts == 1 else ["old", "new"])
+
+
+@pytest.fixture
+def session(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """A session that `open_session()` returns for the handle `h`."""
+    session = MagicMock(spec=Session)
+    session.__enter__.return_value = session
+    session.__exit__.return_value = False
+    session.get_job.return_value = None
+    monkeypatch.setattr(cli, "open_session", AsyncMock(return_value=session))
+    return session
+
+
+def _job(status: JobStatus = JobStatus.RUNNING, command: str = "make") -> MagicMock:
+    job = MagicMock(spec=Job, id="a" * 32, command=command)
+    job.status.return_value = status
+    return job
+
+
+@pytest.mark.parametrize(
+    ("words", "command"), [(["make | tail"], "make | tail"), (["--", "ls", "a b"], "ls 'a b'")]
+)
+def test_start_prints_the_job_id(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    words: list[str],
+    command: str,
+) -> None:
+    session.start_job.return_value = _job()
+
+    assert _run(file, "start", "h", *words) == 0
+
+    session.start_job.assert_awaited_once_with(command)
+    assert capsys.readouterr().out == f"{'a' * 32}\n"
+
+
+def test_start_needs_a_command(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(file, "start", "h") == cli.FAILURE
+    assert capsys.readouterr().err == "diavlos-cli: start needs a command to run\n"
+
+
+def test_jobs_lists_each_job(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.list_jobs.return_value = [_job(command="make\nmake test"), _job(JobStatus.LOST)]
+
+    assert _run(file, "jobs", "h") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split() for line in lines] == [
+        ["JOB", "STATUS", "COMMAND"],
+        ["a" * 32, "running", "make", "..."],
+        ["a" * 32, "lost", "make"],
+    ]
+
+    assert _run(file, "jobs", "--json", "h") == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[0] == {"id": "a" * 32, "status": "running", "command": "make\nmake test"}
+
+
+def test_jobs_escapes_control_characters(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The session can rewrite the command of a job, which must not control the terminal."""
+    command = "\N{RIGHT-TO-LEFT OVERRIDE}é\x1b]0;title\x07\x1b[2K\x9b2K"
+    session.list_jobs.return_value = [_job(command=command)]
+
+    assert _run(file, "jobs", "h") == 0
+
+    row = capsys.readouterr().out.splitlines()[1]
+    assert row.endswith(r"é\x1b]0;title\x07\x1b[2K\x9b2K")
+    assert row.isprintable()
+
+
+def test_jobs_leaves_out_a_job_that_is_removed_meanwhile(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    removed = _job()
+    removed.status.side_effect = SessionExecutionError("no longer exist")
+    session.list_jobs.return_value = [removed, _job(JobStatus.LOST)]
+
+    assert _run(file, "jobs", "--json", "h") == 0
+    assert [row["status"] for row in json.loads(capsys.readouterr().out)] == ["lost"]
+
+    session.get_job.return_value = removed  # it still exists, so the error is another one
+    assert _run(file, "jobs", "h") == cli.FAILURE
+
+
+@pytest.mark.parametrize("options", [[], ["--follow"]])
+def test_logs_copies_both_streams(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+) -> None:
+    follows: list[bool] = []
+
+    async def stream(*, follow: bool) -> AsyncGenerator[JobOutput]:
+        follows.append(follow)
+        yield JobOutput("stdout", "out")
+        yield JobOutput("stderr", "err")
+
+    job = _job()
+    job.stream = stream
+    session.get_job.return_value = job
+
+    assert _run(file, "logs", *options, "h", "a" * 32) == 0
+
+    assert capsys.readouterr() == ("out", "err")
+    assert follows == [bool(options)]
+
+
+def test_wait_exits_with_the_status_of_the_job(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = _job()
+    job.wait.return_value = CommandResult("make", 3, "out", "err")
+    session.get_job.return_value = job
+
+    assert _run(file, "wait", "--timeout", "5", "h", "a" * 32) == 3
+
+    job.wait.assert_awaited_once_with(5.0)
+    assert capsys.readouterr() == ("out", "err")
+
+
+@pytest.mark.parametrize(("command", "method"), [("cancel", "cancel"), ("remove-job", "remove")])
+def test_a_job_is_cancelled_and_removed(
+    file: cli.RegistryFile, session: MagicMock, command: str, method: str
+) -> None:
+    job = session.get_job.return_value = _job()
+
+    assert _run(file, command, "h", "a" * 32) == 0
+
+    getattr(job, method).assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("command", ["logs", "wait", "cancel", "remove-job"])
+def test_an_unknown_job_is_an_error(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    assert _run(file, command, "h", "b" * 32) == cli.FAILURE
+    assert capsys.readouterr().err == f"diavlos-cli: No job has the ID '{'b' * 32}'\n"

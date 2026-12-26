@@ -1,0 +1,276 @@
+# SPDX-License-Identifier: MIT
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import uuid
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import suppress
+from dataclasses import replace
+
+import docker
+import pytest
+
+from diavlos.exceptions import DiavlosError, MountConfigurationError
+from diavlos.mount import MountSpec, ResolvedMount, SSHFSConfig
+from diavlos.mount.sshfs import SSHFSProvider
+from diavlos.transport import Transport
+
+
+def add_finalizer(
+    request: pytest.FixtureRequest, finalizer: Callable[[], Awaitable[object]]
+) -> None:
+    """Await a coroutine function after the test; `request.addfinalizer` would only call it."""
+    # The fixture is autouse, so it is set up already and looking it up starts no event loop.
+    request.getfixturevalue("await_finalizers").append(finalizer)
+
+
+def probe_ssh_command(host: str, command: str, capability: str) -> None:
+    try:
+        probe = subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                host,
+                command,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.skip(f"{capability} unavailable: SSH probe timed out after 10 seconds")
+    except OSError as exc:
+        pytest.skip(f"{capability} unavailable: could not start SSH probe: {exc}")
+    if probe.returncode != 0:
+        reason = probe.stderr.strip() or f"ssh exited {probe.returncode}"
+        pytest.skip(f"{capability} unavailable: {reason}")
+
+
+def probe_ssh(host: str) -> None:
+    probe_ssh_command(host, "true", "ssh integration")
+
+
+def probe_gateway_ports(host: str, gateway: str, capability: str) -> None:
+    """Skip unless sshd opens a remote forward on the address asked for, and only there."""
+    command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ControlPath=none"]
+    command += ["-o", "ExitOnForwardFailure=yes", "-R", f"{gateway}:0:127.0.0.1:9"]
+    try:
+        probe = subprocess.run(
+            [*command, host, "ss -ltnH"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.skip(f"{capability} unavailable: SSH probe timed out after 10 seconds")
+    allocated = re.search(r"Allocated port (\d+) for remote forward", probe.stderr)
+    if probe.returncode != 0 or allocated is None:
+        reason = probe.stderr.strip() or f"ssh exited {probe.returncode}"
+        pytest.skip(f"{capability} unavailable: {reason}")
+    port = allocated.group(1)
+    listeners = {line.split()[3] for line in probe.stdout.splitlines()}
+    if {address for address in listeners if address.endswith(f":{port}")} != {f"{gateway}:{port}"}:
+        pytest.skip(f"{capability} unavailable: sshd lacks `GatewayPorts clientspecified`")
+
+
+def close_master(control_path: str, host: str) -> None:
+    """Stop a tunnel's SSH master behind the session's back."""
+    subprocess.run(
+        ["ssh", "-S", control_path, "-O", "exit", host],
+        check=False,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def require_command(host: str, command: str, capability: str) -> None:
+    probe_ssh_command(
+        host,
+        f"command -v {shlex.quote(command)}",
+        f"{capability} integration",
+    )
+
+
+def require_commands(host: str, commands: Sequence[str], capability: str) -> None:
+    for command in commands:
+        require_command(host, command, capability)
+
+
+def require_local_commands(commands: Sequence[str], capability: str) -> None:
+    for command in commands:
+        if shutil.which(command) is None:
+            pytest.skip(f"{capability} unavailable: {command} executable not found")
+
+
+def probe_docker(client: docker.DockerClient, image: str, capability: str) -> None:
+    try:
+        client.ping()
+        client.images.get(image)
+    except docker.errors.ImageNotFound:
+        pytest.skip(f"{capability} unavailable: image {image!r} is not pre-pulled")
+    except docker.errors.DockerException as exc:
+        pytest.skip(f"{capability} unavailable: {exc}")
+
+
+def docker_client_lifecycle(
+    client_factory: Callable[[], docker.DockerClient], image: str, capability: str
+) -> Iterator[docker.DockerClient]:
+    try:
+        client = client_factory()
+    except docker.errors.DockerException as exc:
+        pytest.skip(f"{capability} unavailable: {exc}")
+    try:
+        probe_docker(client, image, capability)
+        yield client
+    finally:
+        with suppress(Exception):
+            client.close()
+
+
+def sshfs_config(capability: str) -> SSHFSConfig:
+    """Build SSHFS configuration from the environment, skipping when unset."""
+    source_host = os.environ.get("DIAVLOS_TEST_SSHFS_SOURCE_HOST")
+    if not source_host:
+        pytest.skip(f"{capability} unavailable: DIAVLOS_TEST_SSHFS_SOURCE_HOST is not set")
+    try:
+        return SSHFSConfig(
+            source_host=source_host,
+            port=int(os.environ.get("DIAVLOS_TEST_SSHFS_PORT", "22")),
+            identity_file=os.environ.get("DIAVLOS_TEST_SSHFS_IDENTITY_FILE"),
+            known_hosts_file=os.environ.get("DIAVLOS_TEST_SSHFS_KNOWN_HOSTS_FILE"),
+        )
+    except (MountConfigurationError, ValueError) as exc:
+        pytest.skip(f"{capability} unavailable: invalid SSHFS environment: {exc}")
+
+
+def sshfs_source_path(capability: str) -> str:
+    """Return the caller directory to mount, skipping when unset."""
+    source_path = os.environ.get("DIAVLOS_TEST_SSHFS_SOURCE_PATH")
+    if not source_path:
+        pytest.skip(f"{capability} unavailable: DIAVLOS_TEST_SSHFS_SOURCE_PATH is not set")
+    return source_path
+
+
+_SSHFS_PROBES: dict[tuple[str, ...], str | None] = {}
+
+
+async def probe_sshfs(
+    transport: Transport,
+    config: SSHFSConfig,
+    source_path: str,
+    capability: str,
+) -> None:
+    """Mount and unmount once, skipping unless the destination can really mount.
+
+    The outcome is cached: the probe is a host-level invariant, and repeating a real
+    mount cycle for every test costs seconds each time.
+    """
+    cache_key = (config.source_host, str(config.port), *config.options, source_path)
+    if cache_key in _SSHFS_PROBES:
+        failure = _SSHFS_PROBES[cache_key]
+        if failure is not None:
+            pytest.skip(f"{capability} unavailable: {failure}")
+        return
+    await _probe_sshfs_once(transport, config, source_path, capability, cache_key)
+
+
+async def _probe_sshfs_once(
+    transport: Transport,
+    config: SSHFSConfig,
+    source_path: str,
+    capability: str,
+    cache_key: tuple[str, ...],
+) -> None:
+    """Run one real mount and unmount, recording the outcome for later calls."""
+    provider = SSHFSProvider(transport, config)
+    probe_path = f"/tmp/diavlos-sshfs-probe-{uuid.uuid4().hex}"
+    mount = ResolvedMount(MountSpec(source_path, probe_path), probe_path)
+    failure: str | None = None
+    try:
+        await provider.check_capabilities()
+        await transport.run(f"mkdir -m 0700 -- {shlex.quote(probe_path)}")
+        try:
+            await provider.mount(mount)
+            await provider.unmount(probe_path, mount.tag)
+        finally:
+            with suppress(Exception):
+                await transport.run(f"rmdir -- {shlex.quote(probe_path)}")
+    except DiavlosError as exc:
+        failure = str(exc)
+    _SSHFS_PROBES[cache_key] = failure
+    if failure is not None:
+        pytest.skip(f"{capability} unavailable: {failure}")
+
+
+async def probe_sshfs_root_visible(
+    transport: Transport,
+    config: SSHFSConfig,
+    source_path: str,
+    capability: str,
+) -> SSHFSConfig:
+    """Return configuration whose mounts root can traverse, skipping when impossible.
+
+    Docker binds are created by a daemon running as root, which cannot enter a FUSE mount
+    made by another user unless it was mounted with allow_root.
+    """
+    root_visible = replace(config, options=(*config.options, "allow_root"))
+    await probe_sshfs(transport, root_visible, source_path, f"{capability} (allow_root)")
+    return root_visible
+
+
+async def unmount(
+    transport: Transport,
+    config: SSHFSConfig,
+    mount_path: str,
+    tag: str | None = None,
+) -> None:
+    """Unmount a path through the provider, which handles the fusermount fallback."""
+    if tag is None:
+        sources = (
+            await transport.run(
+                f"findmnt -rn -o SOURCE --mountpoint {shlex.quote(mount_path)} || true"
+            )
+        ).splitlines()
+        if not sources:
+            return
+        tag = sources[0]
+    await SSHFSProvider(transport, config).unmount(mount_path, tag)
+
+
+async def mount_is_present(transport: Transport, mount_path: str) -> bool:
+    """Return whether the destination still lists a mount at a path."""
+    provider_output = (
+        await transport.run(
+            f'findmnt -rn --mountpoint {shlex.quote(mount_path)} >/dev/null 2>&1; printf "%s" "$?"'
+        )
+    ).strip()
+    return provider_output == "0"
+
+
+def fetch(port: int) -> str:
+    """Read one HTTP response from a local port, raising if nothing answers."""
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+        client.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        chunks = []
+        while chunk := client.recv(4096):
+            chunks.append(chunk)
+    return b"".join(chunks).decode(errors="replace")
+
+
+def reachable(port: int) -> bool:
+    """Whether anything answers on a local port."""
+    try:
+        fetch(port)
+    except OSError:
+        return False
+    return True

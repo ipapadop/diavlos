@@ -1,0 +1,843 @@
+# SPDX-License-Identifier: MIT
+"""The SSH-master lifecycle shared by every kind of session-owned tunnel.
+
+Each tunnel is an SSH master of its own, started on the caller's machine and named by a
+control socket. A later process, or one recovering from a crash, can therefore check or close
+it from the registry record alone, and no recorded process ID can become stale. What a master
+carries differs by kind; how it is recorded, checked, restarted, and released doesn't.
+
+A master starts with no forwarding and with every forwarding of the caller's ssh_config
+cleared, and is then asked through its control socket to carry the tunnel's own. The
+`ClearAllForwardings` that drops the configured ones also drops any given on the command line,
+so one command can't do both. A control client would read the configuration only
+to add its forwardings to the request, so control commands read no ssh_config.
+"""
+
+import asyncio
+import logging
+import os
+import shlex
+import stat
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+from typing import ClassVar, Generic, Protocol, Self, TypeVar
+
+from diavlos.concurrency import map_bounded, settled
+from diavlos.exceptions import (
+    ForwardCleanupError,
+    ForwardConfigurationError,
+    ForwardSetupError,
+    TransportError,
+    cleanup_failure,
+)
+from diavlos.forward.models import ForwardHealth
+from diavlos.registry import SessionRegistry
+from diavlos.registry.resource_lock import ResourceLock
+from diavlos.registry.resources import ResourceState
+from diavlos.registry.schema import validate_handle_id
+from diavlos.transport import LocalTransport
+from diavlos.transport.ssh_transport import (
+    NO_FORWARDING_OPTIONS,
+    SSHTransport,
+    control_directory,
+    control_directory_name,
+    ssh_argv,
+    validate_host,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class Tunnel(Protocol):
+    """What the shared lifecycle needs of one recorded tunnel."""
+
+    @property
+    def local_port(self) -> int:
+        """The caller's port the tunnel serves, unique within one session's kind."""
+        ...
+
+    @property
+    def control_path(self) -> str:
+        """Control socket of the SSH master carrying the tunnel, empty when none."""
+        ...
+
+    @property
+    def state(self) -> ResourceState:
+        """How far acquisition of the tunnel got."""
+        ...
+
+    @property
+    def tunnelled(self) -> bool:
+        """Whether the tunnel is carried by an SSH master of its own."""
+        ...
+
+    def in_state(self, state: ResourceState) -> Self:
+        """Return the same tunnel recorded in another acquisition state."""
+        ...
+
+    def to_dict(self) -> dict[str, object]:
+        """Return the JSON-compatible record of the tunnel."""
+        ...
+
+
+_T = TypeVar("_T", bound=Tunnel)
+
+
+class TunnelManager(ABC, Generic[_T]):
+    """Owns one kind of tunnel of one session on the caller's machine.
+
+    The session record, not this object, holds the tunnels: every method reads them from
+    the record under the session's resource lock, so several objects built for one session
+    see each other's changes.
+    """
+
+    DEFAULT_HEALTH_WORKERS = 4
+    """The maximum number of tunnels whose health is checked at once."""
+
+    _record_key: ClassVar[str]
+    """Key of the session data the tunnels are recorded under."""
+
+    _noun: ClassVar[str]
+    """What one tunnel of this kind is called in messages."""
+
+    _resource_type: ClassVar[str]
+    """Phase and resource type a cleanup failure of this kind is reported under."""
+
+    _socket_prefix: ClassVar[str]
+    """Prefix of the control socket name of a tunnel of this kind."""
+
+    def __init__(
+        self,
+        host: str | None,
+        registry: SessionRegistry,
+        handle_id: str,
+        runner: LocalTransport | None = None,
+    ) -> None:
+        """Initialize the manager for one session's tunnels.
+
+        Args:
+            host: The host string the session runs on, or `None` for the local machine.
+            registry: The registry holding the session record.
+            handle_id: The handle of the session whose tunnels this manages.
+            runner: The transport running SSH on the caller's machine. Defaults to a local one; a
+                tunnel is established from here, not on the destination.
+
+        Raises:
+            RegistryDataError: If the handle isn't a safe path component.
+        """
+        self.host = host
+        self.registry = registry
+        self.handle_id = validate_handle_id(handle_id)
+        self.runner = runner if runner is not None else LocalTransport()
+
+    @property
+    def items(self) -> list[_T]:
+        """The tunnels the session record names, empty without a record.
+
+        Returns:
+            The recorded tunnels.
+
+        Raises:
+            ForwardConfigurationError: If the recorded tunnels are malformed, or one names a control
+                socket this manager wouldn't have named.
+        """
+        record = self.registry.get_session(self.handle_id)
+        if record is None:
+            return []
+        tunnels = self._parse(record["data"].get(self._record_key))
+        for tunnel in tunnels:
+            self._check_control_path(tunnel)
+        return tunnels
+
+    async def start(self, tunnels: Sequence[_T]) -> list[_T]:
+        """Establish resolved tunnels, recording each one before it is started.
+
+        The new tunnels are recorded after the ones the session already owns. A recorded
+        entry on the same local port, such as one planned at creation, is replaced.
+
+        Args:
+            tunnels: The tunnels returned by `resolve`, possibly retargeted since.
+
+        Returns:
+            The new tunnels, owned.
+
+        Raises:
+            ForwardSetupError: If any tunnel can't be established; the ones this call already
+                started are released first, and the tunnels the session already owned are left
+                alone.
+        """
+        async with self._lock:
+            ports = {tunnel.local_port for tunnel in tunnels}
+            existing = [tunnel for tunnel in self.items if tunnel.local_port not in ports]
+            established: list[_T] = []
+            for index, tunnel in enumerate(tunnels):
+                if not tunnel.tunnelled:
+                    established.append(tunnel.in_state(ResourceState.OWNED))
+                    continue
+                acquiring = tunnel.in_state(ResourceState.ACQUIRING)
+                self._persist([*existing, *established, acquiring, *tunnels[index + 1 :]])
+                try:
+                    opened = await self._open(tunnel)
+                except (Exception, asyncio.CancelledError) as exc:
+                    await settled(self._rollback(existing, established, tunnel))
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    raise ForwardSetupError(self._start_failure(tunnel)) from exc
+                established.append(opened.in_state(ResourceState.OWNED))
+            self._persist([*existing, *established])
+            for tunnel in established:
+                if tunnel.tunnelled:
+                    logger.info(
+                        "Session %r: opened the %s of local port %d",
+                        self.handle_id,
+                        self._noun,
+                        tunnel.local_port,
+                    )
+            return established
+
+    async def health_all(self, tunnels: Sequence[_T]) -> list[ForwardHealth]:
+        """Check the tunnels concurrently, since each check runs its own ssh process.
+
+        At most `DEFAULT_HEALTH_WORKERS` checks run at once.
+
+        Args:
+            tunnels: The tunnels to check.
+
+        Returns:
+            The health of each tunnel, in order.
+        """
+        return await map_bounded(self.DEFAULT_HEALTH_WORKERS, self._health_of, tunnels)
+
+    async def reconcile(self) -> list[_T]:
+        """Restart any recorded tunnel whose master is gone.
+
+        A tunnel holds no state, so restarting one is safe in a way remounting isn't. A
+        tunnel still planned was never started, and one released was being removed when
+        its removal was interrupted, so both are dropped rather than restarted. A live
+        master whose record doesn't prove it carries its tunnel is closed and started
+        afresh.
+
+        Returns:
+            The tunnels, all owned.
+
+        Raises:
+            ForwardSetupError: If a tunnel can't be restarted.
+        """
+        async with self._lock:
+            recorded = self.items
+            if not recorded:
+                return []
+            tunnels = [tunnel for tunnel in recorded if tunnel.state.needs_release]
+            healths = await self.health_all(tunnels)
+            restored: list[_T] = []
+            restarted: list[int] = []
+            for index, (tunnel, health) in enumerate(zip(tunnels, healths, strict=True)):
+                healthy = health is ForwardHealth.HEALTHY
+                if not tunnel.tunnelled or (healthy and self._proven_open(tunnel)):
+                    restored.append(tunnel.in_state(ResourceState.OWNED))
+                    continue
+                try:
+                    if healthy:
+                        await self._close(tunnel)
+                    # A master that starts but never gets its forwarding must not stay
+                    # recorded owned, or the next reconcile trusts it.
+                    acquiring = tunnel.in_state(ResourceState.ACQUIRING)
+                    self._persist([*restored, acquiring, *tunnels[index + 1 :]])
+                    opened = await self._open(tunnel)
+                except Exception as exc:
+                    msg = f"Could not restore the {self._noun} of local port {tunnel.local_port}"
+                    raise ForwardSetupError(msg) from exc
+                restored.append(opened.in_state(ResourceState.OWNED))
+                restarted.append(tunnel.local_port)
+            self._persist(restored)
+            if len(tunnels) != len(recorded):
+                logger.debug(
+                    "Session %r: dropped %d interrupted %s records",
+                    self.handle_id,
+                    len(recorded) - len(tunnels),
+                    self._noun,
+                )
+            for local_port in restarted:
+                logger.info(
+                    "Session %r: restored the %s of local port %d",
+                    self.handle_id,
+                    self._noun,
+                    local_port,
+                )
+            return restored
+
+    async def redirect(self, retarget: Callable[[_T], _T]) -> list[_T]:
+        """Move each recorded tunnel whose endpoint on the session's host has changed.
+
+        A tunnel's endpoint is fixed when its master starts, and a master to a stale
+        endpoint still reports healthy, so a moved tunnel is closed and started again.
+        The old tunnel is closed before the new endpoint is recorded. A crash between the
+        two steps leaves the old endpoint recorded with nothing running, and the next
+        redirect moves that tunnel again.
+
+        Args:
+            retarget: A function that returns a recorded tunnel pointed at its current endpoint.
+
+        Returns:
+            The tunnels, each recorded at its current endpoint.
+
+        Raises:
+            ForwardSetupError: If a moved tunnel can't be closed or started again.
+        """
+        async with self._lock:
+            current = self.items
+            restarted: list[int] = []
+            for index, tunnel in enumerate(list(current)):
+                moved = retarget(tunnel)
+                if self._endpoint(moved) == self._endpoint(tunnel):
+                    continue
+                if not (tunnel.tunnelled and tunnel.state.needs_release):
+                    # Nothing runs to the old endpoint, so only the record changes.
+                    current[index] = moved.in_state(tunnel.state)
+                    self._persist(current)
+                    continue
+                try:
+                    await self._close(tunnel)
+                    current[index] = moved.in_state(ResourceState.ACQUIRING)
+                    self._persist(current)
+                    opened = await self._open(current[index])
+                except Exception as exc:
+                    msg = f"Could not move the {self._noun} of local port {tunnel.local_port}"
+                    raise ForwardSetupError(msg) from exc
+                current[index] = opened.in_state(ResourceState.OWNED)
+                self._persist(current)
+                restarted.append(tunnel.local_port)
+            for local_port in restarted:
+                logger.info(
+                    "Session %r: moved the %s of local port %d to its new target",
+                    self.handle_id,
+                    self._noun,
+                    local_port,
+                )
+            return current
+
+    async def release_all(self) -> None:
+        """Close every recorded tunnel, one at a time.
+
+        Raises:
+            ForwardCleanupError: If any tunnel couldn't be closed; the ones that were are recorded
+                released, so a retry doesn't repeat them.
+        """
+        async with self._lock:
+            current = self.items
+            if not current:
+                return
+            failures = await self._release(current, range(len(current)))
+            self._persist(current)
+            if failures:
+                msg = f"{len(failures)} {self._noun}s could not be released"
+                raise ForwardCleanupError(msg, failures)
+
+    async def remove(self, local_port: int) -> list[_T]:
+        """Close one tunnel and stop recording it, leaving the others running.
+
+        Args:
+            local_port: The local port of the tunnel to close.
+
+        Returns:
+            The tunnels the session still owns.
+
+        Raises:
+            ForwardConfigurationError: If no tunnel serves `local_port`.
+            ForwardCleanupError: If the tunnel couldn't be closed; it stays recorded.
+        """
+        async with self._lock:
+            current = self.items
+            index = next(
+                (i for i, tunnel in enumerate(current) if tunnel.local_port == local_port),
+                None,
+            )
+            if index is None:
+                raise ForwardConfigurationError(self._unknown_port_message(local_port))
+            remaining = [*current[:index], *current[index + 1 :]]
+
+            async def release() -> None:
+                """Close the tunnel and stop recording it."""
+                if failures := await self._release(current, [index]):
+                    msg = f"The {self._noun} of local port {local_port} could not be released"
+                    raise ForwardCleanupError(msg, failures)
+                self._persist(remaining)
+                logger.info(
+                    "Session %r: removed the %s of local port %d",
+                    self.handle_id,
+                    self._noun,
+                    local_port,
+                )
+
+            # One step: a tunnel that is closed but still recorded would be opened again.
+            await settled(release())
+            return remaining
+
+    @abstractmethod
+    def _parse(self, raw: object) -> list[_T]:
+        """Decode the recorded tunnels.
+
+        Args:
+            raw: The serialized collection, or `None` for an unrecorded collection.
+
+        Returns:
+            The recorded tunnels.
+        """
+
+    @abstractmethod
+    async def _add_forwarding(self, tunnel: _T) -> _T:
+        """Ask a started master to carry the tunnel's forwarding.
+
+        Args:
+            tunnel: The tunnel whose master is running.
+
+        Returns:
+            The tunnel, updated with anything learned while opening it.
+        """
+
+    @abstractmethod
+    def _endpoint(self, tunnel: _T) -> object:
+        """Return what fixes a tunnel's endpoint on the session's host when it starts.
+
+        Args:
+            tunnel: A recorded tunnel.
+
+        Returns:
+            A value that compares equal for two tunnels with the same endpoint.
+        """
+
+    @abstractmethod
+    def _start_failure(self, tunnel: _T) -> str:
+        """Describe a tunnel that couldn't be established.
+
+        Args:
+            tunnel: The tunnel.
+
+        Returns:
+            The error message.
+        """
+
+    async def _open(self, tunnel: _T) -> _T:
+        """Start one tunnel's SSH master, then add its forwarding.
+
+        Args:
+            tunnel: The tunnel to establish.
+
+        Returns:
+            The tunnel, updated with anything learned while starting it.
+
+        Raises:
+            BaseException: Whatever starting the master or adding its forwarding raised. A
+                failure or a cancellation after the master starts closes the master first,
+                since a master left without its forwarding would still answer a health check.
+                A failure to close it is logged, not raised.
+        """
+        logger.debug(
+            "Session %r: starting the SSH master of the %s of local port %d",
+            self.handle_id,
+            self._noun,
+            tunnel.local_port,
+        )
+        try:
+            # A start that a cancellation stopped waiting for could still leave a master,
+            # after a release has looked for its socket.
+            await settled(self.runner.run(self._master_command(tunnel)))
+        except asyncio.CancelledError:
+            await self._close_unopened(tunnel)
+            # Not marked as abandoned: a start given up is killed on this machine, so it
+            # can't take effect later.
+            raise asyncio.CancelledError from None
+        try:
+            return await self._add_forwarding(tunnel)
+        # A cancellation too: the forwarding may be open and not yet checked.
+        except BaseException:
+            await self._close_unopened(tunnel)
+            raise
+
+    async def _close_unopened(self, tunnel: _T) -> None:
+        """Close the master of a tunnel that couldn't be opened, logging a failure to.
+
+        Args:
+            tunnel: The tunnel.
+        """
+        try:
+            await self._close(tunnel)
+        except Exception as close_error:
+            logger.warning(
+                "Session %r: could not close the SSH master of the %s of local port %d "
+                "after it failed to open: %s",
+                self.handle_id,
+                self._noun,
+                tunnel.local_port,
+                type(close_error).__name__,
+            )
+
+    def _proven_open(self, tunnel: _T) -> bool:
+        """Return whether a live master is known to carry its tunnel.
+
+        A master answers a health check whether or not its forwarding was added, so only a
+        tunnel recorded owned is known to have one. Any other was interrupted between
+        starting its master and recording the tunnel owned.
+
+        Args:
+            tunnel: A recorded tunnel whose master answers a health check.
+
+        Returns:
+            `True` if the master needs no restart; `False` otherwise.
+        """
+        return tunnel.state is ResourceState.OWNED
+
+    def _unknown_port_message(self, local_port: int) -> str:
+        """Describe a local port no tunnel of this session serves.
+
+        Args:
+            local_port: The port asked for.
+
+        Returns:
+            The error message.
+        """
+        return f"No {self._noun} of this session is offered on local port {local_port}"
+
+    @property
+    def _lock(self) -> ResourceLock:
+        """The session's resource lock, shared by every object built for it.
+
+        Returns:
+            The re-entrant lock.
+        """
+        return self.registry.resource_lock(self.handle_id)
+
+    def _control_directory(self) -> Path | None:
+        """Return the directory control sockets live in, `None` for a local session.
+
+        Returns:
+            The private control directory, or `None` when the session owns no tunnel.
+
+        Raises:
+            ForwardSetupError: If a remote session has nowhere private for its sockets.
+        """
+        if self.host is None:
+            return None
+        directory = control_directory()
+        if directory is None:
+            msg = "No private directory is available for forward control sockets"
+            raise ForwardSetupError(msg)
+        return directory
+
+    def _control_path(self, directory: Path, local_port: int) -> str:
+        """Return the control socket path of this session's tunnel serving one local port.
+
+        Args:
+            directory: The private control directory.
+            local_port: The caller's port the tunnel serves.
+
+        Returns:
+            The control socket path.
+        """
+        return str(directory / self._socket_name(local_port))
+
+    def _socket_name(self, local_port: int) -> str:
+        """Name the control socket of this session's tunnel serving one local port.
+
+        Args:
+            local_port: The caller's port the tunnel serves.
+
+        Returns:
+            The socket's file name.
+        """
+        return f"{self._socket_prefix}-{self.handle_id}-{local_port}"
+
+    def _check_control_path(self, tunnel: _T) -> None:
+        """Reject a recorded control socket this manager wouldn't have named.
+
+        The socket is closed and, once nothing answers on it, removed, so a record naming
+        another file or another SSH master's socket must not be acted on. The directory is
+        recognized by its name, not compared with `control_directory()`, whose parent
+        follows `XDG_RUNTIME_DIR` and the temporary directory: a record written by a
+        process with another environment stays releasable.
+
+        Args:
+            tunnel: A recorded tunnel.
+
+        Raises:
+            ForwardConfigurationError: If the tunnel names a control socket that isn't
+                `<prefix>-<handle>-<local port>` in a directory named by `control_directory_name()`,
+                or a local session's tunnel names one at all.
+        """
+        path = tunnel.control_path
+        if not path:
+            return
+        expected = self._socket_name(tunnel.local_port)
+        parsed = Path(path)
+        if (
+            self.host is None
+            or not parsed.is_absolute()
+            or os.path.normpath(path) != path
+            or parsed.name != expected
+            or parsed.parent.name != control_directory_name()
+        ):
+            msg = (
+                f"Recorded {self._noun} control_path {path!r} is not {expected!r} in a "
+                f"{control_directory_name()!r} directory"
+            )
+            raise ForwardConfigurationError(msg)
+
+    async def _release(self, current: list[_T], indices: Iterable[int]) -> list[dict[str, object]]:
+        """Close the chosen tunnels, recording each one released as it closes.
+
+        Args:
+            current: Every tunnel in the record, updated in place.
+            indices: The positions in `current` of the tunnels to close.
+
+        Returns:
+            A failure record for each tunnel that couldn't be closed.
+        """
+        failures: list[dict[str, object]] = []
+        for index in indices:
+            tunnel = current[index]
+            if not (tunnel.tunnelled and tunnel.state.needs_release):
+                current[index] = tunnel.in_state(ResourceState.RELEASED)
+                continue
+            try:
+                await self._close(tunnel)
+            except Exception as exc:
+                failures.append(
+                    cleanup_failure(
+                        self._resource_type, self._resource_type, str(tunnel.local_port), exc
+                    )
+                )
+                continue
+            current[index] = tunnel.in_state(ResourceState.RELEASED)
+            self._persist(current)
+        return failures
+
+    async def _health_of(self, tunnel: _T) -> ForwardHealth:
+        """Check one tunnel's master.
+
+        Args:
+            tunnel: The tunnel to check.
+
+        Returns:
+            The observed health. A tunnel that owns no master is always healthy.
+        """
+        if not tunnel.tunnelled:
+            return ForwardHealth.HEALTHY
+        try:
+            await self.runner.run(self._control_command(tunnel, "check"))
+        except TransportError as exc:
+            logger.debug(
+                "Session %r: no SSH master answers for the %s of local port %d: %s",
+                self.handle_id,
+                self._noun,
+                tunnel.local_port,
+                type(exc).__name__,
+            )
+            return ForwardHealth.ABSENT
+        return ForwardHealth.HEALTHY
+
+    async def _close(self, tunnel: _T) -> None:
+        """Ask one tunnel's master to exit, accepting a master that is already gone.
+
+        The control socket is on the caller's machine, where this process runs, so it is
+        inspected and removed directly rather than through `runner`.
+
+        Args:
+            tunnel: The tunnel to close.
+
+        Raises:
+            ForwardConfigurationError: If something other than a socket of this user is
+                at the control path.
+            ForwardSetupError: If ssh could read the session's host as something else.
+            TransportError: If the master answers but doesn't accept the exit request.
+        """
+        path = tunnel.control_path
+        # Checked first: a master isn't asked to exit through anything but its own socket.
+        present = _own_socket_at(path)
+        if await self._health_of(tunnel) is ForwardHealth.ABSENT:
+            # Nothing is listening on the control socket, so there is no master to ask.
+            if present:
+                # One local system call; a worker thread would cost more than it frees.
+                Path(path).unlink(missing_ok=True)  # noqa: ASYNC240
+            return
+        await self.runner.run(self._control_command(tunnel, "exit"))
+
+    def _require_host(self) -> str:
+        """Return the host a tunnel runs to.
+
+        The host is checked here, where ssh is about to read it, rather than when the
+        manager is built. A session with no running tunnel can then still be released when
+        ssh would misread its recorded host.
+
+        Returns:
+            The session's host.
+
+        Raises:
+            ForwardSetupError: If the session runs on the local machine, or ssh could read
+                its host as something else.
+        """
+        if self.host is None:
+            msg = "A session on the local machine has no host to forward from"
+            raise ForwardSetupError(msg)
+        try:
+            validate_host(self.host)
+        except ValueError as exc:
+            raise ForwardSetupError(str(exc)) from exc
+        return self.host
+
+    def _master_command(self, tunnel: _T) -> str:
+        """Build the command starting one tunnel's SSH master in the background.
+
+        The master carries nothing until `_add_forwarding` asks it to; see the module
+        docstring. It also refuses agent and X11 forwarding and a configured
+        `LocalCommand`, none of which a tunnel needs.
+
+        Args:
+            tunnel: The tunnel to establish.
+
+        Returns:
+            The SSH command string.
+
+        Raises:
+            ForwardSetupError: If the session has no host to forward from, or ssh could
+                read its host as something else.
+        """
+        host = self._require_host()
+        return shlex.join(
+            ssh_argv(
+                # One ssh program serves the whole library, so a tunnel follows whatever
+                # the SSH transport was pointed at. This reads the base class, not the
+                # transport instance the session holds, so a subclass that overrides it
+                # doesn't carry over here: repoint SSHTransport by assignment.
+                SSHTransport.executable,
+                [
+                    "-M",
+                    "-S",
+                    tunnel.control_path,
+                    "-f",
+                    "-N",
+                    "-o",
+                    "BatchMode=yes",
+                    # Without it, a ProxyCommand or ProxyJump process keeps the standard
+                    # error of this command open for as long as the master runs, and
+                    # reading it would never end. It also overrides a configured time
+                    # after which an idle master exits.
+                    "-o",
+                    "ControlPersist=yes",
+                    *NO_FORWARDING_OPTIONS,
+                ],
+                host,
+            )
+        )
+
+    def _control_command(self, tunnel: _T, action: str, *arguments: str) -> str:
+        """Build a command addressing one tunnel's master.
+
+        The command reads no ssh_config, for the reason in the module docstring; it only
+        talks to the control socket.
+
+        Args:
+            tunnel: The tunnel to address.
+            action: A multiplexing command such as `check`, `exit`, or `forward`.
+            *arguments: The further arguments for the action, such as a forwarding.
+
+        Returns:
+            The SSH command string.
+
+        Raises:
+            ForwardSetupError: If ssh could read the session's host as something else.
+        """
+        host = self._require_host() if self.host is not None else "localhost"
+        return shlex.join(
+            ssh_argv(
+                SSHTransport.executable,
+                ["-F", "/dev/null", "-S", tunnel.control_path, "-O", action, *arguments],
+                host,
+            )
+        )
+
+    def _persist(self, tunnels: Sequence[_T]) -> None:
+        """Record the current ownership of every tunnel, if the session has a record.
+
+        Args:
+            tunnels: The tunnels to record.
+        """
+        if self.registry.get_session(self.handle_id) is None:
+            return
+        self.registry.update_session_data(
+            self.handle_id, {self._record_key: [tunnel.to_dict() for tunnel in tunnels]}
+        )
+
+    async def _rollback(
+        self,
+        existing: Sequence[_T],
+        established: Sequence[_T],
+        failed: _T,
+    ) -> None:
+        """Release the tunnels a failed `start` call established.
+
+        The record it leaves keeps `existing` and any tunnel that couldn't be closed, so
+        the session still owns, and later releases, everything that may be running. No
+        failure is raised, since the caller raises the one that caused the rollback; each is
+        logged instead.
+
+        Args:
+            existing: The tunnels the session owned before the `start` call.
+            established: The tunnels started so far.
+            failed: The tunnel that couldn't be established.
+        """
+        # The tunnel that failed is released rather than assumed absent: an `ssh -f` that
+        # reports failure isn't proof that no master survived it.
+        current = [*existing, *established, failed.in_state(ResourceState.ACQUIRING)]
+        failures: list[dict[str, object]] = []
+        outcome = ""
+        try:
+            # One call for each tunnel, so an error keeps the failures found before it.
+            for index in range(len(existing), len(current)):
+                failures += await self._release(current, [index])
+            self._persist(
+                [
+                    tunnel
+                    for index, tunnel in enumerate(current)
+                    if index < len(existing) or tunnel.state is not ResourceState.RELEASED
+                ],
+            )
+            outcome = "; it stays recorded"
+        except Exception as exc:
+            logger.warning(
+                "Session %r: could not finish rolling back its %ss: %s",
+                self.handle_id,
+                self._noun,
+                type(exc).__name__,
+            )
+        for failure in failures:
+            logger.warning(
+                "Session %r: could not close the %s of local port %s during rollback%s: %s",
+                self.handle_id,
+                self._noun,
+                failure["locator"],
+                outcome,
+                type(failure["error"]).__name__,
+            )
+
+
+def _own_socket_at(path: str) -> bool:
+    """Return whether a socket of this user is at a path, without following a symlink.
+
+    Args:
+        path: A control socket path.
+
+    Returns:
+        `True` if this user's socket is there; `False` if nothing is.
+
+    Raises:
+        ForwardConfigurationError: If anything else is there.
+    """
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        msg = f"Control path {path!r} is not a socket of this user, so it is left alone"
+        raise ForwardConfigurationError(msg)
+    return True

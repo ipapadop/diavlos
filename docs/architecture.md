@@ -1,0 +1,622 @@
+# Architecture
+
+This page describes the components of Diavlos, the design rules that they follow, the reason for
+each rule, and where the code is. The component pages describe how to use each feature.
+
+Diavlos manages remote and local shell-like sessions across Docker, tmux, dtach, SSH, and local
+transports. It is a small orchestration layer. It creates sessions, rebuilds them from a registry,
+runs commands, opens interactive shells, and synchronizes files.
+
+This page uses these terms:
+
+| Term | Meaning |
+|---|---|
+| Caller | The machine that runs Diavlos |
+| Session host | The machine where the session runs; for a session without a host, the caller |
+| Handle | The identifier of a session, and the key of its record |
+| Record | One registry entry |
+| Runtime | The tmux, dtach, or container process that a session runs on |
+| Release | To undo the ownership of a resource, such as a runtime, a mount, or a forward |
+
+## Components
+
+```mermaid
+flowchart TD
+    App["Your application"] -->|"create_session / get_session"| Diavlos
+    App -.->|"serializes registry.data"| Storage[("Your storage")]
+
+    Diavlos --> Factory["SessionFactory"]
+    Diavlos --> Registry["SessionRegistry<br/>(in-memory, schema-validated,<br/>per-session user_data)"]
+
+    Factory -->|"create / rebuild"| Session["Session"]
+    Session -->|"schema + entries"| Registry
+    Session -->|"sync_from_manifest"| Manifest["resolve_manifest"]
+
+    Session --- Docker["DockerSession"]
+    Session --- Tmux["TmuxSession"]
+    Session --- Dtach["DtachSession"]
+
+    Docker --> SDK["Docker SDK"]
+    Session --> Transport["Transport"]
+    Transport --- Local["LocalTransport<br/>(subprocess, file copy)"]
+    Transport --- SSH["SSHTransport<br/>(ssh, scp)"]
+```
+
+| Component | Responsibility | User documentation |
+|---|---|---|
+| `Diavlos` | Entry point. Coordinates session creation, session lookup, and registry access. | [Sessions](sessions.md) |
+| `SessionFactory` | Maps each session type to a session class, then creates or rebuilds the session. | [Custom backends](custom-backends.md) |
+| Session | A runtime environment: a Docker, tmux, or dtach session. Runs commands and moves files through a transport. | [Sessions](sessions.md) |
+| Runtime | Starts, inspects, and releases what a session runs on, from registry records alone. | [Custom backends](custom-backends.md) |
+| Transport | Runs commands and transfers files, locally or over SSH. | [Transports](transports.md) |
+| `SessionRegistry` | Holds the session metadata in memory. | [Registry](registry.md) |
+| Mounts | SSHFS mounts of caller directories that a session owns. | [SSHFS mounts](sshfs-mounts.md) |
+| Forwards | Port forwards and reverse forwards that a session owns. | [Forwards](forwards.md) |
+| Manifest | A JSON file that lists file mappings to synchronize as a batch. | [Copying files](sessions.md#copying-files) |
+
+These rules apply to the components:
+
+- Each session class declares the schema of the data that it stores in the registry.
+- Docker sessions use a transport and also drive containers through the Docker SDK.
+- The application, not Diavlos, serializes and persists the registry. The registry is in
+  `diavlos.registry` and does not depend on the session package.
+- A session type is a name. `register_session` adds a name for a custom backend. The registry
+  refuses a record of a type that is not registered.
+
+### One host for each Diavlos object
+
+A `Diavlos` object serves one host. It refuses a record of another host with `SessionHostError`.
+Through the wrong host, a running session looks vanished, and Diavlos would release it.
+
+### SSH connections
+
+`SSHTransport` uses two shared SSH masters:
+
+- Commands and transfers share one master. It forwards nothing from the caller's ssh_config.
+- Interactive attaches share another master. It applies the caller's ssh_config unchanged.
+
+The masters are separate for two reasons. A master keeps the port forwardings that any client adds.
+It also forwards an agent or X11 display only if its own options allow it. One shared master
+would either deny an interactive attach the agent or give later commands its forwardings. See
+[Shared connections](transports.md#shared-connections).
+
+## Executables rule
+
+One class variable names each program that Diavlos runs. As a result, a known installation path is
+set in one place.
+
+- `executable` names the tool that a class drives.
+- `<tool>_executable` names a helper that the class also calls. The one variation is
+  `unmount_executables` of the SSHFS provider, which lists the FUSE unmount programs in order of
+  preference.
+- Sessions read the `executable` of their runtime. Forwards read `SSHTransport.executable` from
+  that class itself, not from a subclass.
+- No session record holds an executable. If you change an executable while records exist, Diavlos
+  probes their sessions through the new program.
+- POSIX utilities inside shell snippets are left to `PATH`.
+- Every executable is quoted where it is rendered into a command.
+
+See [Executables](configuration.md#executables) for how to set them.
+
+## Session root
+
+Every working file that a session keeps on the session host is under one directory, the session
+root: `/tmp/diavlos-session-<handle>`. It holds these subdirectories:
+
+| Subdirectory | Content |
+|---|---|
+| `exec` | The `exec_cmd()` spool of a tmux or dtach session |
+| `jobs` | The files of the [jobs](#jobs) of a tmux or dtach session |
+| `docker` | The staging directories for Docker copies |
+| `dtach` | The dtach socket, the FIFO, and the optional output log |
+| `mounts` | The staged and late mount points of a Docker session |
+
+`create_session` in `session/lifecycle.py` makes the session root with mode 0700 before anything
+on the session host names the handle. As a result, no other user can create the root, or anything
+in it, first. Creation refuses an existing path that is not a directory of the session user with
+mode 0700. The record names the root in `session_root`, and Diavlos records each step before
+it takes the step.
+
+Cleanup removes the session root last, after it releases the runtime, the forwards, and the mounts:
+
+1. It removes the spool, the jobs, and the staging directories recursively, by their own paths.
+2. It removes the root itself with `rmdir`.
+
+Because of this order and the use of `rmdir`, the removal never descends into a mount.
+
+## Record rules
+
+### Handles
+
+`schema.validate_handle_id` is the one rule for handle IDs. Handles name paths on the session host
+that cleanup removes, so an unsafe handle must never reach a path. Diavlos applies the rule at these
+points:
+
+- when a record is loaded or stored
+- when a session is built
+- when the mount manager or a forward manager of a session is built
+
+### No backwards compatibility
+
+The registry accepts only the record shape that the current code writes. It refuses any other shape
+when a record is loaded or stored, and it never migrates a record. Do not add code paths, defaults,
+or fields for records that an earlier version wrote.
+
+### Validated values
+
+Docker and dtach stop timeouts are validated when a record is loaded or stored, at creation, and at
+release.
+
+`ContainerOptions` is never recorded, because it can hold secrets. See
+[Container options](sessions.md#container-options).
+
+## Session lifecycle
+
+A record has one of three states:
+
+| State | Meaning | Next states |
+|---|---|---|
+| `creating` | Diavlos is creating the session. | `active`, `cleanup_pending` |
+| `active` | The session is usable. | `cleanup_pending` |
+| `cleanup_pending` | A release began and did not yet end. | None; the record is deleted when the release ends |
+
+Each owned resource also has an acquisition state: `planned`, `acquiring`, `restoring`,
+`owned`, or `released`. Only mounts reach `restoring`. Cleanup releases a resource only if its
+state is `acquiring`, `restoring`, or `owned`.
+
+### Creation
+
+Diavlos records each step before it takes the step. As a result, the registry alone is enough to
+clean up an interrupted creation. The shared protocol has this order:
+
+1. Validate the mounts and forwards, and run the preflight check of the runtime.
+2. Store a complete provisional record in the state `creating`.
+3. Create the session root.
+4. Make the declared mounts.
+5. Start the runtime.
+6. Start the forwards, then the reverse forwards.
+7. Record the runtime data and change the state to `active`.
+
+A failure rolls back what the attempt acquired.
+
+### Release
+
+A release changes the state to `cleanup_pending` first. It then releases the runtime, the
+forwards, the reverse forwards, the mounts, and the session root, in that order. It deletes the
+record last. If a resource cannot be released, the record stays, so that a retry can finish the
+release. See [Interrupted sessions](registry.md#interrupted-sessions).
+
+Every release or rollback of something on a host runs inside `releasing`, from
+`transport/releasing.py`. `SSHTransport` then limits each of its commands to `cleanup_timeout` plus
+the `stop_timeout` of the session, if the transport has no `timeout`. Without this limit, a release
+could wait forever for a host that stopped answering.
+
+### Processes that outlive a runtime
+
+A release also kills the processes that outlive the runtime, unless the caller passes
+`terminate(kill_children=False)`. Only the running runtime leads to these processes. Therefore, the
+record names their POSIX session IDs in `process_sessions` before the runtime is released, so that
+a retry can finish the work.
+
+The record also holds the boot of the host and the time at which the IDs were seen. These values
+distinguish the recorded processes from later processes with the same ID. The field has two special
+values:
+
+- An empty record means that a retry must still look for the processes.
+- `None` means that the processes are kept.
+
+See [Ending a session](sessions.md#ending-a-session).
+
+### Runtime ownership
+
+- **tmux**: When Diavlos creates a tmux session, it tags the session with its handle in the user
+  option `@diavlos-handle`. Every command acts only on the session with the recorded name and that
+  tag.
+- **dtach**: A dtach session keeps its socket, its FIFO, and its optional output log in
+  `<session root>/dtach`. This path comes from the handle. The session owns that directory and its
+  process. The check for that process and the signals to it ignore the processes of other users, even
+  if their command line matches. Before a release removes the files, it confirms that the process has
+  exited. If the process still runs after the recorded grace period, measured in elapsed time, the
+  release sends `SIGKILL`. The log exists because dtach keeps no scrollback that `capture_output()`
+  could read.
+
+### Command results in tmux and dtach
+
+A tmux or dtach shell takes a line of text and reports nothing back. The spool in the session root
+therefore collects the exit code and the output of each `exec_cmd()` call. The input of the command
+is empty, because the shell reads its next line from the same terminal. The command runs in the
+session's own shell, or in a subshell if the call gives `cwd` or `env`. See [Running
+commands](sessions.md#running-commands).
+
+### Jobs
+
+A job keeps its whole state in files inside the session, and the registry does not record it. A
+second copy of the state could go stale, and the session already owns the directory. The rules are:
+
+- **Identity.** A job is recorded by its process ID, its start time, and the boot of the host. A
+  reused process ID is therefore never taken for the job.
+- **Order of a cancellation.** The job records its process and then looks for a cancellation.
+  `cancel()` marks the cancellation and then looks for the process. One of them always sees the
+  other, so a job whose line is still queued in the shell never starts after it was cancelled.
+- **Order of a probe.** A probe looks for the process first and for the exit code second. A job that
+  ends in between is finished, not lost.
+- **Process group.** The shell starts a job under `set -m`, so that the job has a process group of
+  its own. `cancel()` signals that group and the groups of the descendants of the job, because a
+  program such as `timeout` makes a group of its own. It ends the rest of the group also if only the
+  recorded process is gone, which a retry after an interrupted cancellation needs. It refuses a
+  group that the shell of the session is in.
+- **Full disk.** A file that cannot be written stays empty. An empty exit code counts as missing,
+  and a job whose process cannot be recorded does not run, because nothing could cancel it.
+- **Ownership.** A job directory that does not belong to the session user counts as absent. Its
+  files could otherwise name a process to kill.
+- **Reads.** Output is read by byte offset and as base64, because a transport decodes what it
+  returns and a read can cut a character.
+- **Docker.** A job is a detached exec, because the container has no shell that belongs to the
+  session. Its files are in the container, and go with it.
+
+## Mounts
+
+A session can own SSHFS mounts of caller directories. Tmux, dtach, and Docker sessions support them.
+A mount is declared at creation, or added and removed while the session runs.
+
+### Validation
+
+A Docker session validates its mount arguments before it opens its Docker client. The shared
+lifecycle uses the same validator before it records or acquires a resource.
+
+### Mount points
+
+A tmux or dtach session has its mounts at their target paths. A Docker container has a mount
+namespace of its own, so Diavlos stages its mounts in `<session root>/mounts` and the container
+binds them:
+
+| Mount | Path in `<session root>/mounts` | Reason |
+|---|---|---|
+| Staged, declared at creation | `<tag>` | No other mount ever uses its mount point. |
+| Late, added while the session runs | `late/<target name>` | This is the name that the container sees. |
+
+A Docker session takes late mounts only under a `late_mount_root` that is bound with `rslave`
+propagation. This propagation lets a mount that is made on the host after the container starts
+appear in the container. The bind is read-only, because the host mounts at paths in this directory,
+and the container must not be able to replace them. See
+[Adding and removing mounts later](sshfs-mounts.md#adding-and-removing-mounts-later).
+
+### Identity
+
+Each mount has a random tag, which names it in the mount table (`-o fsname=`). Diavlos records the
+tag before it makes the mount. Release, health probes, and reconciliation act only on the mount with
+that tag. They report any other mount at the path as `MountHealth.FOREIGN`. See
+[Mount identity](sshfs-mounts.md#mount-identity).
+
+### Release of a mount
+
+A release acts on the recorded host path and tag alone. It never reads the SSHFS configuration, so a
+malformed or missing configuration cannot block a release.
+
+An attempt that is recorded as `acquiring` or `restoring` may still run on the session host.
+`MountProvider.stop_unfinished()` ends that attempt before the mount counts as gone or is made
+again. Otherwise, the mount could appear later.
+
+## Forwards
+
+A session can own two kinds of port forward:
+
+- A forward offers a port of the session locally, on the caller.
+- A reverse forward makes a port of the caller reachable from the session. The session host may
+  choose the port on its side.
+
+Both kinds can be added and removed while the session runs, like mounts. See
+[Port forwards](forwards.md#port-forwards) and [Reverse forwards](forwards.md#reverse-forwards).
+
+### One SSH master for each tunnel
+
+Each tunnel is an SSH master on the caller. The record names the control socket of the master, so
+that a later process can close it. The record holds no process ID, because that ID could become
+stale and name another process.
+
+A master clears the forwardings of the caller's ssh_config. Diavlos then gives the master its own
+forwarding through the control socket. One command cannot do both, because the option that clears
+the configured forwardings also clears those on the command line.
+
+### Docker sessions on a remote host
+
+- Late forwards are tunneled to the network address of the container.
+- A rebuild of the session moves any tunnel whose container target changed.
+- Reverse forwards listen on the gateway of the container.
+- Diavlos accepts such a reverse forward only after `ss` confirms that sshd bound it to the
+  gateway. sshd can ignore the requested address and still report success.
+
+## Asyncio and cancellation
+
+Diavlos is an asyncio library and has no synchronous API. For the rules that apply to your
+application, see [Concurrency](concurrency.md#concurrency) and
+[Cancellation](concurrency.md#cancellation).
+
+### Event loop
+
+- Every function that reaches a host is a coroutine.
+- The objects of one registry belong to one event loop.
+- Registry access, `Session.close()`, and the `forwards`, `mounts`, and `reverse_forwards`
+  properties are synchronous.
+- Nothing else may block the loop.
+- Only `concurrency.py` starts a thread. `tests/diavlos/test_static_conventions.py` enforces this
+  rule.
+
+### Child processes and threads
+
+A child process is awaited through `transport/process.py`. That module kills and reaps the child
+when the call times out or is cancelled.
+
+Every Docker SDK call runs through `concurrency.call_in_thread`, in a daemon thread of its own, for
+two reasons:
+
+- The SDK cannot give up a call that a timeout or a cancellation stops waiting for.
+- A thread of a pool would keep the process from exiting.
+
+A local file copy runs the same way. When it is cancelled, it stops between two files.
+
+### Steps that must end
+
+A cancelled command can still take effect on a host after a cleanup has looked for its result. For
+such a step, `concurrency.settled` makes a cancelled task wait. By default, the wait ends after
+10 seconds or at a second cancellation. These steps are settled:
+
+- creating the session root, or the spool, a job, or a staging directory in it
+- starting a job, and cancelling one
+- removing a Docker staging directory
+- creating a mount directory, and making a mount
+- starting the runtime
+- starting the SSH master of a forward
+- removing a container
+- releasing a runtime and killing the processes that outlive it, as one step
+- removing a mount or forward together with its record, as one step
+- rolling back a failed creation or addition
+
+Some waits differ from the default:
+
+| Step | Limit of the wait after a cancellation |
+|---|---|
+| Starting a container | None. `Runtime.acquire_grace` states this, because nothing can stop the start. |
+| Starting a child process on the caller | None, so that the child can be killed and reaped |
+| Copying a local file | None for the file in progress; the copy then stops |
+| Removing a container on its own | 10 seconds plus the stop timeout. As part of the release in the next row, the limit of that row applies. |
+| Releasing a runtime and killing its processes | 10 seconds plus twice the stop timeout, because each part can use the full timeout |
+
+A step that outlasts its wait may still take effect. In that case, `concurrency.was_abandoned`
+tells the calling code to skip the rollback, and the record is kept. The SSH master of a forward is
+the exception: it runs on the caller, so Diavlos kills it and rolls back.
+
+### Rollback after a cancellation
+
+A cancelled creation rolls back as a failed creation does, and then raises the cancellation. The
+same applies to a cancelled addition of mounts or forwards.
+
+Cancelling a command over SSH ends only the local `ssh`. Therefore, Diavlos stops a cancelled
+`docker cp` on its host before it removes the staging directory of the copy.
+
+### Time limits
+
+Limit a wait with `concurrency.within`, not with `asyncio.timeout`. Before Python 3.11.3,
+`asyncio.timeout` reports no timeout in a task that is being cancelled.
+
+## Locking and concurrency
+
+Independent remote work overlaps as tasks, through `concurrency.map_bounded`. It never uses a
+thread pool.
+
+| Work | Order |
+|---|---|
+| Manifest transfers | Concurrent |
+| Health probes of mounts and forwards | Concurrent |
+| Runtime probes of a `reconcile()` sweep | Concurrent |
+| Mount setup and forward setup | Sequential, to keep cleanup crash-safe |
+| Every release | Sequential, to keep cleanup crash-safe |
+
+### The resource lock
+
+Adding, removing, or reconciling a mount or forward rewrites the whole recorded list. A
+`ResourceLock` for each session serializes these changes. The registry holds the lock, so every
+object that is built for a session shares it.
+
+These tasks can take a lock that is already held:
+
+- The task that holds the lock can take it again.
+- A step that this task awaits in `concurrency.settled` can take it too.
+
+No other task that the holder starts can take the lock. Therefore, work that is started through
+`map_bounded` never takes it.
+
+These operations hold the lock:
+
+- A release holds it from start to end.
+- The creation of an `exec_cmd()` spool, a job, or a Docker staging directory holds it, and first
+  checks that the session is active. The command or copy itself runs outside the lock.
+
+### Managers
+
+The `MountManager` and `ForwardManager` of a session are bound to its handle. They read the recorded
+list from the record and take the lock themselves. As a result, other code holds no copy of the list
+or of the lock.
+
+## Code map
+
+### Core package: `src/diavlos/`
+
+| Path | Purpose |
+|---|---|
+| `__init__.py` | Public API. Imports `DockerSession` on first use and adds the `NullHandler` for logging. |
+| `diavlos.py` | `Diavlos`, the entry point, with `session_status()` and the `reconcile()` sweep over every record. |
+| `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
+| `command.py` | Command rendering, and the `CommandResult` that an `exec_cmd()` call reports. |
+| `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
+| `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
+| `exceptions.py` | The exception hierarchy of the package. |
+| `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
+| `private_directory.py` | Creates a private directory under a fixed `/tmp` root on the session host. Refuses a root that another user could control. Used for the session root and everything made in it. |
+| `session_root.py` | `SessionRoot`: the private root of a session, its record field, and the names of the subdirectories that each backend keeps in it. |
+| `session_type.py` | The built-in session types, and the rule for the name of a session type. |
+| `py.typed` | Marks the package as typed. |
+
+#### The command line
+
+`cli.py` is also an example application, so it imports only the public `diavlos` package. It
+follows these rules:
+
+- It keeps its registry in a locked JSON file.
+- It reaches each session through a `Diavlos` object for the host of that session.
+- A command that changes the file holds the lock from the load to the last save. `exec`,
+  `attach`, and the commands for jobs release the lock before they run.
+- If another process holds the lock, the program tries again until it gets the lock, so that an
+  interrupt ends the wait.
+- Each command runs in an `asyncio.run()` of its own.
+
+See [Command line](cli.md).
+
+#### The concurrency helpers
+
+- `map_bounded` overlaps independent coroutine calls, up to a limit. It lets every call end, and
+  then raises the first failure in item order.
+- `call_in_thread` runs a blocking call in a daemon thread of its own.
+- `settled` awaits work to its end, for a while even when its caller is cancelled.
+- `was_abandoned` reports whether a step that `settled` gave up may still take effect.
+- `within` limits a wait.
+
+### Forwards: `src/diavlos/forward/`
+
+| Path | Purpose |
+|---|---|
+| `models.py` | The typed models `ForwardSpec`, `ResolvedForward`, `ReverseForwardSpec`, and `ResolvedReverseForward`. |
+| `records.py` | Validation and decoding of recorded forward collections. |
+| `tunnel.py` | `TunnelManager`, the SSH-master lifecycle that both kinds share: recording, concurrent health checks, reconciliation, redirection, and release. |
+| `manager.py` | `ForwardManager`, which resolves the local ports of forwards. |
+| `reverse.py` | `ReverseForwardManager`, which opens a caller port on the session host through the control socket of the master. |
+
+### Mounts: `src/diavlos/mount/`
+
+| Path | Purpose |
+|---|---|
+| `models.py` | The typed models `MountSpec`, `SSHFSConfig`, and `ResolvedMount`. |
+| `records.py` | Validation and decoding of recorded mount collections. |
+| `manager.py` | `MountManager`: preparation of several mounts, concurrent health probes, reconciliation, and release. |
+| `directories.py` | `MountDirectories`: bounded inspection, private creation, and proven-empty removal of the directories that mounts are made in. |
+| `provider.py` | `MountProvider`, the abstract interface of a mount provider. |
+| `sshfs.py` | The SSHFS provider, which drives the session host. |
+
+### Registry: `src/diavlos/registry/`
+
+| Path | Purpose |
+|---|---|
+| `registry.py` | `SessionRegistry`: storage, mutation, and the `on_change` persistence callback. |
+| `resource_lock.py` | `ResourceLock`, the lock between the tasks of a session. |
+| `records.py` | The resource-ownership fields that the session-data schemas of the backends share. |
+| `schema.py` | The shape of an entry, the lifecycle states, the handle rule, and schema validation for each type. Keeps `stages_mounts` with the schema of each type. |
+| `resources.py` | `OwnedResource`, the recorded locator and state of a runtime or directory that a session owns. `ResourceState`, the acquisition state that mount and forward records hold too. |
+
+### Runtimes: `src/diavlos/runtime/`
+
+| Path | Purpose |
+|---|---|
+| `runtime.py` | `Runtime`, the base class: plan, acquire, probe, kill, and release from the record, and killing the processes that outlive a runtime. `stages_mounts` and `publishes_ports` state whether a backend has a mount namespace and a network of its own. |
+| `process_sessions.py` | `ProcessSessions`, the recorded POSIX session IDs of processes that can outlive a runtime. |
+| `tmux.py` | The tmux runtime. |
+| `dtach.py` | The dtach runtime. |
+| `docker.py` | The Docker runtime. |
+| `docker_network.py` | `ContainerNetwork` and the rules for how the ports of a container are reached. The Docker runtime uses them at creation, and its session uses them while it runs. |
+| `docker_late_mounts.py` | `LateMountRoot`: the validation, bind, and target rules of the late-mount directory. Shared by the Docker runtime and its session in the same way. |
+| `docker_errors.py` | Reports Docker SDK failures as Diavlos exceptions. |
+
+### Sessions: `src/diavlos/session/`
+
+| Path | Purpose |
+|---|---|
+| `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
+| `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`. |
+| `spool.py` | Collects exit codes and output for tmux and dtach. |
+| `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
+| `job_files.py` | The files of a job, and the shell commands that write, probe, read, and cancel it. |
+| `lifecycle.py` | Crash-safe state transitions, the shared creation protocol, and aggregate cleanup. |
+| `docker_session.py` | The Docker session, based on the Docker SDK. `SessionFactory` or the `__getattr__` of a package imports it on first use, so that importing Diavlos skips the SDK. |
+| `docker_data.py` | The schema of a Docker record, registered without importing the SDK. |
+| `tmux_session.py` | The tmux session. |
+| `dtach_session.py` | The dtach session. |
+| `session_factory.py` | Registration, creation, and rebuild of sessions. |
+
+### Transports: `src/diavlos/transport/`
+
+| Path | Purpose |
+|---|---|
+| `transport.py` | `Transport`, the abstract base class. |
+| `process.py` | `run_process`, the awaited replacement for `subprocess.run` that both transports use. |
+| `local_transport.py` | `LocalTransport`, based on subprocesses and file copies. |
+| `ssh_transport.py` | `SSHTransport`, based on SSH and SCP, multiplexed over a master connection. |
+| `releasing.py` | `releasing`, which marks a release so that `SSHTransport` limits the time of its commands. |
+
+### Tests: `tests/`
+
+| Path | Purpose |
+|---|---|
+| `diavlos/` | Unit tests for Diavlos, sessions, transports, manifests, and exceptions. |
+| `diavlos/test_static_conventions.py` | Enforces the rules for blocking calls, threads, and `TYPE_CHECKING`. |
+| `diavlos/test_logging.py` | Enforces the logging rules. |
+| `diavlos/session/test_custom_backend.py` | Runs the custom backend example on a real local shell. |
+| `integration/` | Opt-in tests against real tmux, dtach, Docker, SSH, and SSHFS. See [Integration testing](integration-testing.md). |
+| `release/` | Contract tests for distribution metadata and workflows. |
+| `test_examples.py` | Runs the interactive example and the forward example against fake sessions. `integration/test_examples.py` runs all examples except the forward example and the custom backend on real sessions. |
+| `waiting.py` | Waits for a condition or a job status, for the unit and integration tests. |
+
+### Examples: `examples/`
+
+| Path | Purpose |
+|---|---|
+| `interactive.py` | An interactive shell in each session type, local or over SSH. |
+| `forward.py` | Port-forward workflow. |
+| `custom_backend.py` | A complete custom backend. |
+| `commands.py` | Commands, their results, and the text of the terminal. |
+| `jobs.py` | Durable jobs. |
+| `registry.py` | A saved registry, and recovery from a second program. |
+| `files.py` | File copies and manifests. |
+| `parallel.py` | Several sessions at the same time. |
+| `container.py` | Container options. |
+| `reverse_forward.py` | Reverse-forward workflow. |
+| `mounts.py` | Mounts declared at creation and added later. |
+| `README.md` | How to run each example, and what it needs. |
+
+### GitHub files: `.github/`
+
+| Path | Purpose |
+|---|---|
+| `workflows/quality.yml` | Locked lint, format, type, and unit-test checks on Python 3.11 to 3.14, with a coverage report. Another job builds and smoke-tests the wheel. |
+| `workflows/integration.yml` | Local and Docker integration tests on a hosted runner. |
+| `workflows/release.yml` | Validated PyPI publication, based on OIDC. |
+| `dependabot.yml` | Weekly updates for the Actions pins and the `uv` lock. |
+| `ISSUE_TEMPLATE/`, `pull_request_template.md` | Templates for contributors. |
+| `CODEOWNERS` | Review routing. |
+
+Every action in every workflow is pinned to a commit SHA. A release test enforces this rule.
+
+### Documentation: `docs/`
+
+One page for each component. The [documentation table](../README.md#documentation) of the README
+lists the pages.
+
+### Repository root
+
+| Path | Purpose |
+|---|---|
+| [`README.md`](../README.md) | Overview, installation, quick start, and links |
+| [`AGENTS.md`](../AGENTS.md) | Rules for agents that work on this repository |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow |
+| [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting, threat model, and known limits |
+| [`CHANGELOG.md`](../CHANGELOG.md) | History in the Keep a Changelog format; user-visible changes go under `Unreleased` |
+| [`LICENSE`](../LICENSE) | MIT license of the distribution |
+| `pyproject.toml`, `uv.lock` | Package metadata, tool configuration, and locked dependencies |
+| `.pre-commit-config.yaml` | Optional local hooks that run ruff and pyright through `uv` |
+
+## Related pages
+
+- [Sessions](sessions.md): how to create and use sessions
+- [Registry](registry.md): persistence, reconciliation, and cleanup
+- [Concurrency](concurrency.md): event loop and cancellation rules for applications
+- [Custom backends](custom-backends.md#rules-for-a-crash-safe-backend): rules for a crash-safe
+  backend
+- [Security policy](../SECURITY.md#threat-model): threat model and known limits

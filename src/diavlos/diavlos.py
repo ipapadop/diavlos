@@ -1,0 +1,416 @@
+# SPDX-License-Identifier: MIT
+"""Main diavlos module for managing sessions across multiple hosts."""
+
+import logging
+from enum import StrEnum
+from typing import Any, NamedTuple
+
+from .concurrency import map_bounded
+from .exceptions import RegistryDataError, SessionHostError, SessionStateError
+from .registry import SessionRecordState, SessionRegistry
+from .registry.schema import validate_handle_id
+from .runtime import RuntimeStatus
+from .session import Session, SessionFactory
+from .session_type import SessionType
+from .transport import SSHTransport, Transport
+
+logger = logging.getLogger(__name__)
+
+
+class SessionStatus(StrEnum):
+    """What a registry record and its runtime together say about one session."""
+
+    UNKNOWN = "unknown"
+    """No record is stored under the handle."""
+
+    ACTIVE = "active"
+    """The record is active and its runtime is present."""
+
+    VANISHED = "vanished"
+    """The record is active but its runtime is gone."""
+
+    INCOMPLETE = "incomplete"
+    """The record is still being created, or its cleanup was interrupted."""
+
+    UNUSABLE = "unusable"
+    """The record can't be read as a session of its own type, or its handle is unsafe."""
+
+
+class ReconcileReport(NamedTuple):
+    """What one sweep of the registry found and did.
+
+    Attributes:
+        active: The handles whose runtime is present.
+        released: The handles whose resources were released and records deleted.
+        incomplete: The handles left for `cleanup_session()`, untouched by this sweep.
+        failed: The exception for each handle that couldn't be probed or released.
+    """
+
+    active: list[str]
+    released: list[str]
+    incomplete: list[str]
+    failed: dict[str, Exception]
+
+
+class Diavlos:
+    """Main entry point for managing the sessions of one host.
+
+    Every operation goes through the one transport. A session recorded on a host other than `host`
+    or the host of an `SSHTransport` is refused with `SessionHostError`, because through the wrong
+    host a running session looks vanished. An application with several hosts uses one `Diavlos` for
+    each; they can share a registry.
+
+    Attributes:
+        host: The host that `create_session()` uses when the caller gives none, or `None` for the
+            local machine.
+        transport: The transport instance (SSH or Local).
+        registry: The in-memory session registry; the caller owns its serialization.
+        factory: The session factory instance.
+    """
+
+    DEFAULT_RECONCILE_WORKERS = 4
+    """Runtimes a sweep probes at once when the caller names no limit."""
+
+    host: str | None
+    transport: Transport
+    registry: SessionRegistry
+    factory: SessionFactory
+
+    def __init__(
+        self,
+        transport: Transport,
+        factory: SessionFactory,
+        registry: SessionRegistry | None = None,
+        host: str | None = None,
+    ) -> None:
+        """Initialize the `Diavlos` instance.
+
+        Args:
+            transport: The transport instance (SSH or Local).
+            factory: The session factory instance.
+            registry: An optional session registry. Defaults to a new, empty in-memory
+                `SessionRegistry` that isn't persisted.
+            host: The host string, such as `user@address`, that `create_session()` uses when the
+                caller gives none. `None` means the local machine. It must be the host that the
+                transport reaches, which isn't checked.
+        """
+        self.host = host
+        self.transport = transport
+        self.registry = registry if registry is not None else SessionRegistry()
+        self.factory = factory
+
+    async def create_session(self, session_type: SessionType | str, **kwargs: Any) -> Session:
+        """Create a session of any type.
+
+        Args:
+            session_type: The type of session to create: a `SessionType`, or the name a custom
+                backend registered with `register_session`.
+            **kwargs: The arguments of the session class's `create()`. `host` defaults to the `host`
+                of this instance. An optional `user_data` value is stored in the registry alongside
+                the session.
+
+        Returns:
+            A new session instance.
+
+        Raises:
+            ForwardConfigurationError: If the forwards or reverse forwards are invalid.
+            ForwardSetupError: If no local port or control socket is available for a forward.
+            MountConfigurationError: If the mounts or their configuration are invalid.
+            SessionHostError: If `host` isn't one this instance reaches.
+            SessionSetupError: If the session can't be created. Its `cleanup_error` holds any
+                rollback failure.
+            ValueError: If the session type is unknown or `stop_timeout` is invalid.
+        """
+        self._check_host(kwargs.setdefault("host", self.host))
+        return await self.factory.create(session_type, self.transport, self.registry, **kwargs)
+
+    def list_sessions(self, *, include_incomplete: bool = False) -> list[str]:
+        """List session handle IDs.
+
+        Args:
+            include_incomplete: If `True`, also lists creating and cleanup-pending sessions, which
+                need `cleanup_session()`.
+
+        Returns:
+            A list of session handle IDs.
+        """
+        return self.registry.list_sessions(include_incomplete=include_incomplete)
+
+    async def get_session(self, handle_id: str) -> Session | None:
+        """Retrieve an existing session by its handle ID.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+
+        Returns:
+            A `Session` instance if found and its runtime is present, otherwise `None`. If the
+            runtime is gone, the remaining resources are released and the record is deleted before
+            `None` is returned. A record whose handle isn't a safe path component, or whose data
+            can't be used, is logged and ignored.
+
+        Raises:
+            SessionHostError: If the session is on another host.
+            SessionStateError: If the session is still being created or cleaned up; release it
+                with `cleanup_session()`.
+            SessionSetupError: If the runtime can't be inspected; a backend that can't answer is
+                never treated as a vanished runtime.
+            TransportError: If the command that inspects a tmux or dtach runtime fails.
+            MountConfigurationError: If the recorded mounts or their configuration are malformed.
+            MountRecoveryError: If a mount of a rebuilt session can't be verified or restored;
+                release the session with `terminate_session()`.
+            ForwardConfigurationError: If the recorded forwards or reverse forwards are
+                malformed.
+            ForwardSetupError: If a forward or reverse forward of a rebuilt session can't be
+                restored.
+            SessionCleanupError: If releasing the resources of a vanished runtime fails; the
+                record is kept for `cleanup_session()`.
+        """
+        record = self.registry.get_session(handle_id)
+        status = await self.session_status(handle_id)
+        if record is None or status in {SessionStatus.UNKNOWN, SessionStatus.UNUSABLE}:
+            return None
+        if status is SessionStatus.INCOMPLETE:
+            msg = f"Session {handle_id!r} is {record['state']!r}; release it with cleanup_session()"
+            raise SessionStateError(msg)
+        if status is SessionStatus.VANISHED:
+            logger.info("Session %r is %s; trying to release it", handle_id, status)
+            await self.factory.cleanup(handle_id, record, self.transport, self.registry)
+            return None
+
+        try:
+            return await self.factory.rebuild(
+                record["type"], record["data"], self.transport, self.registry
+            )
+        except (ValueError, KeyError) as exc:
+            # No traceback: it would show a command error that the caller is handling.
+            logger.warning("Ignoring session %r that could not be rebuilt: %r", handle_id, exc)
+            return None
+
+    async def session_status(self, handle_id: str) -> SessionStatus:
+        """Report what is known about one session without changing anything.
+
+        Unlike `get_session()`, this method distinguishes a handle with no record from one
+        whose runtime is gone and one whose record can't be used.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+
+        Returns:
+            The observed status.
+
+        Raises:
+            SessionHostError: If the session is on another host.
+            SessionSetupError: If the runtime can't be inspected; a backend that can't answer is
+                never reported as a vanished runtime.
+            TransportError: If the command that inspects a tmux or dtach runtime fails.
+        """
+        record = self.registry.get_session(handle_id)
+        if not record or "type" not in record or "data" not in record:
+            return SessionStatus.UNKNOWN
+        if not self._has_safe_handle(handle_id):
+            return SessionStatus.UNUSABLE
+        self._check_record_host(record)
+        if SessionRecordState(record.get("state", SessionRecordState.ACTIVE)) is not (
+            SessionRecordState.ACTIVE
+        ):
+            return SessionStatus.INCOMPLETE
+        try:
+            runtime_status = await self.factory.runtime_status(record, self.transport)
+        except (ValueError, KeyError) as exc:
+            logger.warning("Session %r has unusable registry data: %r", handle_id, exc)
+            return SessionStatus.UNUSABLE
+        if runtime_status is RuntimeStatus.PRESENT:
+            return SessionStatus.ACTIVE
+        return SessionStatus.VANISHED
+
+    async def reconcile(
+        self,
+        *,
+        cleanup_incomplete: bool = False,
+        max_workers: int | None = None,
+    ) -> ReconcileReport:
+        """Sweep every record, releasing the resources of sessions that are gone.
+
+        `get_session()` inspects only the handle it is given, so records whose runtime is
+        gone accumulate. A sweep probes every record and cleans up the ones that no longer
+        have a runtime.
+
+        Probes run concurrently, since each is an independent round trip. The releases that
+        follow run one at a time, because sequential ownership is what makes cleanup
+        crash-safe. A handle that can't be probed or released is reported rather than
+        aborting the sweep. A session on another host is reported too, with a
+        `SessionHostError`, and kept.
+
+        Incomplete records are left alone unless `cleanup_incomplete` is set. In the registry,
+        a creating record left by a crash looks the same as one for a creation in progress,
+        and releasing the second would break that creation.
+
+        Args:
+            cleanup_incomplete: If `True`, also releases records left creating or cleanup-pending.
+                Safe only when no session is being created against this registry.
+            max_workers: The maximum number of runtimes to probe at once. Defaults to
+                `DEFAULT_RECONCILE_WORKERS`.
+
+        Returns:
+            The report of what the sweep found and did.
+
+        Raises:
+            ValueError: If `max_workers` isn't positive.
+        """
+        if max_workers is not None and max_workers < 1:
+            msg = "max_workers must be a positive integer"
+            raise ValueError(msg)
+
+        handle_ids = self.registry.list_sessions(include_incomplete=True)
+        if not handle_ids:
+            return ReconcileReport([], [], [], {})
+
+        async def probe(handle_id: str) -> SessionStatus | Exception:
+            """Return one status, or the error, so that one handle can't abort the sweep."""
+            try:
+                return await self.session_status(handle_id)
+            except Exception as exc:
+                return exc
+
+        statuses = await map_bounded(
+            max_workers or self.DEFAULT_RECONCILE_WORKERS, probe, handle_ids
+        )
+
+        report = ReconcileReport([], [], [], {})
+        stale: list[tuple[str, SessionStatus]] = []
+        for handle_id, status in zip(handle_ids, statuses, strict=True):
+            if isinstance(status, Exception):
+                report.failed[handle_id] = status
+                continue
+            if status is SessionStatus.ACTIVE:
+                report.active.append(handle_id)
+            elif status is SessionStatus.INCOMPLETE and not cleanup_incomplete:
+                report.incomplete.append(handle_id)
+            elif status is not SessionStatus.UNKNOWN:
+                stale.append((handle_id, status))
+
+        for handle_id, status in stale:
+            record = self.registry.get_session(handle_id)
+            if record is None:
+                continue
+            logger.info("Session %r is %s; trying to release it", handle_id, status)
+            try:
+                await self.factory.cleanup(handle_id, record, self.transport, self.registry)
+            except Exception as exc:
+                report.failed[handle_id] = exc
+            else:
+                report.released.append(handle_id)
+        return report
+
+    async def cleanup_session(self, handle_id: str, *, kill_children: bool = True) -> None:
+        """Release the resources of an interrupted session and delete its record.
+
+        Rolls back a session left in the creating state or resumes cleanup of one left
+        cleanup-pending, for example after a crash. Missing handles are ignored.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux
+                or dtach session, as `Session.terminate()` does. If `False`, leaves them running.
+                Pass `False` if every retry fails because they can't be killed.
+
+        Raises:
+            SessionHostError: If the session is on another host.
+            SessionStateError: If the session is active; terminate it through
+                `Session.terminate()` or `terminate_session()` instead.
+            RegistryDataError: If the handle isn't a safe path component; nothing is released and
+                the record is kept.
+            SessionCleanupError: If any resource can't be released; the record is kept
+                cleanup-pending so cleanup can be retried.
+            ValueError: If `kill_children` is `False` for a Docker session.
+        """
+        record = self.registry.get_session(handle_id)
+        if record is None:
+            return
+        if record["state"] == SessionRecordState.ACTIVE:
+            msg = (
+                f"Session {handle_id!r} is active; terminate it through Session.terminate() or "
+                "Diavlos.terminate_session()"
+            )
+            raise SessionStateError(msg)
+        self._check_record_host(record)
+        await self.factory.cleanup(
+            handle_id, record, self.transport, self.registry, kill_children=kill_children
+        )
+
+    async def terminate_session(self, handle_id: str, *, kill_children: bool = True) -> None:
+        """Release the resources of a session in any state and delete its record.
+
+        The session isn't rebuilt, so this method also releases one that `get_session()`
+        can't return, for example because a mount can't be restored. Missing handles are
+        ignored.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux
+                or dtach session, as `Session.terminate()` does. If `False`, leaves them running.
+                Pass `False` if every retry fails because they can't be killed.
+
+        Raises:
+            RegistryDataError: If the handle isn't a safe path component; nothing is released and
+                the record is kept.
+            SessionCleanupError: If any resource can't be released; the record is kept
+                cleanup-pending so cleanup can be retried.
+            ValueError: If `kill_children` is `False` for a Docker session.
+            SessionHostError: If the session is on another host.
+        """
+        record = self.registry.get_session(handle_id)
+        if record is not None:
+            self._check_record_host(record)
+            await self.factory.cleanup(
+                handle_id, record, self.transport, self.registry, kill_children=kill_children
+            )
+
+    def _check_record_host(self, record: dict[str, Any]) -> None:
+        """Check that a recorded session is on a host this instance reaches.
+
+        A record without a host is malformed, and is left for the caller to find unusable.
+
+        Args:
+            record: The registry record.
+
+        Raises:
+            SessionHostError: If the session is on another host.
+        """
+        self._check_host(record["data"].get("host", self.host))
+
+    def _check_host(self, host: str | None) -> None:
+        """Check that a host is one this instance reaches.
+
+        Args:
+            host: The host string, such as `user@address`, or `None` for the local machine.
+
+        Raises:
+            SessionHostError: If it is another host.
+        """
+        reached = [self.host]
+        if isinstance(self.transport, SSHTransport):
+            reached.append(self.transport.host)
+        if host not in reached:
+            msg = (
+                f"The session is on {host or 'the local machine'!r}, but this Diavlos reaches "
+                f"{reached[-1] or 'the local machine'!r}"
+            )
+            raise SessionHostError(msg)
+
+    @staticmethod
+    def _has_safe_handle(handle_id: str) -> bool:
+        """Report whether a record's handle may name host paths, logging one that may not.
+
+        Args:
+            handle_id: The registry key of the record.
+
+        Returns:
+            `True` if the handle passes `validate_handle_id`; `False` otherwise.
+        """
+        try:
+            validate_handle_id(handle_id)
+        except RegistryDataError as exc:
+            logger.warning("Session record is unusable: %s", exc)
+            return False
+        return True
