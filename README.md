@@ -8,7 +8,7 @@
 **Agents:** to run your work in Diavlos sessions, read the [guide for agents][agent-guide]. To
 change the code of Diavlos, read [`AGENTS.md`][agents].
 
-**Status:** alpha. Diavlos is at 0.x, and its API may change between minor versions.
+**Status:** version 0.1.0, alpha. The API may change between minor versions while Diavlos is at 0.x.
 
 Diavlos is a Python library for crash-safe sessions in Docker, tmux, or dtach, on the local machine
 or on a remote host over SSH. A session continues to run after your program exits. Diavlos records
@@ -54,7 +54,7 @@ flowchart LR
 Diavlos needs Python 3.11 or later and runs on Linux. macOS is untested, and Windows is not
 supported.
 
-Diavlos is not on PyPI yet. Until the first release, install it from GitHub:
+Version 0.1.0 is not on PyPI yet. Install it from GitHub:
 
 ```shell
 python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos"  # with pip

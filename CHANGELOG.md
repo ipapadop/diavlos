@@ -8,7 +8,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
-The first release will be 0.1.0.
+## [0.1.0] - 2026-12-26
+
+Initial public version.
 
 ### Added
 
@@ -83,4 +85,5 @@ The first release will be 0.1.0.
   local user cannot make a session look alive or block its release.
 - `diavlos-cli` escapes control characters in errors and in the job commands that `jobs` lists.
 
-[Unreleased]: https://github.com/ipapadop/diavlos/commits/main
+[Unreleased]: https://github.com/ipapadop/diavlos/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ipapadop/diavlos/releases/tag/v0.1.0

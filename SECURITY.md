@@ -7,7 +7,7 @@ are known.
 
 ## Supported versions
 
-Diavlos is at 0.x. Only the latest release gets security fixes.
+The current version is 0.1.0. Only the latest version gets security fixes.
 
 ## Reporting a vulnerability
 
