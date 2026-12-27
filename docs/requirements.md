@@ -35,7 +35,7 @@ For a remote Docker session, the Docker SDK connects to `ssh://<host>`. This con
 `paramiko`, which the `docker-ssh` extra installs:
 
 ```shell
-python -m pip install "diavlos[docker-ssh] @ git+https://github.com/ipapadop/diavlos"
+python -m pip install "diavlos[docker-ssh]"
 ```
 
 ## What has been tested
