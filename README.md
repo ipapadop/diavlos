@@ -60,6 +60,12 @@ supported.
 python -m pip install diavlos
 ```
 
+**Note:** Diavlos is not on PyPI yet. Until the first release, install it from GitHub:
+
+```shell
+python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos"
+```
+
 For Docker sessions on a remote host, install the `docker-ssh` extra:
 
 ```shell
