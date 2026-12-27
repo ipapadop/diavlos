@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The commands for a macOS host. The tests of the sessions and jobs run them on macOS."""
 
-import contextlib
-import os
 import shlex
 import shutil
 import signal
@@ -88,7 +86,7 @@ def test_configured_timeout_has_no_fallback() -> None:
     "command",
     [
         macos_host.record_process_command("$$"),
-        macos_host.match_process_command("$"),
+        macos_host.match_process_command("$$"),
         macos_host.process_table_command("2", "2"),
         macos_host.seen_now_command(),
         macos_host.still_running_command("boot", 1, "2"),
@@ -177,27 +175,7 @@ async def test_unreadable_start_is_not_another_session(monkeypatch: pytest.Monke
             process.kill()
 
 
-@needs_perl
-def test_stop_mount() -> None:
-    """A process that only names the tag, as in a path, isn't one that makes the mount."""
-    tag = "diavlos-0123456789abcdef0123456789abcdef"
-    commands = [f"fsname={tag}", f"--volname {tag}", f"/mounts/{tag}"]
-    processes = [
-        subprocess.Popen(["/bin/sh", "-c", f"sleep 30; : {text}"], start_new_session=True)
-        for text in commands
-    ]
-    try:
-        subprocess.run(["/bin/sh", "-c", macos_host.stop_mount_command(tag)], check=True)
-
-        assert [process.poll() for process in processes] == [-signal.SIGTERM, -signal.SIGTERM, None]
-    finally:
-        for process in processes:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS")
+@needs_macos
 def test_mount_sources(tmp_path: Path) -> None:
     def sources(path: str) -> subprocess.CompletedProcess[str]:
         command = macos_host.mount_sources_command(path)

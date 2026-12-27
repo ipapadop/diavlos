@@ -21,6 +21,7 @@ from diavlos.exceptions import (
     RegistryDataError,
     TransportError,
 )
+from diavlos.macos_host import ASK_MACOS
 from diavlos.mount import MountHealth, MountManager, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.directories import DirectoryState
 from diavlos.mount.provider import MountProvider
@@ -61,7 +62,7 @@ class RecordingTransport(Transport):
         self.macos = False
 
     async def run(self, command: str) -> str:
-        if command.startswith("if ") and "echo macos" in command:
+        if command == ASK_MACOS:
             return "macos\n" if self.macos else ""
         self.commands.append(command)
         # A directory in the session root is made only once the root is verified private.

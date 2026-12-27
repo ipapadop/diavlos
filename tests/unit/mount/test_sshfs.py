@@ -2,6 +2,7 @@
 """Tests for destination-host SSHFS mount operations."""
 
 import logging
+import os
 import shutil
 import signal
 import subprocess
@@ -20,7 +21,7 @@ from diavlos.exceptions import (
 from diavlos.mount import MountAccess, MountHealth, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.sshfs import SSHFSProvider
 from diavlos.transport import Transport
-from tests.processes import linux_commands
+from tests.processes import end_session, linux_commands
 from tests.unit.fakes import SHELLS
 
 TAG = "diavlos-0123456789abcdef0123456789abcdef"
@@ -557,3 +558,36 @@ def test_stop_ends_own_processes(tmp_path: Path, shell: str) -> None:
         for process in [*stopped, *others]:
             process.kill()
             process.communicate()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_stop_on_macos(tmp_path: Path, shell: str) -> None:
+    """A process that only names the tag, as in a path, isn't one that makes the mount."""
+    (tmp_path / "uname").write_text("#!/bin/sh\necho Darwin\n")
+    (tmp_path / "uname").chmod(0o700)
+    ssh = shutil.copy(Path("/bin/sh").resolve(), tmp_path / "ssh")
+    tag = ResolvedMount.new_tag()
+    commands = [
+        ("/bin/sh", f"fsname={tag}"),
+        ("/bin/sh", f"--volname {tag}"),
+        ("/bin/sh", f"/mounts/{tag}"),
+        (str(ssh), f"fsname={tag}"),
+    ]
+    processes = [
+        subprocess.Popen([program, "-c", f"sleep 30; : {text}"], start_new_session=True)
+        for program, text in commands
+    ]
+    try:
+        subprocess.run(
+            [shell, "-c", SSHFSProvider(MagicMock(spec=Transport))._stop_command(tag)],
+            check=True,
+            env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+            timeout=20,
+        )
+
+        stopped = [-signal.SIGTERM, -signal.SIGTERM, None, None]
+        assert [process.poll() for process in processes] == stopped
+    finally:
+        for process in processes:
+            end_session(process.pid)
+            process.wait()

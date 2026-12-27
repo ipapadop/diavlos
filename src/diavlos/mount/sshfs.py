@@ -14,12 +14,7 @@ from diavlos.exceptions import (
     MountSetupError,
     TransportError,
 )
-from diavlos.macos_host import (
-    IS_MACOS,
-    mount_sources_command,
-    stop_mount_command,
-    timeout_fallback,
-)
+from diavlos.macos_host import IS_MACOS, mount_sources_command, timeout_fallback
 from diavlos.transport import Transport
 from diavlos.transport.ssh_transport import operand_host
 
@@ -436,9 +431,9 @@ class SSHFSProvider(MountProvider):
     def _stop_command(tag: str) -> str:
         """Render ending the processes whose arguments name a mount's tag.
 
-        That is sshfs, and a shell that has yet to start it. An `ssh` that carries the
-        command on the same machine is left alone, because it can be a shared connection.
-        Linux `/proc` is read directly, so the destination needs no `pgrep`.
+        That is sshfs, the NFS server of FUSE-T, and a shell that has yet to start them. An
+        `ssh` that carries the command on the same machine is left alone, because it can be a
+        shared connection. Linux `/proc` is read directly, so the destination needs no `pgrep`.
 
         Args:
             tag: The source name of the mount.
@@ -448,18 +443,32 @@ class SSHFSProvider(MountProvider):
             if a process is left after four.
         """
         # Bracketed, so that the pattern doesn't match the processes of this command itself.
-        pattern = shlex.quote(f"fsname=[{tag[0]}]{tag[1:]}")
+        pattern = f"(fsname=|volname[= ])[{tag[0]}]{tag[1:]}"
+        on_linux = (
+            f"for stop_file in $(grep -lsE -- {shlex.quote(pattern)} /proc/[0-9]*/cmdline "
+            "2>/dev/null); do "
+            'stop_process="${stop_file%/cmdline}"; if [ -O "$stop_process" ] && '
+            '[ "$(cat "$stop_process/comm" 2>/dev/null)" != ssh ]; then '
+            'echo "${stop_process#/proc/}"; fi; done'
+        )
+        # The list has at least this shell, so an empty one is a failure. In the C locale, sed
+        # accepts any bytes.
+        select = shlex.quote(rf"/{pattern}/s/^ *([0-9]+) .*/\1/p")
+        on_macos = (
+            'stop_table=$(/bin/ps -xww -U "$(id -u)" -o pid= -o command=) && '
+            '[ -n "$stop_table" ] || exit 1; printf \'%s\\n\' "$stop_table" | '
+            rf"LC_ALL=C sed -nE -e '/^ *[0-9]+ +([^ ]*\/)?ssh /d' -e {select}"
+        )
         failure = shlex.quote(f"diavlos: a process still tries to make the mount named {tag}")
         return (
-            f"if {IS_MACOS}; then {stop_mount_command(tag)}; exit; fi; "
             "stop_polls=0; while :; do "
             'case "$stop_polls" in 0|10) stop_signal=TERM;; [23]?) stop_signal=KILL;; '
-            "40) break;; *) stop_signal=0;; esac; stop_left=0; "
-            f"for stop_file in $(grep -ls -- {pattern} /proc/[0-9]*/cmdline 2>/dev/null); do "
-            'stop_process="${stop_file%/cmdline}"; if [ -O "$stop_process" ] && '
-            '[ "$(cat "$stop_process/comm" 2>/dev/null)" != ssh ]; then stop_left=1; '
-            'kill -s "$stop_signal" "${stop_process#/proc/}" 2>/dev/null; fi; done; '
-            'if [ "$stop_left" -eq 0 ]; then exit 0; fi; '
+            "40) break;; *) stop_signal=0;; esac; "
+            f"stop_left=$(if {IS_MACOS}; then {on_macos}; else {on_linux}; fi) || exit 1; "
+            'if [ -z "$stop_left" ]; then exit 0; fi; '
+            # zsh splits the output of a command, but not a variable.
+            'for stop_process in $(echo "$stop_left"); do '
+            'kill -s "$stop_signal" "$stop_process" 2>/dev/null; done; '
             "sleep 0.1; stop_polls=$((stop_polls + 1)); done; "
             f"printf '%s\\n' {failure} >&2; exit 1"
         )

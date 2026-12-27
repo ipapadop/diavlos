@@ -22,6 +22,9 @@ HAS_PROC = "[ -r /proc/self/stat ]"
 IS_MACOS = '[ "$(uname -s)" = Darwin ]'
 """Shell test for a host that runs macOS."""
 
+ASK_MACOS = f"if {IS_MACOS}; then echo macos; fi"
+"""Shell command that prints something only on a host that runs macOS."""
+
 # 310 is getsid. 336 is proc_info, where call 9 is proc_pid_rusage: its version 0 result holds the
 # start of the process at byte 80, in units of a clock that starts at boot and is never set. Only
 # root can read it for a process of another user. 202 is sysctl, and 1, 14, 1 is
@@ -173,25 +176,6 @@ for my $index (0 .. $count - 1) {
 print "$_\n" for @sources; exit(@sources ? 0 : 1);
 """
 
-_STOP_MOUNT = r"""
-use Time::HiRes;
-my ($tag, $pattern) = @ARGV;
-sub making {
-  my @options = ("-xww", "-U", $<, "-o", "pid=", "-o", "command=");
-  open(my $ps, "-|", "/bin/ps", @options) or die "diavlos: ps: $!\n";
-  my @lines = <$ps>; close($ps) && @lines or die "diavlos: ps failed\n";
-  # An ssh that carries the command on the same machine can be a shared connection.
-  my @making = grep { /$pattern/ && !m{^\s*\d+\s+(\S*/)?ssh\s} } @lines;
-  return grep { $_ != $$ } map { /^\s*(\d+)/ } @making;
-}
-for my $poll (0 .. 40) {
-  my @left = making() or exit 0;
-  kill $poll < 20 ? "TERM" : "KILL", @left if $poll == 0 || $poll == 10 || $poll >= 20;
-  Time::HiRes::sleep(0.1);
-}
-print STDERR "diavlos: a process still tries to make the mount named diavlos-$tag\n"; exit 1;
-"""
-
 
 def _perl(program: str, *arguments: str) -> str:
     """Render running a Perl program.
@@ -317,20 +301,3 @@ def mount_sources_command(path: str) -> str:
         can't be told.
     """
     return _perl(_MOUNT_SOURCES, shlex.quote(path))
-
-
-def stop_mount_command(tag: str) -> str:
-    """Render ending the user's processes that were started to make a tagged mount.
-
-    These are sshfs, the NFS server of FUSE-T, and a shell that has yet to start them.
-
-    Args:
-        tag: The source name of the mount.
-
-    Returns:
-        A shell command that sends `SIGTERM` twice, then `SIGKILL` after two seconds, and fails if a
-        process is left after four.
-    """
-    # Bracketed, so that the pattern doesn't match the processes of this command itself.
-    pattern = f"(fsname=|volname[= ])[{tag[0]}]{tag[1:]}"
-    return _perl(_STOP_MOUNT, shlex.quote(tag.removeprefix("diavlos-")), shlex.quote(pattern))

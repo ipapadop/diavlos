@@ -94,7 +94,7 @@ config = SSHFSConfig(source_host="developer@caller.example", options=("allow_oth
 These differences also apply:
 
 - Docker sessions cannot have mounts, because their containers run in a virtual machine that does
-  not see the mounts of the Mac.
+  not see the mounts of the Mac. Creation fails with `SessionSetupError`.
 - `sshfs` does not exit if it cannot connect or the source does not exist. Diavlos stops it after 30
   seconds. To change that limit, set `SSHFSProvider.macos_mount_timeout_seconds`. The error does not
   say why ssh failed.
@@ -253,7 +253,7 @@ container does not bind that point.
 
 ## Docker sessions
 
-This section applies to Docker hosts that run Linux. On macOS, a Docker session cannot have mounts.
+This section applies to Docker hosts that run Linux.
 
 A Docker session mounts each source on the session host and binds it into the container at the
 declared `target_path`, with the declared access mode:

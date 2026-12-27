@@ -19,7 +19,7 @@ from diavlos.forward.models import (
     ResolvedReverseForward,
     validate_listen_address,
 )
-from diavlos.macos_host import IS_MACOS
+from diavlos.macos_host import ASK_MACOS, IS_MACOS
 from diavlos.transport import Transport
 
 from .docker_errors import daemon_errors
@@ -160,7 +160,7 @@ class ContainerNetwork:
             ForwardSetupError: If the container can't be inspected, or has no gateway that a reverse
                 forward can listen on.
         """
-        on_macos = await self._ask_host(f"if {IS_MACOS}; then echo yes; fi")
+        on_macos = await self._ask_host(ASK_MACOS)
         host = DOCKER_HOST_NAME if on_macos else await self.gateway()
         return lambda forward: replace(forward, remote_host=host)
 

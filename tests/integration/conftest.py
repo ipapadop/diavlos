@@ -14,6 +14,7 @@ from pathlib import Path
 import docker
 import pytest
 
+from diavlos.forward.models import DOCKER_HOST_NAME
 from diavlos.mount import SSHFSConfig
 from diavlos.registry import SessionRegistry
 from diavlos.transport import LocalTransport, SSHTransport
@@ -190,7 +191,7 @@ async def sshfs_environment(local_transport: LocalTransport) -> SSHFSEnvironment
 def docker_gateway(ssh_host: str, ssh_docker_client: docker.DockerClient) -> str:
     """Return the Docker host's default gateway, skipping unless sshd can listen on it alone."""
     if support.on_macos(ssh_host):
-        return "host.docker.internal"
+        return DOCKER_HOST_NAME
     gateway = str(ssh_docker_client.networks.get("bridge").attrs["IPAM"]["Config"][0]["Gateway"])
     support.probe_gateway_ports(ssh_host, gateway, "docker reverse forward integration")
     return gateway

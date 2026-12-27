@@ -14,7 +14,7 @@ Diavlos requires Python 3.11 or newer. The caller and the session host can each 
 | tmux and dtach sessions, jobs, SSH, and forwards | Yes | Yes |
 | Docker sessions | Yes | With limits, and not in the regular tests. See [Docker on macOS](#docker-on-macos) |
 | SSHFS mounts for tmux and dtach sessions, by session host | Yes | Yes, with FUSE-T |
-| SSHFS mounts for Docker sessions, by session host | Yes | No. Diavlos raises `MountSetupError` |
+| SSHFS mounts for Docker sessions, by session host | Yes | No |
 
 Windows is not supported, because the transports and sessions run POSIX tools such as `ssh`, `tmux`,
 and `dtach`.
@@ -73,15 +73,10 @@ apply to macOS was skipped.
 
 These limits apply:
 
-- A forward that you add to a running session on a remote Mac goes to the address of the container.
-  If the Mac has no route to that address, which is the default, Diavlos raises `ForwardSetupError`.
-  Declare the forward when you create the session. Diavlos then publishes the port.
-- A Docker session cannot have SSHFS mounts, because the virtual machine does not see the mounts of
-  the Mac. Diavlos raises `SessionSetupError`.
-
-A reverse forward listens on the loopback of the Mac, and `remote_host` is `host.docker.internal`.
-See [Reverse forwards of a remote Docker
-session](forwards.md#reverse-forwards-of-a-remote-docker-session).
+- Declare each forward when you create the session, because you usually cannot
+  [add one later](forwards.md#docker-sessions).
+- A Docker session cannot have [SSHFS mounts](sshfs-mounts.md#macos-session-hosts).
+- A reverse forward has [another address](forwards.md#reverse-forwards-of-a-remote-docker-session).
 
 ### Remote Docker hosts
 

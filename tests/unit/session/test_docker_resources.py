@@ -91,19 +91,23 @@ async def test_reverse_forward_on_macos() -> None:
     assert ResolvedReverseForward.from_dict(connected.to_dict()) == connected
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "*"])
-async def test_listener_on_macos(address: str) -> None:
+@pytest.mark.parametrize(
+    ("address", "expectation"),
+    [
+        ("127.0.0.1", contextlib.nullcontext()),
+        ("*", pytest.raises(ForwardSetupError, match=r"listens on \*, not only on 127\.0\.0\.1")),
+    ],
+)
+async def test_listener_on_macos(
+    address: str, expectation: contextlib.AbstractContextManager[object]
+) -> None:
     forward = ResolvedReverseForward(
         ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host="host.docker.internal"
     )
     transport = MagicMock(spec=Transport)
     transport.run.return_value = NETSTAT.format(address=address)
 
-    with (
-        contextlib.nullcontext()
-        if address == "127.0.0.1"
-        else pytest.raises(ForwardSetupError, match=r"listens on \*, not only on 127\.0\.0\.1")
-    ):
+    with expectation:
         await DockerRuntime.check_reverse_forward(transport, forward)
 
 
