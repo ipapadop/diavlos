@@ -17,6 +17,22 @@ authors = [
 maintainers = [
     { name = "Yiannis Papadopoulos" },
 ]
+keywords = [
+    "agent-tools",
+    "agentic-ai",
+    "agentic-workflow",
+    "ai-agents",
+    "asyncio",
+    "coding-agents",
+    "docker",
+    "dtach",
+    "llm-agents",
+    "port-forwarding",
+    "remote-execution",
+    "ssh",
+    "sshfs",
+    "tmux",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
