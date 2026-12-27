@@ -131,6 +131,34 @@ async def test_run_cmd_is_verbatim(
         await session.terminate()
 
 
+@pytest.mark.local
+@pytest.mark.parametrize("name", ["a#(touch marker)", "b#{session_name}", "c;", "d#[fg=red]"])
+async def test_workspace_is_verbatim(
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    """A path that tmux expanded as a format could run a command."""
+    monkeypatch.chdir(tmp_path)
+    workspace = tmp_path / name
+    workspace.mkdir()
+    session = await TmuxSession.create(
+        local_tmux_transport,
+        isolated_registry,
+        session_name=f"diavlos-{uuid.uuid4().hex}",
+        workspace=str(workspace),
+    )
+    try:
+        result = await session.exec_cmd("pwd", timeout=10)
+    finally:
+        await session.terminate()
+
+    assert result.stdout.strip() == str(workspace)
+    assert [path.name for path in tmp_path.rglob("*")] == [name]
+
+
 @pytest.mark.parametrize(
     "transport_fixture",
     [

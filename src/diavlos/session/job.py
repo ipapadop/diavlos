@@ -27,6 +27,7 @@ from diavlos.session.job_files import (
     JobPaths,
     cancel_command,
     find_command,
+    is_job_id,
     list_command,
     probe_command,
     read_command,
@@ -327,12 +328,18 @@ class Job:
             What was found.
 
         Raises:
-            SessionExecutionError: If the files of the job no longer exist.
+            SessionExecutionError: If the files of the job no longer exist, or if the file of the
+                exit code holds more than one word.
         """
         output = await self._host.run(probe_command(self.paths))
         if output.strip() == ABSENT:
             raise self._files_are_gone()
-        state, cancelled, exit_code, stdout, stderr = output.split()
+        try:
+            state, cancelled, exit_code, stdout, stderr = output.split()
+        except ValueError:
+            # Code in the session can write the file.
+            msg = f"Job {self.id} recorded an unreadable state"
+            raise SessionExecutionError(msg) from None
         if exit_code != "-":
             status = JobStatus.FINISHED
         elif state == "alive":
@@ -451,7 +458,8 @@ async def find_jobs(host: JobHost) -> list[Job]:
     jobs: list[Job] = []
     for line in (await host.run(list_command(host.parent))).splitlines():
         job_id, _, encoded = line.partition(" ")
-        jobs.append(Job(host, job_id, _decode_command(encoded)))
+        if is_job_id(job_id):  # Code in the session can make any other directory there.
+            jobs.append(Job(host, job_id, _decode_command(encoded)))
     return jobs
 
 

@@ -11,7 +11,7 @@ import pytest
 
 from diavlos.exceptions import SessionExecutionError, SessionStateError, SessionTimeoutError
 from diavlos.session import job as job_module
-from diavlos.session.job import Job, JobHost, JobOutput, JobStatus
+from diavlos.session.job import Job, JobHost, JobOutput, JobStatus, find_jobs
 from diavlos.session.job_files import JobPaths, write_job_command
 from diavlos.transport import LocalTransport
 from tests.waiting import wait_for_status, wait_until
@@ -265,3 +265,22 @@ async def test_remove_deletes_a_finished_job(host: LocalJobHost) -> None:
     await job.remove()
 
     assert not Path(job.paths.directory).exists()
+
+
+async def test_malformed_exit_code_file(host: LocalJobHost) -> None:
+    """Code in the session can write the file, so its content must not break the caller."""
+    job = await _start(host, "true")
+    await wait_for_status(job, JobStatus.FINISHED)
+    Path(job.paths.exit_code).write_text("0 more words")
+
+    with pytest.raises(SessionExecutionError, match="unreadable state"):
+        await job.status()
+
+
+async def test_foreign_directory_hides_no_job(host: LocalJobHost) -> None:
+    job = await _start(host, "true")
+    foreign = Path(host.parent) / "x"
+    foreign.mkdir()
+    (foreign / "cmd").write_text("not a job")
+
+    assert [found.id for found in await find_jobs(host)] == [job.id]

@@ -93,6 +93,18 @@ class JobPaths(SpoolPaths):
         return str(self.directory / "cancel")
 
 
+def is_job_id(job_id: str) -> bool:
+    """Return whether a name is a job ID: 32 lowercase hexadecimal digits.
+
+    Args:
+        job_id: The name to check.
+
+    Returns:
+        `True` if it is a job ID; `False` otherwise.
+    """
+    return _JOB_ID.fullmatch(job_id) is not None
+
+
 def validate_job_id(job_id: str) -> str:
     """Return a job ID, which names a directory that a removal deletes.
 
@@ -105,7 +117,7 @@ def validate_job_id(job_id: str) -> str:
     Raises:
         ValueError: If it isn't 32 lowercase hexadecimal digits.
     """
-    if not _JOB_ID.fullmatch(job_id):
+    if not is_job_id(job_id):
         msg = f"Invalid job ID: {job_id!r}"
         raise ValueError(msg)
     return job_id

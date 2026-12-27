@@ -13,7 +13,8 @@ def test_tmux_tags_session() -> None:
     """The tag is set in the command list that creates the session, which runs uninterrupted."""
     cmd = TmuxNewSessionCommand(session_name="test", workspace="/ws", owner="h-1")
     assert cmd.render() == (
-        "tmux new-session -d -s test -c /ws ';' set-option -t =test: @diavlos-handle h-1"
+        "cd -- /ws 2>/dev/null || cd; "
+        "tmux new-session -d -s test ';' set-option -t =test: @diavlos-handle h-1"
     )
 
 
@@ -29,7 +30,8 @@ def test_tmux_quotes_values() -> None:
     cmd = TmuxNewSessionCommand(session_name="my session; rm -rf /", workspace="/ws dir", owner="h")
 
     assert cmd.render() == (
-        "tmux new-session -d -s 'my session; rm -rf /' -c '/ws dir' ';' "
+        "cd -- '/ws dir' 2>/dev/null || cd; "
+        "tmux new-session -d -s 'my session; rm -rf /' ';' "
         "set-option -t '=my session; rm -rf /:' @diavlos-handle h"
     )
 

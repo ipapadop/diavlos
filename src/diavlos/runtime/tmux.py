@@ -44,17 +44,21 @@ class TmuxNewSessionCommand(Command):
         The tag is set in the same tmux command list, which the server runs without
         interleaving another client's commands, so the session is never seen untagged.
 
+        The session starts in the directory of the tmux client. The `-c` option would expand
+        the workspace as a format, in which `#(...)` runs a command. If the workspace doesn't
+        exist, the session starts in the home directory, as with `-c`.
+
         Returns:
             The tmux shell command string.
         """
-        return shlex.join(
+        new_session = shlex.join(
             [
-                *(self.executable, "new-session", "-d", "-s", self.session_name),
-                *("-c", self.workspace, ";"),
+                *(self.executable, "new-session", "-d", "-s", self.session_name, ";"),
                 *("set-option", "-t", f"={self.session_name}:"),
                 *(OWNER_OPTION, self.owner),
             ]
         )
+        return f"cd -- {shlex.quote(self.workspace)} 2>/dev/null || cd; {new_session}"
 
 
 @dataclass(frozen=True, slots=True)
