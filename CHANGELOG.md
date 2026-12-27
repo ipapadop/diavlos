@@ -14,6 +14,13 @@ All notable changes to this project are documented in this file. The format is b
   SSHFS mounts with FUSE-T, which need `allow_other`. Docker on macOS has limits and is not in the
   regular tests. See [Requirements](docs/requirements.md#supported-platforms).
 
+### Fixed
+
+- A look at a job keeps the host from deleting its files from `/tmp`. If they are deleted, `cancel()`
+  raises `SessionExecutionError`. Before, it could report success for a job that kept running.
+- An `SSHTransport` makes its directory for control sockets again if the host deleted it. Before,
+  each later command failed.
+
 ## [0.1.0] - 2026-12-26
 
 Initial public version.

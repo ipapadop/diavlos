@@ -2,6 +2,7 @@
 """Tests of the files and shell commands of a job, run by real shells."""
 
 import base64
+import os
 import shutil
 import signal
 import stat
@@ -259,6 +260,33 @@ def test_cancel_spares_reused_group(
 
     process.write_text(f"{recorded}\n{boot}\n")
     assert _probe(paths)[0] == "alive"
+
+
+def test_probe_keeps_files_from_being_cleaned(paths: JobPaths) -> None:
+    """A host deletes files from `/tmp` that nobody used, but the order of jobs must stay."""
+    _write(paths, "true")
+    files = list(Path(paths.directory).iterdir())
+    for file in files:
+        os.utime(file, (1000, 1000))
+
+    _probe(paths)
+
+    assert all(file.stat().st_atime > 1000 and file.stat().st_mtime == 1000 for file in files)
+
+
+def test_cleaned_job_is_absent(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
+    """Only its recent output can be left, and then a cancellation must not claim success."""
+    _start(session_shell, paths, "sleep 30")
+    _wait_for(paths, "alive")
+    Path(paths.run).unlink()
+    assert _probe(paths)[0] == "alive"
+    Path(paths.process).unlink()
+
+    assert _probe(paths) == ["absent"]
+    assert _sh(cancel_command(paths, 1)).strip() == "absent"
+
+    Path(paths.exit_code).write_text("0")
+    assert _probe(paths)[:3] == ["pending", "0", "0"]
 
 
 def test_unwritable_exit_code(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:

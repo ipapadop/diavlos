@@ -242,6 +242,9 @@ def probe_command(paths: JobPaths) -> str:
     """
     return _posix(
         f"{_owned_directory(paths)}{_MATCH_PROCESS}"
+        # Hosts delete the files in /tmp that nobody used for some days: macOS after three. Only the
+        # access time changes, because `list_command` sorts by the other one.
+        'touch -ac -- "$job_dir"/* 2>/dev/null || :\n'
         "job_cancelled=0 job_code=-\n"
         '[ ! -e "$job_dir/cancel" ] || job_cancelled=1\n'
         '[ ! -s "$job_dir/rc" ] || read -r job_code <"$job_dir/rc" || :\n'
@@ -412,10 +415,11 @@ def list_command(parent: PurePosixPath) -> str:
 
 
 def _owned_directory(paths: JobPaths) -> str:
-    """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it isn't the user's own.
+    """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it can't be used.
 
     If `/tmp` was cleaned, another user can make the directory again. Its files could then name
-    any process of this user to signal.
+    any process of this user to signal. The cleaning can also leave only the recent output of a job
+    that still runs. Without `run` and `pid`, such a job would look as if it never started.
 
     Args:
         paths: The files of the job.
@@ -426,6 +430,9 @@ def _owned_directory(paths: JobPaths) -> str:
     return (
         f"job_dir={shlex.quote(str(paths.directory))}\n"
         'if [ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ]; then\n'
+        f"  echo {ABSENT}; exit 0\n"
+        "fi\n"
+        'if [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; then\n'
         f"  echo {ABSENT}; exit 0\n"
         "fi\n"
     )

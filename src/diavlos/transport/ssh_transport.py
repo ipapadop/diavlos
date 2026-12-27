@@ -55,18 +55,30 @@ def control_directory() -> Path | None:
     else:
         base = tempfile.gettempdir()
     directory = Path(os.path.normpath(base)) / control_directory_name()
+    return directory if _make_private(directory) else None
+
+
+def _make_private(directory: Path) -> bool:
+    """Make a control-socket directory if it is absent, and check that only this user can reach it.
+
+    Args:
+        directory: The directory.
+
+    Returns:
+        `True` if it is private; `False`, after a logged warning, otherwise.
+    """
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = directory.lstat()
     except OSError as exc:
         logger.warning("SSH control directory %s is unusable: %s", directory, exc)
-        return None
+        return False
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         logger.warning(
             "SSH control directory %s is not a private directory of this user", directory
         )
-        return None
-    return directory
+        return False
+    return True
 
 
 NO_FORWARDING_OPTIONS: tuple[str, ...] = (
@@ -452,13 +464,18 @@ class SSHTransport(Transport):
     def _multiplex_options(self, control_path: str | None) -> list[str]:
         """Build the options that share the master at a control path.
 
+        The directory of the socket is made and checked each time. A host can delete it from `/tmp`
+        if it is empty for some days. ssh would then fail, or use a socket that another user put
+        there.
+
         Args:
             control_path: The master's control socket, or `None` if multiplexing is off.
 
         Returns:
-            The SSH `-o` option arguments, empty when multiplexing is off.
+            The SSH `-o` option arguments, empty when multiplexing is off or the directory of the
+            socket isn't private any more.
         """
-        if control_path is None:
+        if control_path is None or not _make_private(Path(control_path).parent):
             return []
         return [
             "-o",

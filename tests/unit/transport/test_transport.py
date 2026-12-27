@@ -581,6 +581,21 @@ def test_ssh_control_directory_on_macos(monkeypatch) -> None:
     assert len(control_path) - len("%C") + 40 + 17 < 104
 
 
+def test_ssh_control_directory_is_made_again(tmp_path, monkeypatch) -> None:
+    """The cleaning of `/tmp` can remove it, and ssh fails without it."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
+    transport = SSHTransport(host="remote-host")
+    directory.rmdir()
+
+    shared = transport._ssh_options()
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert f"ControlPath={transport.control_path}" in shared
+    directory.chmod(0o755)  # as if another user had made it
+    assert transport._ssh_options() == UNSHARED
+
+
 def test_ssh_exposed_control_directory(tmp_path, monkeypatch, caplog) -> None:
     """A control directory others can reach is never used to share a connection."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))

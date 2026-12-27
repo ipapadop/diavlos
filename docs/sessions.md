@@ -323,6 +323,10 @@ job. Its input is empty.
 - If the disk of the session is full when a job ends, the exit code is lost, and the job is `LOST`.
   You can still read its output and remove it. A job that starts on a full disk does not run, and is
   `LOST` too.
+- The files of a job are in `/tmp`, where the host can delete files that nobody used for some days:
+  macOS after three, and systemd after ten by default. Each call of `status()`, `wait()`, or
+  `stream()` counts as use, so look at a long job at least every two days. If the files are gone, the
+  job keeps running, but its methods raise `SessionExecutionError`.
 - If a tmux or dtach session ends without `terminate()`, a job can keep running, but no session is
   left to read it.
 - If the shell of the session cannot give a job a process group of its own, `cancel()` raises
