@@ -236,6 +236,30 @@ async def test_exposed_control_directory_is_not_used(tmp_path: Path) -> None:
     assert runner.commands == []
 
 
+@pytest.mark.parametrize("mode", [0o700, 0o000])
+async def test_control_directory_of_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    """The master is gone if another user could make the directory, so a release succeeds."""
+    user_id = os.getuid() + 1
+    directory = tmp_path / f"diavlos-ssh-{user_id}"
+    directory.mkdir()
+    (directory / "fwd-h-9001").write_text("keep me")
+    directory.chmod(mode)
+    registry = tmux_registry()
+    record = _forward_record(str(directory / "fwd-h-9001"))
+    registry.update_session_data("h", {"forwards": [record]})
+    runner = RecordingRunner(alive=True)
+    monkeypatch.setattr("os.getuid", lambda: user_id)
+
+    await _forward_manager(registry, runner).release_all()
+
+    directory.chmod(0o700)
+    assert (directory / "fwd-h-9001").read_text() == "keep me"
+    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+    assert runner.commands == []
+
+
 async def test_resolved_forwards_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

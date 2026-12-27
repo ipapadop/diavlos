@@ -49,11 +49,15 @@ Hosts delete the files in `/tmp` that nobody used for some days: macOS after thr
 time changes, because `list_command` sorts by the other one.
 """
 
-_FILES_ARE_GONE = '[ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]'
-"""Shell that succeeds if a host deleted the files that tell the state of a job.
+_JOB_IS_ABSENT = (
+    '[ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ] || '
+    '{ [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; }'
+)
+"""Shell that succeeds if `job_dir` can't be used as the directory of a job.
 
-The recent output of a job that still runs can be left. Without `run` and `pid`, such a job would
-look as if it never started.
+If `/tmp` was cleaned, another user can make the directory again. Its files could then name any
+process of this user to signal. The cleaning can also leave only the recent output of a job that
+still runs. Without `run` and `pid`, such a job would look as if it never started.
 """
 
 _MATCH_PROCESS = (
@@ -418,8 +422,7 @@ def list_command(parent: PurePosixPath) -> str:
     return _posix(
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
         "ls -tr -- */cmd 2>/dev/null | while IFS=/ read -r job_id job_rest; do\n"
-        '  [ -O "$job_id" ] && [ ! -L "$job_id" ] || continue\n'
-        f"  job_dir=$job_id\n  if {_FILES_ARE_GONE}; then continue; fi\n  {_KEEP_FILES}"
+        f"  job_dir=$job_id\n  if {_JOB_IS_ABSENT}; then continue; fi\n  {_KEEP_FILES}"
         '  job_text=$(base64 <"$job_id/cmd") 2>/dev/null && echo "$job_id" $job_text\n'
         "done\n"
         ":"
@@ -429,8 +432,7 @@ def list_command(parent: PurePosixPath) -> str:
 def _owned_directory(paths: JobPaths) -> str:
     """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it can't be used.
 
-    If `/tmp` was cleaned, another user can make the directory again. Its files could then name
-    any process of this user to signal. The files of a job that is found are kept from the cleaning.
+    The files of a job that is found are kept from the cleaning of `/tmp`.
 
     Args:
         paths: The files of the job.
@@ -440,10 +442,7 @@ def _owned_directory(paths: JobPaths) -> str:
     """
     return (
         f"job_dir={shlex.quote(str(paths.directory))}\n"
-        'if [ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ]; then\n'
-        f"  echo {ABSENT}; exit 0\n"
-        "fi\n"
-        f"if {_FILES_ARE_GONE}; then\n"
+        f"if {_JOB_IS_ABSENT}; then\n"
         f"  echo {ABSENT}; exit 0\n"
         "fi\n"
         f"{_KEEP_FILES}"

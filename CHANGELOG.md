@@ -21,7 +21,8 @@ All notable changes to this project are documented in this file. The format is b
 - An `SSHTransport` makes its directory for control sockets again if the host deleted it. Before,
   each later command failed. A recorded forward does the same when it is restored.
 - `SSHTransport.close()` and forwards do not use a control socket whose directory is not private any
-  more. Before, another user who made a deleted directory again could make `close()` wait forever.
+  more. Before, another user who made a deleted directory again could make `close()` wait forever. A
+  directory of another user also no longer blocks the cleanup of a session.
 
 ## [0.1.0] - 2026-12-26
 

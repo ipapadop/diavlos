@@ -101,6 +101,15 @@ runs.
 Diavlos refuses such a root. `exec_cmd()`, copies, and new mounts fail and do not write into it.
 Termination leaves it alone.
 
+#### Another local user can block forwards of the caller
+
+If `XDG_RUNTIME_DIR` is not set, SSH control sockets are in `diavlos-ssh-<user ID>` below the
+temporary directory, or below `/tmp` on a Mac. Another local user of the caller can make that
+directory first. Diavlos does not use such a directory. It then cannot open forwards and reverse
+forwards to a remote session, and opens an SSH connection for each command. No other user can use a
+connection of yours. To prevent this, set `XDG_RUNTIME_DIR` to a directory that only you can access,
+with a short path.
+
 #### A tmux tag does not prove who set it
 
 A tmux session carries its handle in the user option `@diavlos-handle`. Diavlos acts only on a
@@ -123,7 +132,8 @@ only which mount Diavlos made. Two risks follow:
   unmount the mount of another user.
 - **A mount between the check and the unmount.** The check and the unmount are two programs in one
   shell command. A mount placed at the path between them is unmounted instead. fusermount unmounts
-  only a FUSE mount of the session user.
+  only a FUSE mount of the session user. On a Mac, `umount` has no such limit: it unmounts any mount
+  that the session user can unmount, and for root that is every mount.
 
 The risk depends on the mount point:
 

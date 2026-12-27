@@ -152,8 +152,12 @@ print STDERR "diavlos: child processes in sessions @ids survived SIGKILL\n"; exi
 # it. A record has 2168 bytes, with the mount point at byte 88 and the source at byte 1112. The
 # table has the name that the volume gives the mount point, which can differ from the given one in
 # case and in Unicode form. 11 is _PC_CASE_SENSITIVE.
+#
+# Only a look at the directory of a mount point tells whether two paths are the same, and that
+# directory can be on another mount that hangs. The alarm then ends the program.
 _MOUNT_SOURCES = r"""
 use strict; use warnings; use File::Basename; use POSIX (); use Unicode::Normalize;
+$SIG{ALRM} = "DEFAULT"; alarm 10;
 sub fail { print STDERR "diavlos: @_\n"; exit 2 }  # 1 is for a path without a mount
 $^O eq "darwin" or fail("this host is not macOS");
 my $size = 2168; my $path = shift;
@@ -317,7 +321,7 @@ def mount_sources_command(path: str) -> str:
         path: The path.
 
     Returns:
-        The shell command, which exits with 1 if nothing is mounted at the path, and with 2 if that
-        can't be told.
+        The shell command, which exits with 1 if nothing is mounted at the path, and with a higher
+        status if that can't be told, or not within 10 seconds.
     """
     return _perl(_MOUNT_SOURCES, shlex.quote(path))

@@ -842,6 +842,8 @@ class TunnelManager(ABC, Generic[_T]):
 def _own_socket_at(path: str) -> bool:
     """Return whether a socket of this user is at a path, without following a symlink.
 
+    A directory of another user holds none. That user made it after the one of the master was gone.
+
     Args:
         path: A control socket path.
 
@@ -852,6 +854,8 @@ def _own_socket_at(path: str) -> bool:
         ForwardConfigurationError: If anything else is there.
     """
     try:
+        if Path(path).parent.lstat().st_uid != os.getuid():
+            return False
         info = Path(path).lstat()
     except FileNotFoundError:
         return False
