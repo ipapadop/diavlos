@@ -183,8 +183,14 @@ async def test_rebuild_restarts_tunnel(runner: MasterRunner) -> None:
 
 def _remote_docker(monkeypatch: pytest.MonkeyPatch, attrs: dict[str, Any]) -> MagicMock:
     client = MagicMock()
-    client.containers.run.return_value = MagicMock(id="container-id")
-    client.containers.get.return_value = MagicMock(attrs=attrs)
+    container = MagicMock(id="container-id", attrs=dict(attrs))
+
+    def run(*_args: Any, labels: dict[str, str], **_kwargs: Any) -> MagicMock:
+        container.attrs["Config"] = {"Labels": labels}
+        return container
+
+    client.containers.run.side_effect = run
+    client.containers.get.return_value = container
     monkeypatch.setattr("diavlos.runtime.docker.docker.DockerClient", lambda **_kwargs: client)
     return client
 
