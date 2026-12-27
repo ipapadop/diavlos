@@ -68,6 +68,13 @@ python -m pip install "diavlos[docker-ssh]"  # with pip
 uv add "diavlos[docker-ssh]"                 # or in a uv project
 ```
 
+To use changes that are not released yet, install the current `main` branch from GitHub:
+
+```shell
+python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos@main"  # with pip
+uv add "diavlos @ git+https://github.com/ipapadop/diavlos@main"                 # or in a uv project
+```
+
 Diavlos does not install the programs that it runs, such as `tmux`, `dtach`, `ssh`, and the Docker
 daemon. [Requirements][requirements] lists the programs that each feature needs and the versions that
 were tested.
