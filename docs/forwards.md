@@ -75,7 +75,7 @@ depends on where the container runs:
 | | Remote Docker session | Local Docker session |
 |---|---|---|
 | Declared forward | Docker publishes the port on a host port that it chooses, because Diavlos checked the local port only on the caller. The forward tunnels to that host port. | Docker publishes the port at creation. There is no tunnel. |
-| Forward added later | A running container cannot publish another port, so the forward tunnels to the network address of the container. A Mac usually has no route to that address, and the addition then raises `ForwardSetupError`. | Not possible. Declare every forward at creation. |
+| Forward added later | A running container cannot publish another port, so the forward tunnels to the network address of the container. A Mac cannot reach that address, and the addition raises `ForwardSetupError`. | Not possible. Declare every forward at creation. |
 | Release | With the session, or with `remove_forward()`. | Only with the session. |
 
 A restarted container can come back at a new address or host port. When Diavlos rebuilds a remote

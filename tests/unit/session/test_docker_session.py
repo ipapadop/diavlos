@@ -1345,7 +1345,7 @@ async def test_add_forwards(
     session.docker_client.containers.get.return_value = MagicMock(
         attrs={"NetworkSettings": {"Networks": {"default": {"IPAddress": "172.17.0.2"}}}}
     )
-    session.transport.run.return_value = ""  # not a Mac without a route to the container
+    session.transport.run.return_value = ""  # not a Mac
 
     added = await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
 
@@ -1359,6 +1359,7 @@ async def test_add_forwards_needs_address() -> None:
     session.docker_client.containers.get.return_value = MagicMock(
         attrs={"NetworkSettings": {"Networks": {}}}
     )
+    session.transport.run.return_value = ""  # not a Mac
 
     with pytest.raises(ForwardSetupError, match="no network address"):
         await session.add_forwards([ForwardSpec(remote_port=80)])

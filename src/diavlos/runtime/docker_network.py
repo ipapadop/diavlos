@@ -19,7 +19,7 @@ from diavlos.forward.models import (
     ResolvedReverseForward,
     validate_listen_address,
 )
-from diavlos.macos_host import ASK_MACOS, IS_MACOS
+from diavlos.macos_host import ASK_MACOS, said_macos
 from diavlos.transport import Transport
 
 from .docker_errors import daemon_errors
@@ -107,17 +107,21 @@ class ContainerNetwork:
         Raises:
             ForwardConfigurationError: If a forward names a `target_host`.
             ForwardSetupError: If the container is local, since no tunnel runs to it, or it can't be
-                inspected, has no address on a network, or runs on a Mac that has no route to it.
+                inspected, has no address on a network, or runs on a Mac.
         """
         validate_forward_targets([forward.spec for forward in forwards])
         if self.host is None:
             msg = "A local Docker session's forwards must be declared when it is created"
             raise ForwardSetupError(msg)
+        # Even with a route to that address, a Mac can reach another machine there, as over a VPN.
+        if forwards and await self._on_macos():
+            msg = (
+                "The Docker host is a Mac, which can't reach the address of a container, so a "
+                "forward can't be added to a running one; declare it when the session is created"
+            )
+            raise ForwardSetupError(msg)
         attrs = await self._inspect()
-        targets = [_at_container_address(forward, attrs) for forward in forwards]
-        if targets:
-            await self._require_route(str(targets[0].connect_host))
-        return targets
+        return [_at_container_address(forward, attrs) for forward in forwards]
 
     async def connect_reverse(
         self, forwards: Sequence[ResolvedReverseForward]
@@ -160,46 +164,19 @@ class ContainerNetwork:
             ForwardSetupError: If the container can't be inspected, or has no gateway that a reverse
                 forward can listen on.
         """
-        on_macos = await self._ask_host(ASK_MACOS)
-        host = DOCKER_HOST_NAME if on_macos else await self.gateway()
+        host = DOCKER_HOST_NAME if await self._on_macos() else await self.gateway()
         return lambda forward: replace(forward, remote_host=host)
 
-    async def _require_route(self, address: str) -> None:
-        """Reject a container address that a Mac would look for on the internet.
-
-        Some products, but not Docker Desktop, give the Mac a route to its containers.
-
-        Args:
-            address: The container's address.
+    async def _on_macos(self) -> bool:
+        """Return whether the Docker host is a Mac.
 
         Raises:
-            ForwardSetupError: If the Docker host is a Mac without a route to the address.
-        """
-        # A VPN can replace the default route by one for each half of the addresses.
-        route = (
-            f"/sbin/route -n get {shlex.quote(address)} 2>/dev/null | grep 'destination: ' "
-            r"| grep -qvE ' (default|0\.0\.0\.0|128\.0\.0\.0)$'"
-        )
-        if await self._ask_host(f"if {IS_MACOS} && ! {route}; then echo yes; fi"):
-            msg = (
-                "The Docker host is a Mac that has no route to its containers, so a forward can't "
-                "be added to a running one; declare it when the session is created"
-            )
-            raise ForwardSetupError(msg)
-
-    async def _ask_host(self, command: str) -> bool:
-        """Return whether a command on the Docker host prints anything.
-
-        Args:
-            command: The shell command.
-
-        Raises:
-            ForwardSetupError: If the command fails.
+            ForwardSetupError: If the host can't be asked.
         """
         try:
-            return bool((await self.transport.run(command)).strip())
+            return said_macos(await self.transport.run(ASK_MACOS))
         except TransportError as exc:
-            msg = "Could not inspect the network of the Docker host"
+            msg = "Could not inspect the Docker host"
             raise ForwardSetupError(msg) from exc
 
     async def _inspect(self) -> dict[str, Any]:

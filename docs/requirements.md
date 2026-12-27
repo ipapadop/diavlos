@@ -73,8 +73,8 @@ apply to macOS was skipped.
 
 These limits apply:
 
-- Declare each forward when you create the session, because you usually cannot
-  [add one later](forwards.md#docker-sessions).
+- Declare each forward when you create the session, because you cannot [add one
+  later](forwards.md#docker-sessions).
 - A Docker session cannot have [SSHFS mounts](sshfs-mounts.md#macos-session-hosts).
 - A reverse forward has [another address](forwards.md#reverse-forwards-of-a-remote-docker-session).
 

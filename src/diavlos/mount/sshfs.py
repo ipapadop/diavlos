@@ -14,7 +14,13 @@ from diavlos.exceptions import (
     MountSetupError,
     TransportError,
 )
-from diavlos.macos_host import IS_MACOS, mount_sources_command, timeout_fallback
+from diavlos.macos_host import (
+    ASK_MACOS,
+    IS_MACOS,
+    mount_sources_command,
+    said_macos,
+    timeout_fallback,
+)
 from diavlos.transport import Transport
 from diavlos.transport.ssh_transport import operand_host
 
@@ -56,7 +62,6 @@ class SSHFSProvider(MountProvider):
     _BUSY_POLL_SECONDS: ClassVar[float] = 0.1
 
     _CAPABILITY_SENTINEL: ClassVar[str] = "__DIAVLOS_CAPABILITY__:"
-    _MACOS_SENTINEL: ClassVar[str] = "__DIAVLOS_MACOS__"
     _MOUNT_PRESENT_SENTINEL: ClassVar[str] = "__DIAVLOS_MOUNT_PRESENT__"
     _MOUNT_ABSENT_SENTINEL: ClassVar[str] = "__DIAVLOS_MOUNT_ABSENT__"
     _STAT_HEALTHY_SENTINEL: ClassVar[str] = "__DIAVLOS_STAT_HEALTHY__"
@@ -121,7 +126,7 @@ class SSHFSProvider(MountProvider):
             msg = "Could not inspect SSHFS mount capabilities"
             raise MountSetupError(msg) from exc
 
-        on_macos = self._MACOS_SENTINEL in output.splitlines()
+        on_macos = said_macos(output)
         available = {
             line.removeprefix(self._CAPABILITY_SENTINEL)
             for line in output.splitlines()
@@ -300,8 +305,7 @@ class SSHFSProvider(MountProvider):
             A shell command printing one sentinel per command found on the destination, and one
             if the destination runs macOS.
         """
-        macos = shlex.quote(f"{self._MACOS_SENTINEL}\\n")
-        checks = [f"if {IS_MACOS}; then printf {macos}; fi"]
+        checks = [ASK_MACOS]
         for command in (*self._required_commands(), *self.unmount_executables):
             command_check = shlex.join(["command", "-v", command])
             sentinel = shlex.quote(f"{self._CAPABILITY_SENTINEL}{command}\\n")
@@ -418,10 +422,15 @@ class SSHFSProvider(MountProvider):
                 *operands,
             ]
         )
+        # Two targets can be one directory, as on a volume that ignores case. Mounts stacked there
+        # couldn't be told apart again.
+        occupied = shlex.quote(f"diavlos: {mount.host_path} holds a mount or can't be inspected")
         # A mount that can't be found again couldn't be released, so it is reported now.
         failure = shlex.quote(f"diavlos: the mount named {mount.tag} isn't at {mount.host_path}")
         return (
-            f"if {IS_MACOS}; then {timeout_fallback(self.timeout_executable)}{on_macos} && "
+            f"if {IS_MACOS}; then {self._source_query(mount.host_path)} >/dev/null; "
+            f"if [ $? -ne 1 ]; then printf '%s\\n' {occupied} >&2; exit 1; fi; "
+            f"{timeout_fallback(self.timeout_executable)}{on_macos} && "
             f'if [ "$({self._source_query(mount.host_path)})" != {shlex.quote(mount.tag)} ]; '
             f"then printf '%s\\n' {failure} >&2; exit 1; fi; "
             f"else {shlex.join([*arguments, *operands])}; fi"

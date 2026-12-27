@@ -51,6 +51,27 @@ def test_timeout_fallback(tmp_path: Path, shell: str, command: str, status: int)
 
 
 @needs_perl
+@pytest.mark.parametrize("shell", SHELLS)
+def test_perl_settings_of_the_user(tmp_path: Path, shell: str) -> None:
+    """They can load modules for another Perl, and still belong to the command."""
+    (tmp_path / "Time").mkdir()
+    (tmp_path / "Time" / "HiRes.pm").write_text("die 'for another Perl';")
+    for name in ("sh", "sleep"):
+        (tmp_path / name).symlink_to(str(shutil.which(name)))
+    command = """timeout 5 sh -c 'echo "$PERL5LIB $PERL5OPT ${PERL_UNICODE-unset}"'"""
+
+    done = subprocess.run(
+        [str(shutil.which(shell)), "-c", macos_host.timeout_fallback("timeout") + command],
+        check=True,
+        capture_output=True,
+        env={"PATH": str(tmp_path), "PERL5LIB": str(tmp_path), "PERL5OPT": "-MNo::Such -w"},
+        text=True,
+    )
+
+    assert done.stdout == f"{tmp_path} -MNo::Such -w unset\n"
+
+
+@needs_perl
 def test_timeout_fallback_passes_signals_on() -> None:
     program = macos_host._perl(
         macos_host._TIMEOUT, "30", "sh", "-c", shlex.quote("echo; exec sleep 30")

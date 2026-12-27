@@ -308,6 +308,37 @@ async def test_existing_target_is_kept(
     assert list(directory.iterdir()) == []
 
 
+async def test_targets_that_differ_in_case(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: object,
+    sshfs_environment: SSHFSEnvironment,
+    diavlos: Diavlos,
+) -> None:
+    """On a Mac they are one directory, where two mounts couldn't be told apart."""
+    token = uuid.uuid4().hex
+    directory = Path(_target(token))
+    targets = [str(directory), str(directory.with_name(directory.name.upper()))]
+    directory.mkdir()
+    for target in targets:
+        _cleanup(request, diavlos, sshfs_environment, target)
+
+    refused = sys.platform == "darwin"
+    with pytest.raises(SessionSetupError) if refused else contextlib.nullcontext():
+        session = await diavlos.create_session(
+            SessionType.TMUX,
+            session_name=f"diavlos-{token}",
+            workspace="/tmp",
+            mounts=[MountSpec(sshfs_environment.source_path, target) for target in targets],
+            mount_config=sshfs_environment.config,
+        )
+        await session.terminate()
+
+    for target in targets:
+        assert not await support.mount_is_present(sshfs_environment.transport, target)
+    assert list(directory.iterdir()) == []
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
 async def test_staged_mount_point(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,

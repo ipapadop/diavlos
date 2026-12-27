@@ -63,7 +63,7 @@ class RecordingTransport(Transport):
 
     async def run(self, command: str) -> str:
         if command == ASK_MACOS:
-            return "macos\n" if self.macos else ""
+            return "__DIAVLOS_MACOS__\n" if self.macos else "macOS or not, welcome\n"
         self.commands.append(command)
         # A directory in the session root is made only once the root is verified private.
         _, verified, command = command.rpartition(" && mkdir ")

@@ -67,10 +67,17 @@ async def test_late_forward() -> None:
     assert (await _network().connect_late([_forward()]))[0].target == ("172.17.0.2", 80)
 
 
-async def test_late_forward_without_route() -> None:
+async def test_late_forward_on_macos() -> None:
     """The containers of a Mac run in a virtual machine, so the tunnel would get no answer."""
-    with pytest.raises(ForwardSetupError, match="no route"):
-        await _network(answer="yes\n").connect_late([_forward()])
+    with pytest.raises(ForwardSetupError, match="is a Mac"):
+        await _network(answer="__DIAVLOS_MACOS__\n").connect_late([_forward()])
+
+
+async def test_shell_banner_is_not_macos() -> None:
+    """The startup files of a remote shell can print text of their own."""
+    network = _network(answer="Welcome\n")
+
+    assert (await network.connect_late([_forward()]))[0].target == ("172.17.0.2", 80)
 
 
 async def test_reverse_forward() -> None:
@@ -85,7 +92,7 @@ async def test_reverse_forward_on_macos() -> None:
     """The gateway is in the virtual machine, where sshd can't listen."""
     forward = ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 40621, "/run/c")
 
-    (connected,) = await _network(answer="yes\n").connect_reverse([forward])
+    (connected,) = await _network(answer="__DIAVLOS_MACOS__\n").connect_reverse([forward])
 
     assert (connected.remote_host, connected.listen_host) == ("host.docker.internal", "127.0.0.1")
     assert ResolvedReverseForward.from_dict(connected.to_dict()) == connected

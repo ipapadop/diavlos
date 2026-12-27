@@ -22,8 +22,12 @@ HAS_PROC = "[ -r /proc/self/stat ]"
 IS_MACOS = '[ "$(uname -s)" = Darwin ]'
 """Shell test for a host that runs macOS."""
 
-ASK_MACOS = f"if {IS_MACOS}; then echo macos; fi"
-"""Shell command that prints something only on a host that runs macOS."""
+_MACOS_SENTINEL = "__DIAVLOS_MACOS__"
+
+ASK_MACOS = f"if {IS_MACOS}; then echo {_MACOS_SENTINEL}; fi"
+"""Shell command whose output `said_macos` reads."""
+
+_PERL_VARIABLES = ("PERL5LIB", "PERL5OPT", "PERL_UNICODE")
 
 # 310 is getsid. 336 is proc_info, where call 9 is proc_pid_rusage: its version 0 result holds the
 # start of the process at byte 80, in units of a clock that starts at boot and is never set. Only
@@ -68,6 +72,7 @@ and state. `stat_line` renders one as `/proc/<pid>/stat` does, if it can be iden
 
 _TIMEOUT = r"""
 use Time::HiRes;
+$ENV{$1} = $2, shift while $ARGV[0] =~ /^(PERL\w+)=(.*)/s;  # for the command only
 my $seconds = shift; setpgrp; my $pid = fork; defined $pid or exit 125;
 if (!$pid) { exec { $ARGV[0] } @ARGV; exit 127 }
 for my $name (qw(HUP INT TERM)) { $SIG{$name} = sub { $SIG{$name} = "IGNORE"; kill $name, -$$ } }
@@ -177,8 +182,19 @@ print "$_\n" for @sources; exit(@sources ? 0 : 1);
 """
 
 
+def said_macos(output: str) -> bool:
+    """Return whether a host that ran `ASK_MACOS` runs macOS.
+
+    Args:
+        output: The output, which can also have lines that the startup files of the shell print.
+    """
+    return _MACOS_SENTINEL in output.splitlines()
+
+
 def _perl(program: str, *arguments: str) -> str:
     """Render running a Perl program.
+
+    The Perl settings of the user are left out, because they can load modules for another Perl.
 
     Args:
         program: The text of the program.
@@ -187,7 +203,10 @@ def _perl(program: str, *arguments: str) -> str:
     Returns:
         The shell command.
     """
-    return " ".join([PERL, "-e", shlex.quote(program.strip()), "--", *arguments])
+    unset = [word for name in _PERL_VARIABLES for word in ("-u", name)]
+    return " ".join(
+        ["/usr/bin/env", *unset, PERL, "-e", shlex.quote(program.strip()), "--", *arguments]
+    )
 
 
 def timeout_fallback(executable: str) -> str:
@@ -205,7 +224,8 @@ def timeout_fallback(executable: str) -> str:
     """
     if executable != "timeout":
         return ""
-    function = _perl(_TIMEOUT, '"$@"')
+    settings = (f'${{{name}+"{name}=${name}"}}' for name in _PERL_VARIABLES)
+    function = _perl(_TIMEOUT, *settings, '"$@"')
     return f"command -v timeout >/dev/null 2>&1 || timeout() {{ {function}; }}; "
 
 

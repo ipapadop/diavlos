@@ -18,7 +18,7 @@ from diavlos.exceptions import (
     MountRecoveryError,
     MountSetupError,
 )
-from diavlos.macos_host import ASK_MACOS
+from diavlos.macos_host import ASK_MACOS, said_macos
 from diavlos.mount.directories import DirectoryState, MountDirectories
 from diavlos.mount.models import (
     MountHealth,
@@ -995,7 +995,7 @@ class MountManager:
         Raises:
             MountSetupError: If the destination runs macOS.
         """
-        if (await self.transport.run(ASK_MACOS)).strip():
+        if said_macos(await self.transport.run(ASK_MACOS)):
             msg = "A container on a macOS session host can't take SSHFS mounts"
             raise MountSetupError(msg)
 
