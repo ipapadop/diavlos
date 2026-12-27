@@ -68,7 +68,7 @@ Diavlos does not find `tmux` or `dtach`, do one of these on the session host or 
 
 Docker on macOS runs containers in a Linux virtual machine. The regular tests do not cover it,
 because the arm64 runners of GitHub cannot start one. The Docker integration tests that need no
-SSHFS ran once, with Python 3.12 and Colima on macOS 15 (Intel): 24 passed, and one that does not
+SSHFS ran separately, with Python 3.12 and Colima on macOS 15 (Intel): 24 passed, and one that does not
 apply to macOS was skipped.
 
 These limits apply:
