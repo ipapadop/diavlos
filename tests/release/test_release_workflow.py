@@ -38,3 +38,15 @@ def test_release_workflow_contract() -> None:
     assert "path: dist/" not in upload_step
     assert "dist/*.whl" in upload_step
     assert "dist/*.tar.gz" in upload_step
+
+
+def test_unlocked_code_cannot_reach_published_files() -> None:
+    """The smoke test installs unlocked dependencies, so it must not run in the build job."""
+    workflow = (ROOT / ".github/workflows/release.yml").read_text()
+    build, rest = workflow.split("  smoke-test:\n", maxsplit=1)
+    smoke, publish = rest.split("  publish-to-pypi:\n", maxsplit=1)
+
+    assert "uv pip install" not in build
+    assert "uv pip install" in smoke
+    assert "upload-artifact" not in smoke
+    assert "needs: [build-and-verify, smoke-test]" in publish

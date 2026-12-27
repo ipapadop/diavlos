@@ -44,14 +44,6 @@ jobs:
         run: uv build --no-sources
       - name: Check distribution metadata
         run: uv run twine check --strict dist/*
-      - name: Smoke-test the wheel in a clean environment
-        run: |
-          SMOKE_ENV="$(mktemp -d)/venv"
-          uv venv "$SMOKE_ENV" --python 3.11
-          uv pip install --python "$SMOKE_ENV/bin/python" dist/*.whl
-          "$SMOKE_ENV/bin/python" -c "from diavlos import Diavlos; assert Diavlos.__name__ == 'Diavlos'"
-          "$SMOKE_ENV/bin/python" -c "from importlib.resources import files; assert (files('diavlos') / 'py.typed').is_file()"
-          "$SMOKE_ENV/bin/diavlos-cli" --help
       - name: Store validated distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -61,9 +53,35 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
 
-  publish-to-pypi:
+  # A job of its own, because it installs the newest dependencies, which are not locked. They must
+  # not be able to change the files that are published.
+  smoke-test:
     if: startsWith(github.event.release.tag_name, 'v')
     needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.9"
+          enable-cache: false # a poisoned cache could reach the published files
+      - name: Download validated distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package-distributions
+          path: dist/
+      - name: Smoke-test the wheel in a clean environment
+        run: |
+          SMOKE_ENV="$(mktemp -d)/venv"
+          uv venv "$SMOKE_ENV" --python 3.11
+          uv pip install --python "$SMOKE_ENV/bin/python" dist/*.whl
+          "$SMOKE_ENV/bin/python" -c "from diavlos import Diavlos; assert Diavlos.__name__ == 'Diavlos'"
+          "$SMOKE_ENV/bin/python" -c "from importlib.resources import files; assert (files('diavlos') / 'py.typed').is_file()"
+          "$SMOKE_ENV/bin/diavlos-cli" --help
+
+  publish-to-pypi:
+    if: startsWith(github.event.release.tag_name, 'v')
+    needs: [build-and-verify, smoke-test]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
