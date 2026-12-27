@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import re
 import tomllib
 from pathlib import Path
 
@@ -30,10 +31,11 @@ def test_publishable_project_metadata() -> None:
     for version in ("3.11", "3.12", "3.13", "3.14"):
         assert f"Programming Language :: Python :: {version}" in project["classifiers"]
     assert "Operating System :: POSIX" in project["classifiers"]
-    assert document["build-system"] == {
-        "requires": ["uv_build>=0.12.9,<0.13"],
-        "build-backend": "uv_build",
-    }
+    build_system = document["build-system"]
+    assert build_system["build-backend"] == "uv_build"
+    # Dependabot changes the versions, but an upper limit must remain.
+    (requirement,) = build_system["requires"]
+    assert re.fullmatch(r"uv_build>=[\d.]+,<[\d.]+", requirement)
 
 
 def test_metadata_files_exist() -> None:
