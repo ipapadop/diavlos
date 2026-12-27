@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Bug report
+description: Report something that does not work as documented.
+labels: [bug]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: A minimal script or the commands that show the problem.
+      render: python
+    validations:
+      required: true
+  - type: dropdown
+    id: session-type
+    attributes:
+      label: Session type
+      options: [Docker, tmux, dtach, Not session-specific]
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      options: [Local, SSH]
+    validations:
+      required: true
+  - type: input
+    id: diavlos-version
+    attributes:
+      label: Diavlos version
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system, on the caller and the session host
+    validations:
+      required: true
+  - type: input
+    id: tool-versions
+    attributes:
+      label: tmux, dtach, and Docker versions, where relevant
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      render: text

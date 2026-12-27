@@ -1,0 +1,587 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Base class for the backend runtimes that sessions start, inspect, and release.
+
+A `Runtime` operates on registry records, never on a live session object, so an interrupted
+creation can be cleaned up without rebuilding the session that started it.
+"""
+
+import logging
+import shlex
+from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
+from enum import StrEnum
+from typing import Any, ClassVar
+
+from diavlos.concurrency import SETTLE_SECONDS
+from diavlos.exceptions import SessionSetupError
+from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
+from diavlos.mount.models import ResolvedMount
+from diavlos.registry import SessionRegistry
+from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
+from diavlos.registry.schema import validate_stop_timeout
+from diavlos.transport import Transport
+
+logger = logging.getLogger(__name__)
+
+
+def recorded_stop_timeout(data: dict[str, Any]) -> int | None:
+    """Return the stop timeout in seconds from session data, or `None` if it has none.
+
+    Args:
+        data: The session data from the registry record.
+
+    Returns:
+        The recorded timeout in seconds, or `None`.
+
+    Raises:
+        SessionSetupError: If the recorded timeout isn't a non-negative integer.
+    """
+    if "stop_timeout" not in data:
+        return None
+    try:
+        return validate_stop_timeout(data["stop_timeout"])
+    except ValueError as exc:
+        raise SessionSetupError(str(exc)) from exc
+
+
+class RuntimeStatus(StrEnum):
+    """Positively observed runtime presence."""
+
+    PRESENT = "present"
+    ABSENT = "absent"
+
+
+class Runtime(ABC):
+    """Base class that drives one backend's runtime for a single session.
+
+    Attributes:
+        session_type: The name of the session type this runtime backs: a `SessionType`, or the name
+            a custom backend registers with `register_session`.
+        stages_mounts: `True` if the backend has a mount namespace of its own; `False` otherwise. If
+            `True`, each mount is made in the session root, and `acquire` binds it at its target.
+        acquire_grace: The number of seconds a cancelled creation still waits for `acquire()` to
+            end, so that what it started can be found and released, or `None` to wait however long
+            it takes, for a start that nothing can stop.
+        publishes_ports: `True` if the backend has a network of its own; `False` otherwise. If
+            `True`, the runtime makes the port of a forward reachable at a host port, in
+            `bind_forwards`.
+        locator_key: The field naming the runtime inside its ownership record.
+        label: A noun used in error messages, such as `tmux runtime`.
+        executable: The program that drives this backend. Sessions of this backend read it too, so
+            one override in a subclass, or one assignment on the class, points every command at a
+            known path. The session record doesn't hold it, and `probe` and `kill` read it from the
+            class. If it changes while sessions exist, `reconcile()` probes their runtimes through a
+            program that didn't start them.
+        timeout_executable: The program that limits how long an inspection command runs.
+        pgrep_executable: The program that finds processes.
+        pkill_executable: The program that signals processes.
+    """
+
+    session_type: ClassVar[str]
+    stages_mounts: ClassVar[bool] = False
+    publishes_ports: ClassVar[bool] = False
+    acquire_grace: ClassVar[float | None] = SETTLE_SECONDS
+    locator_key: ClassVar[str]
+    label: ClassVar[str]
+    executable: ClassVar[str]
+    timeout_executable: ClassVar[str] = "timeout"
+    pgrep_executable: ClassVar[str] = "pgrep"
+    pkill_executable: ClassVar[str] = "pkill"
+    _runtime_timeout_seconds: ClassVar[int] = 5
+    _child_stop_seconds: ClassVar[int] = 2
+    """Seconds that child processes have to exit on `SIGTERM` if no stop timeout is recorded."""
+    _child_poll_seconds: ClassVar[float] = 0.1
+    _child_kill_seconds: ClassVar[int] = 2
+    """Seconds that child processes get after `SIGKILL` to exit."""
+
+    host: str | None = None
+    """Host the runtime lives on, or `None` for the local machine."""
+
+    def __init__(self, transport: Transport, registry: SessionRegistry) -> None:
+        """Initialize the runtime's execution and persistence dependencies.
+
+        Args:
+            transport: The transport reaching the destination host.
+            registry: The registry holding the session record.
+        """
+        self.transport = transport
+        self.registry = registry
+
+    async def preflight(self) -> None:
+        """Reject a creation that can't succeed, before anything external changes."""
+
+    @property
+    @abstractmethod
+    def locator(self) -> str:
+        """The locator this creation intends to own, known before it starts.
+
+        Returns:
+            The locator, such as a tmux session name or a dtach socket path.
+        """
+
+    def bind_forwards(self, forwards: Sequence[ResolvedForward]) -> list[ResolvedForward]:
+        """Take the forwards this session will own, before the runtime is started.
+
+        Only a backend that must publish a port itself, such as Docker, needs these. For
+        the others, a tunnel carries the forward and the runtime has no part in it.
+
+        Args:
+            forwards: The forwards already resolved to their local ports.
+
+        Returns:
+            The forwards, each pointed at where this runtime makes its port reachable.
+        """
+        return list(forwards)
+
+    async def connect_forwards(self, forwards: Sequence[ResolvedForward]) -> list[ResolvedForward]:
+        """Point the forwards at where the started runtime makes their ports reachable.
+
+        Only a backend that learns this as it starts, such as a Docker host choosing the
+        ports it publishes, changes them.
+
+        Args:
+            forwards: The forwards returned by `bind_forwards`.
+
+        Returns:
+            The forwards, ready to establish.
+        """
+        return list(forwards)
+
+    async def connect_reverse_forwards(
+        self, forwards: Sequence[ResolvedReverseForward]
+    ) -> list[ResolvedReverseForward]:
+        """Point reverse forwards at the address where the started runtime reaches its host.
+
+        Only a backend with a network of its own, such as Docker, changes them. The others
+        reach the session host's loopback address, where a tunnel listens.
+
+        Args:
+            forwards: The reverse forwards resolved for this session.
+
+        Returns:
+            The reverse forwards, ready to establish.
+        """
+        return list(forwards)
+
+    @classmethod
+    async def check_reverse_forward(
+        cls, transport: Transport, forward: ResolvedReverseForward
+    ) -> None:
+        """Confirm the started runtime can reach an opened reverse forward.
+
+        Args:
+            transport: The transport reaching the session's host.
+            forward: A reverse forward, open on the session's host.
+        """
+
+    @property
+    def takes_late_mounts(self) -> bool:
+        """Whether mounts added once the runtime runs need a directory bound at creation.
+
+        Returns:
+            Always `False` in the base class; only a backend with a mount namespace of its own needs
+            one.
+        """
+        return False
+
+    def bind_late_mounts(self, host_directory: str) -> None:
+        """Take the host directory that holds mounts added once the runtime runs.
+
+        Only a backend with a mount namespace of its own, such as Docker, needs this
+        directory. The others see a mount as soon as it is made on the host.
+
+        Args:
+            host_directory: The directory on the destination host, already created.
+        """
+
+    def mark_acquiring(self, handle_id: str) -> None:
+        """Record that acquiring the runtime is about to start.
+
+        Args:
+            handle_id: The owning session handle.
+        """
+        self.persist(self.registry, handle_id, OwnedResource(self.locator, ResourceState.ACQUIRING))
+
+    def activation_payload(self, locator: str) -> dict[str, Any]:
+        """Return the session data recorded when the runtime becomes usable.
+
+        Args:
+            locator: The locator returned by `acquire`.
+
+        Returns:
+            The session-data fields marking the runtime owned.
+        """
+        return self.activation_data() | {
+            "runtime": OwnedResource(locator, ResourceState.OWNED).to_dict(self.locator_key)
+        }
+
+    @abstractmethod
+    def plan(self, handle_id: str) -> dict[str, Any]:
+        """Return complete provisional session data for a new session.
+
+        The data is recorded before any external resource is touched, so it must name
+        everything a later cleanup would need to release.
+
+        Args:
+            handle_id: The preallocated session handle.
+
+        Returns:
+            The session data matching the backend's registry schema.
+        """
+
+    @abstractmethod
+    async def acquire(self, handle_id: str, mounts: Sequence[ResolvedMount]) -> str:
+        """Start the runtime and return its locator.
+
+        Args:
+            handle_id: The owning session handle, already recorded as creating.
+            mounts: The mounts already prepared for this session, for runtimes that must bind them
+                when they start.
+
+        Returns:
+            The locator naming the started runtime.
+        """
+
+    def activation_data(self) -> dict[str, Any]:
+        """Return backend data learned while acquiring, merged in on activation.
+
+        Returns:
+            The session-data fields to record, empty for a runtime that learns nothing.
+        """
+        return {}
+
+    @classmethod
+    async def connect(cls, data: dict[str, Any], transport: Transport) -> Any:
+        """Open the connection a record-level operation needs to reach this backend.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Returns:
+            The connection passed to `probe` and `kill`; the transport by default.
+        """
+        return transport
+
+    @classmethod
+    async def close(cls, connection: Any) -> None:
+        """Release a connection opened by `connect`.
+
+        Args:
+            connection: The connection to close.
+        """
+
+    @classmethod
+    @asynccontextmanager
+    async def connection(cls, data: dict[str, Any], transport: Transport) -> AsyncGenerator[Any]:
+        """Open a connection for the duration of a record-level operation.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Yields:
+            The connection from `connect`, closed when the block exits.
+        """
+        opened = await cls.connect(data, transport)
+        try:
+            yield opened
+        finally:
+            await cls.close(opened)
+
+    @classmethod
+    @abstractmethod
+    async def probe(cls, connection: Any, locator: str) -> RuntimeStatus:
+        """Inspect one runtime without changing it.
+
+        Args:
+            connection: The connection from `connect`.
+            locator: The locator naming the runtime.
+
+        Returns:
+            The observed runtime status.
+        """
+
+    @classmethod
+    @abstractmethod
+    async def kill(cls, connection: Any, locator: str, *, stop_timeout: int | None = None) -> None:
+        """Stop one runtime that was observed to be present.
+
+        The call returns only once the runtime that `probe` matches is gone, so release can
+        then remove what the runtime used. It raises if it can't confirm that.
+
+        Args:
+            connection: The connection from `connect`.
+            locator: The locator naming the runtime.
+            stop_timeout: The recorded number of seconds the runtime has to exit before it is
+                forcibly killed; `None` for the backend's default. A backend that kills at once
+                ignores it.
+        """
+
+    @classmethod
+    def recorded_locator(cls, data: dict[str, Any]) -> str:
+        """Return the locator that names the runtime in session data.
+
+        Args:
+            data: The session data from the registry record.
+
+        Returns:
+            The locator `probe` and `kill` take.
+        """
+        return str(data[cls.locator_key])
+
+    @classmethod
+    async def status(cls, data: dict[str, Any], transport: Transport) -> RuntimeStatus:
+        """Inspect the runtime described by registry data.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Returns:
+            The observed runtime status.
+
+        Raises:
+            SessionSetupError: If the probe raises a `ValueError` or `KeyError`. A caller takes
+                those for unusable data, which `Diavlos.reconcile()` releases.
+        """
+        locator = cls.recorded_locator(data)
+        async with cls.connection(data, transport) as connection:
+            try:
+                return await cls.probe(connection, locator)
+            except (ValueError, KeyError) as exc:
+                msg = f"Could not inspect {cls.label} {locator!r}"
+                raise SessionSetupError(msg) from exc
+
+    @classmethod
+    async def release(
+        cls,
+        transport: Transport,
+        registry: SessionRegistry,
+        handle_id: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Idempotently release the runtime recorded for a session.
+
+        Only a runtime that the record shows as acquiring or owned is stopped. Data without
+        a `runtime` field counts as owned. The registry record, if there is one, is then
+        marked released, so a repeated release does nothing.
+
+        Args:
+            transport: The transport reaching the destination host.
+            registry: The registry holding the session record.
+            handle_id: The owning session handle.
+            data: The session data from the registry record.
+
+        Raises:
+            SessionSetupError: If the recorded ownership metadata or stop timeout is malformed, or
+                the runtime can't be inspected.
+        """
+        runtime = cls._recorded_runtime(data)
+        if runtime.state is ResourceState.RELEASED:
+            return
+        if runtime.needs_release:
+            stop_timeout = recorded_stop_timeout(data)
+            async with cls.connection(data, transport) as connection:
+                if await cls.probe(connection, runtime.locator) is RuntimeStatus.PRESENT:
+                    logger.debug(
+                        "Stopping %s %r of session %r", cls.label, runtime.locator, handle_id
+                    )
+                    await cls.kill(connection, runtime.locator, stop_timeout=stop_timeout)
+                else:
+                    logger.debug(
+                        "The %s %r of session %r is already gone",
+                        cls.label,
+                        runtime.locator,
+                        handle_id,
+                    )
+        cls.persist(registry, handle_id, runtime.released())
+
+    @classmethod
+    def _recorded_runtime(cls, data: dict[str, Any]) -> OwnedResource:
+        """Return the runtime in session data, which counts as owned without a `runtime` field.
+
+        Args:
+            data: The session data from the registry record.
+
+        Raises:
+            SessionSetupError: If the recorded ownership metadata is malformed.
+        """
+        raw = data.get("runtime")
+        if raw is None:
+            return OwnedResource(cls.recorded_locator(data), ResourceState.OWNED)
+        return parse_owned_resource(raw, cls.locator_key, cls.label)
+
+    @classmethod
+    def own_processes_command(cls, pattern: str) -> str:
+        """Build a bounded command that prints the ID of each matching process of this user.
+
+        Every local user can see a command line in the process list, and start a process whose
+        command line matches the same pattern. Such a process must not count, or it would look
+        like a runtime that no release can end. The user is read from `/proc`, because the
+        `pgrep` of BusyBox can't select by user.
+
+        Args:
+            pattern: An extended regular expression for the whole command line. It must not match
+                itself, because the shell that runs the command carries it.
+
+        Returns:
+            A command that exits 0 if a process matches, 1 if none does, and any other status if the
+            lookup failed. It starts with `(`, so put a space after `$(`.
+        """
+        return (
+            # Without `/proc`, a running process would look absent.
+            "( [ -r /proc/self/status ] && own_uid=$(id -u) || exit 125; "
+            f"own_found=$({shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
+            f"{shlex.quote(cls.pgrep_executable)} -f -- {shlex.quote(pattern)}) || exit $?; "
+            'printf "%s\\n" "$own_found" | { own_rc=1; while read -r own_pid; do '
+            'if grep -qs "^Uid:[[:space:]]*${own_uid}[[:space:]]" "/proc/$own_pid/status"; '
+            'then echo "$own_pid"; own_rc=0; '
+            # A failed check of a process that still runs must not make it look absent.
+            'elif [ "$?" -ne 1 ] && [ -e "/proc/$own_pid" ]; then exit 125; fi; done; '
+            'exit "$own_rc"; } )'
+        )
+
+    @classmethod
+    def signal_command(cls, pattern: str, name: str) -> str:
+        """Build a command that signals each matching process of this user.
+
+        `pkill` isn't used, because as root it would also signal the processes of other users.
+
+        Args:
+            pattern: The pattern, as for `own_processes_command`.
+            name: The name of the signal, such as `TERM`.
+
+        Returns:
+            Shell statements that exit the shell with an error if the lookup or a signal fails. That
+            no process matches, or that one has exited meanwhile, isn't an error.
+        """
+        return (
+            f"signal_pids=$( {cls.own_processes_command(pattern)} ); signal_rc=$?; "
+            'if [ "$signal_rc" -gt 1 ]; then exit "$signal_rc"; fi; '
+            'printf "%s\\n" "$signal_pids" | while read -r signal_pid; do '
+            f'[ -z "$signal_pid" ] || kill -s {name} "$signal_pid" || '
+            '[ ! -e "/proc/$signal_pid" ] || exit 1; done || exit $?'
+        )
+
+    @classmethod
+    async def process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
+        """Return the IDs of the POSIX sessions that the runtime's processes belong to.
+
+        A process keeps its session ID after the runtime ends, so `kill_process_sessions`
+        can still find it. The runtime must be running, because only it leads to the IDs.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Returns:
+            The session IDs; empty if the session doesn't own a running runtime, or if stopping it
+            stops every process in it, as removing a container does.
+
+        Raises:
+            SessionSetupError: If the recorded ownership metadata is malformed; nothing runs.
+            TransportError: If the processes can't be looked up.
+        """
+        if not cls._recorded_runtime(data).needs_release:
+            return []
+        return await cls._find_process_sessions(data, transport)
+
+    @classmethod
+    async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
+        """Look up the session IDs for `process_sessions`; none by default.
+
+        Args:
+            data: The session data naming a runtime that the session may own.
+            transport: The transport reaching the destination host.
+
+        Returns:
+            The session IDs.
+        """
+        return []
+
+    @classmethod
+    async def kill_process_sessions(
+        cls, transport: Transport, session_ids: Sequence[int], stop_timeout: int | None = None
+    ) -> None:
+        """Kill every process left in some POSIX sessions, and wait until all have exited.
+
+        The processes are sent `SIGTERM`, then `SIGKILL` if any still runs `stop_timeout`
+        seconds later.
+
+        Args:
+            transport: The transport reaching the destination host.
+            session_ids: The IDs from `process_sessions`. If empty, nothing runs.
+            stop_timeout: The number of seconds the processes have to exit on `SIGTERM`; `None` for
+                `_child_stop_seconds`.
+
+        Raises:
+            TransportError: If a process survives `SIGKILL`, or a signal or probe fails.
+        """
+        if not session_ids:
+            return
+        stop_seconds = cls._child_stop_seconds if stop_timeout is None else stop_timeout
+        sessions = " ".join(map(str, session_ids))
+        bounded = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
+        survived = shlex.quote(f"child processes in sessions {sessions} survived SIGKILL")
+
+        # Elapsed time, not a count of polls, because each poll takes time of its own. It is
+        # in hundredths of a second since the host booted, which no change of its clock moves.
+        now = (
+            "{ read -r child_up child_rest </proc/uptime || exit 1; "
+            'child_now="${child_up%.*}${child_up#*.}"; }'
+        )
+
+        # A process that has ended but wasn't reaped still counts for `pgrep`. On a host whose
+        # init reaps nothing, as in some containers, it stays forever.
+        any_running = (
+            'printf "%s\\n" "$child_pids" | ( while read -r child_pid; do '
+            '{ read -r child_stat <"/proc/$child_pid/stat"; } 2>/dev/null || continue; '
+            'case "${child_stat##*\\) }" in Z*|X*) ;; *) exit 0 ;; esac; done; exit 1 )'
+        )
+
+        def signal_and_wait(signal: str, seconds: int) -> str:
+            """Render sending one signal, then exiting 0 once no process is left in time."""
+            return (
+                f"for child_sid in {sessions}; do "
+                f'{bounded} {shlex.quote(cls.pkill_executable)} -{signal} -s "$child_sid"; '
+                'child_rc=$?; if [ "$child_rc" -gt 1 ]; then exit "$child_rc"; fi; done; '
+                f"{now}; child_end=$((child_now + {seconds * 100})); while :; do child_left=0; "
+                f"for child_sid in {sessions}; do "
+                f'child_pids=$({bounded} {shlex.quote(cls.pgrep_executable)} -s "$child_sid"); '
+                'child_rc=$?; if [ "$child_rc" -gt 1 ]; then exit "$child_rc"; fi; '
+                f'if [ "$child_rc" -eq 0 ] && {{ {any_running}; }}; then child_left=1; fi; done; '
+                'if [ "$child_left" -eq 0 ]; then exit 0; fi; '
+                f'{now}; if [ "$child_now" -ge "$child_end" ]; then break; fi; '
+                f"sleep {cls._child_poll_seconds}; done"
+            )
+
+        # One ID for each call: BusyBox rejects a list, with the status that means no match.
+        await transport.run(
+            f"{signal_and_wait('TERM', stop_seconds)}; "
+            f"{signal_and_wait('KILL', cls._child_kill_seconds)}; "
+            f"printf '%s\\n' {survived} >&2; exit 1"
+        )
+
+    async def release_own(self, handle_id: str, data: dict[str, Any]) -> None:
+        """Release the runtime this instance was creating, reusing its own connection.
+
+        Args:
+            handle_id: The owning session handle.
+            data: The session data from the registry record.
+        """
+        await type(self).release(self.transport, self.registry, handle_id, data)
+
+    @classmethod
+    def persist(cls, registry: SessionRegistry, handle_id: str, resource: OwnedResource) -> None:
+        """Record the runtime's ownership state, if the session has a registry record.
+
+        Args:
+            registry: The registry holding the session record.
+            handle_id: The owning session handle.
+            resource: The runtime locator and the state it reached.
+        """
+        if registry.get_session(handle_id) is None:
+            return
+        registry.update_session_data(handle_id, {"runtime": resource.to_dict(cls.locator_key)})

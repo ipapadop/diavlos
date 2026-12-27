@@ -1,0 +1,494 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Collecting command results from a session that only accepts a line of shell.
+
+tmux and dtach hand a line of text to a shell that is already running. Neither gives the
+caller an exit code or a place to read output from, so both backends run a command in the
+same way:
+
+1. Diavlos writes the command text to a script file in a spool directory of its own.
+2. The session shell sources that script with its output redirected into the directory, and with
+   an empty input.
+3. The caller polls for the exit-code file, which the wrapper line writes last.
+
+Sourcing rather than executing the script keeps the command in the session's own shell, so
+a `cd` or an export it performs outlives it, exactly as it would for a typed command. A
+command given a directory or environment of its own runs in a subshell of that shell instead.
+
+The input is empty because the shell reads its next line from the same terminal: a command that
+asks for input would otherwise take the next command as its answer.
+"""
+
+import asyncio
+import base64
+import shlex
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from diavlos.command import CommandResult
+from diavlos.concurrency import settled, within
+from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
+from diavlos.private_directory import private_directory_command
+from diavlos.session_root import SPOOL_DIRECTORY, session_root_path
+from diavlos.transport import Transport
+
+LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
+"""Seconds between checks that the session a wait depends on still exists.
+
+Module scope because the tests patch it to drive the liveness path without waiting.
+"""
+
+MINIMUM_CALL_SECONDS = 5.0
+"""Time that a call to the host gets, even if less of the caller's timeout is left.
+
+A wait ends with one last look at the result, which needs time for a round trip.
+"""
+
+
+def call_limit(deadline: float | None) -> float | None:
+    """Return how long one call to the host may take.
+
+    Args:
+        deadline: The `time.monotonic()` value at which the wait ends, or `None` if it has no end.
+
+    Returns:
+        The number of seconds, or `None` for no limit.
+    """
+    return None if deadline is None else max(deadline - time.monotonic(), MINIMUM_CALL_SECONDS)
+
+
+def spool_root(handle_id: str) -> PurePosixPath:
+    """Return the directory a session spools its command results through.
+
+    `private_directory_command` creates it and refuses a root another user could control.
+
+    Args:
+        handle_id: The unique handle identifier for the session.
+
+    Returns:
+        `<session root>/exec`.
+
+    Raises:
+        RegistryDataError: If the handle isn't a safe path component.
+    """
+    return session_root_path(handle_id) / SPOOL_DIRECTORY
+
+
+@dataclass(frozen=True, slots=True)
+class SpoolPaths:
+    """The files one spooled command writes and the poller reads back.
+
+    A job has the same files, and those that `JobPaths` adds.
+
+    Attributes:
+        directory: The directory this command owns.
+        root: The fixed root in `/tmp` that must be private before `directory` is made.
+    """
+
+    directory: PurePosixPath
+    root: PurePosixPath
+
+    @property
+    def script(self) -> str:
+        """The file holding the command text.
+
+        Returns:
+            The script path.
+        """
+        return str(self.directory / "cmd")
+
+    @property
+    def scope(self) -> str:
+        """The file holding the subshell that sources the script, if the command has a scope.
+
+        Returns:
+            The scope path.
+        """
+        return str(self.directory / "scope")
+
+    @property
+    def stdout(self) -> str:
+        """The file the command's standard output is redirected to.
+
+        Returns:
+            The stdout path.
+        """
+        return str(self.directory / "out")
+
+    @property
+    def stderr(self) -> str:
+        """The file the command's standard error is redirected to.
+
+        Returns:
+            The stderr path.
+        """
+        return str(self.directory / "err")
+
+    @property
+    def exit_code(self) -> str:
+        """The file the wrapper writes the exit code to, last and atomically.
+
+        Returns:
+            The exit-code path.
+        """
+        return str(self.directory / "rc")
+
+    @property
+    def partial_exit_code(self) -> str:
+        """The file the exit code is written to before being moved into place.
+
+        Returns:
+            The partial exit-code path.
+        """
+        return str(self.directory / "rc.part")
+
+
+def _wrapper_line(paths: SpoolPaths, script: str) -> str:
+    """Render the line that sources a script and records its exit code.
+
+    The exit code is written to a temporary name and moved into place, so a poller
+    that reads the file never sees a half-written code. The redirections use `>|`
+    because the spool files already exist, and a shell with `noclobber` set refuses
+    `>` onto an existing file. The line starts with a space, which keeps it out of the history of
+    a shell that ignores such lines, as bash does with `HISTCONTROL=ignorespace`.
+
+    Args:
+        paths: The spool files of the command.
+        script: The spool file to source.
+
+    Returns:
+        The shell line.
+    """
+    return (
+        f" . {shlex.quote(script)} < /dev/null "
+        f">| {shlex.quote(paths.stdout)} 2>| {shlex.quote(paths.stderr)}; "
+        f"printf '%s' $? >| {shlex.quote(paths.partial_exit_code)}; "
+        f"mv -- {shlex.quote(paths.partial_exit_code)} {shlex.quote(paths.exit_code)}"
+    )
+
+
+async def run_spooled(
+    transport: Transport,
+    send: Callable[[str], Awaitable[None]],
+    *,
+    handle_id: str,
+    command: str,
+    cwd: str | None = None,
+    env: Mapping[str, str] | None = None,
+    timeout: float | None = None,
+    is_alive: Callable[[], Awaitable[bool]] | None = None,
+    setup_guard: AbstractAsyncContextManager[object] | None = None,
+) -> CommandResult:
+    """Run one command in a line-oriented session and wait for its result.
+
+    The session's own shell sources the command, so what it changes, such as the working
+    directory or an exported variable, is still in effect for the next command. For the same
+    reason, a command ending in `exit` ends the session, exactly as typing it would. With
+    `cwd` or `env`, a subshell runs the command, and neither is true.
+
+    Args:
+        transport: The transport reaching the destination host.
+        send: A callback handing one line of shell to the session's shell.
+        handle_id: The unique handle identifier for the session.
+        command: The command to run.
+        cwd: The absolute path of the directory to run the command in.
+        env: The environment variables to set for the command, with valid names.
+        timeout: The number of seconds to wait for the command to finish, or `None` to wait
+            indefinitely. A host that doesn't answer can take `MINIMUM_CALL_SECONDS` more.
+        is_alive: An optional check for whether the session can still answer. A wait with no timeout
+            is otherwise unbounded when the command ends the session's shell.
+        setup_guard: An optional context held only while the spool is created, which also creates
+            the session root if it is absent. An error it raises on entry stops the command before
+            anything is created.
+
+    Returns:
+        The command's exit code and captured output.
+
+    Raises:
+        SessionTimeoutError: If the command doesn't finish, or the host doesn't answer, before
+            `timeout` elapses. It keeps running, unless the session didn't take it in that time,
+            and its spool directory is left for `terminate()` to sweep.
+        SessionExecutionError: If the session ends before reporting, or if the recorded exit code
+            can't be read as an integer.
+        TransportError: If the spool can't be written, or the result can't be read in full. Output
+            that wasn't read is left in the spool directory.
+    """
+    token = uuid.uuid4().hex
+    paths = SpoolPaths(spool_root(handle_id) / token, session_root_path(handle_id))
+    sentinel = f"__DIAVLOS_EXEC_{token}__"
+
+    scope = scope_script(paths.script, cwd, env)
+
+    # Started before the guard, because waiting to enter it counts against the timeout.
+    deadline = None if timeout is None else time.monotonic() + timeout
+    async with setup_guard if setup_guard is not None else nullcontext():
+        # Ended before a cancellation frees the guard: a release could otherwise remove
+        # the session root before this command makes the directory in it again.
+        write = transport.run(_write_script_command(paths, command, scope, token))
+        try:
+            await settled(within(write, call_limit(deadline)))
+        except TimeoutError:
+            msg = (
+                f"The session host did not answer within {timeout} seconds, "
+                f"so the command was not started: {command}"
+            )
+            raise SessionTimeoutError(msg) from None
+    # Outside the guard, because a write to a dtach FIFO can block.
+    line = _wrapper_line(paths, paths.script if scope is None else paths.scope)
+    await send_in_time(
+        send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
+    )
+    try:
+        return await _wait_for_result(
+            transport, paths, sentinel, command, deadline=deadline, is_alive=is_alive
+        )
+    except TimeoutError:
+        msg = f"Command did not finish within {timeout} seconds: {command}"
+        raise SessionTimeoutError(msg) from None
+
+
+async def _wait_for_result(
+    transport: Transport,
+    paths: SpoolPaths,
+    sentinel: str,
+    command: str,
+    *,
+    deadline: float | None,
+    is_alive: Callable[[], Awaitable[bool]] | None,
+) -> CommandResult:
+    """Poll for the result of a command that the session has taken.
+
+    Args:
+        transport: The transport reaching the destination host.
+        paths: The spool files of the command.
+        sentinel: The per-command marker separating the three fields.
+        command: The command being waited on.
+        deadline: The `time.monotonic()` value to wait until, or `None` to wait indefinitely.
+        is_alive: An optional check for whether the session can still answer.
+
+    Returns:
+        The command's exit code and captured output.
+
+    Raises:
+        TimeoutError: If there is no result by `deadline`.
+        SessionExecutionError: If the session ends before reporting, or if the recorded exit code
+            can't be read as an integer.
+        TransportError: If the result can't be read in full.
+    """
+
+    async def collect() -> CommandResult | None:
+        return await within(_collect(transport, paths, sentinel, command), call_limit(deadline))
+
+    min_poll_interval_seconds = 0.05  # gap between the first two polls
+    max_poll_interval_seconds = 1.0  # longest gap between two polls, reached by doubling
+    interval = min_poll_interval_seconds
+    next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
+    while True:
+        result = await collect()
+        if result is not None:
+            return result
+
+        if is_alive is not None and time.monotonic() >= next_liveness_check:
+            if not await within(is_alive(), call_limit(deadline)):
+                # The command may have reported just as the session ended, so look once
+                # more before calling its outcome unknown.
+                result = await collect()
+                if result is not None:
+                    return result
+                msg = (
+                    "Session ended before reporting the outcome of the command; whether "
+                    f"it completed is unknown: {command}"
+                )
+                raise SessionExecutionError(msg)
+            next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
+
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError
+        await asyncio.sleep(interval if remaining is None else min(interval, remaining))
+        interval = min(interval * 2, max_poll_interval_seconds)
+
+
+async def send_in_time(
+    sending: Awaitable[None],
+    what: str,
+    is_alive: Callable[[], Awaitable[bool]] | None,
+    *,
+    timeout: float | None = None,
+    deadline: float | None = None,
+) -> None:
+    """Wait until the session has taken a line, but not for one that can't take it any more.
+
+    Opening a dtach FIFO blocks while nothing reads it, as after the session has ended, and a
+    write blocks while the FIFO is full.
+
+    Args:
+        sending: The call that hands over the line. It is cancelled if this one gives up.
+        what: What the line runs, for the error.
+        is_alive: An optional check for whether the session can still answer.
+        timeout: The number of seconds that `deadline` allowed, for the error.
+        deadline: The `time.monotonic()` value to wait until, or `None` to wait for as long as the
+            session can answer.
+
+    Raises:
+        SessionTimeoutError: If the session doesn't take the line before `deadline`.
+        SessionExecutionError: If the session ends before it takes the line.
+    """
+    task = asyncio.ensure_future(sending)
+    try:
+        while True:
+            pause = LIVENESS_CHECK_INTERVAL_SECONDS
+            if deadline is not None:
+                pause = min(pause, max(deadline - time.monotonic(), 0))
+            await asyncio.wait([task], timeout=pause)
+            if task.done():
+                task.result()
+                return
+            alive = True
+            late = deadline is not None and time.monotonic() >= deadline
+            if not late and is_alive is not None:
+                try:
+                    alive = await within(is_alive(), call_limit(deadline))
+                except TimeoutError:
+                    late = True
+            if late:
+                msg = (
+                    f"Session did not take a line within {timeout} seconds, "
+                    f"so it may never run {what}"
+                )
+                raise SessionTimeoutError(msg)
+            if not alive and not task.done():
+                msg = f"Session ended before it took {what}"
+                raise SessionExecutionError(msg)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait([task])
+
+
+def scope_script(script: str, cwd: str | None, env: Mapping[str, str] | None) -> str | None:
+    """Return the script that runs the command in a directory and environment of its own.
+
+    It sources the command from its own file, so the shell reads the command line by line, as it
+    does without a scope: an alias or shell option set on one line applies to the next.
+
+    Args:
+        script: The file holding the command.
+        cwd: The absolute path of the directory to run the command in, or `None`.
+        env: The environment variables to set for the command, or `None`.
+
+    Returns:
+        A subshell that runs the command once the directory and environment are set, or `None` if
+        neither was given.
+    """
+    if cwd is None and env is None:
+        return None
+    # The user's shell may alias `cd`, or print from a function or hook that wraps it.
+    setup = [] if cwd is None else [f"\\cd {shlex.quote(cwd)} >/dev/null || exit"]
+    setup += [f"export {name}={shlex.quote(value)} || exit" for name, value in (env or {}).items()]
+    return "\n".join(["(", *setup, f". {shlex.quote(script)}", ")"])
+
+
+def _write_script_command(paths: SpoolPaths, command: str, scope: str | None, token: str) -> str:
+    """Build the command creating the spool directory and the script to source.
+
+    Args:
+        paths: The spool files for this command.
+        command: The command text to store.
+        scope: The text of the scope script, or `None` if the command has none.
+        token: The per-command token the heredoc delimiter is derived from.
+
+    Returns:
+        The shell command creating the spool directory and scripts.
+    """
+    scripts = {paths.script: command}
+    if scope is not None:
+        scripts[paths.scope] = scope
+    outputs = (paths.stdout, paths.stderr, paths.partial_exit_code)
+    return write_files_command(paths.directory, paths.root, outputs, scripts, token)
+
+
+def write_files_command(
+    directory: PurePosixPath,
+    root: PurePosixPath,
+    outputs: Iterable[str],
+    scripts: Mapping[str, str],
+    token: str,
+) -> str:
+    """Build the command creating a private directory with empty output files and scripts.
+
+    Writing a command to a file keeps its text off the line the session shell is handed,
+    so Diavlos doesn't have to quote the command for that line. Every file is
+    created here with mode 0600, since the session shell that later redirects into them
+    runs under the user's own umask, and a redirection keeps an existing file's mode.
+
+    Args:
+        directory: The directory to create.
+        root: The fixed root that must be private before `directory` is made.
+        outputs: The files to create empty.
+        scripts: The text of each script, by its path.
+        token: The unique token the heredoc delimiter is derived from.
+
+    Returns:
+        The shell command creating the directory and its files.
+    """
+    delimiter = f"DIAVLOS_SCRIPT_{token}"
+    return (
+        f"{private_directory_command(directory, root=root)}"
+        + "".join(f" && : > {shlex.quote(path)}" for path in outputs)
+        + "".join(f" && cat > {shlex.quote(path)} <<'{delimiter}'" for path in scripts)
+        + "".join(f"\n{text}\n{delimiter}" for text in scripts.values())
+        + "\n"
+    )
+
+
+async def _collect(
+    transport: Transport, paths: SpoolPaths, sentinel: str, command: str
+) -> CommandResult | None:
+    """Return the command's result if it has finished, clearing its spool directory.
+
+    Polling, reading, and removing are one command, so a finished command costs a single
+    round trip. The output is read as base64, because a transport decodes what a command prints and
+    turns each line ending into a line feed. The directory is removed only once its output was
+    read in full, and a failure to remove it is ignored: `terminate()` sweeps it.
+
+    Args:
+        transport: The transport reaching the destination host.
+        paths: The spool files for this command.
+        sentinel: The per-command marker separating the three fields.
+        command: The command being waited on.
+
+    Returns:
+        The result, or `None` if the command is still running.
+
+    Raises:
+        SessionExecutionError: If the recorded exit code can't be read as an integer.
+        TransportError: If any of the three files can't be read in full; the directory is kept.
+    """
+    quoted_sentinel = shlex.quote(sentinel)
+    collect_command = (
+        f"if [ -f {shlex.quote(paths.exit_code)} ]; then "
+        f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
+        f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stdout)} && "
+        f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stderr)} "
+        f"&& {{ rm -rf -- {shlex.quote(str(paths.directory))} 2>/dev/null || :; }}; fi"
+    )
+    output = await transport.run(collect_command)
+    if not output.startswith(sentinel):
+        return None
+
+    _, raw_exit_code, stdout, stderr = output.split(sentinel, 3)
+    try:
+        exit_code = int(raw_exit_code.strip())
+    except ValueError as exc:
+        msg = f"Session recorded an unreadable exit code {raw_exit_code!r}"
+        raise SessionExecutionError(msg) from exc
+    return CommandResult(command, exit_code, _decoded(stdout), _decoded(stderr))
+
+
+def _decoded(output: str) -> str:
+    """Return the text that a command printed, from its base64 form."""
+    return base64.b64decode(output).decode(errors="replace")

@@ -1,0 +1,659 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for collecting command results from a line-oriented session."""
+
+import asyncio
+import base64
+import os
+import re
+import shutil
+import stat
+import subprocess
+import uuid
+from pathlib import Path, PurePosixPath
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from diavlos.command import Command, CommandResult
+from diavlos.exceptions import (
+    RegistryDataError,
+    SessionExecutionError,
+    SessionTimeoutError,
+    TransportError,
+)
+from diavlos.private_directory import private_directory_command
+from diavlos.session.spool import run_spooled, spool_root
+from diavlos.transport import LocalTransport, Transport
+
+SENTINEL_PATTERN = re.compile(r"__DIAVLOS_EXEC_[0-9a-f]{32}__")
+
+
+class FakeSpoolTransport(Transport):
+    """Transport that answers polls the way a session shell eventually would."""
+
+    def __init__(
+        self,
+        *,
+        exit_code: str = "0",
+        stdout: str = "",
+        stderr: str = "",
+        pending_polls: int = 0,
+    ) -> None:
+        self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+        self.pending_polls = pending_polls
+        self.commands: list[str] = []
+        self.lines: list[str] = []
+        self.polls = 0
+
+    async def send(self, line: str) -> None:
+        self.lines.append(line)
+
+    async def run(self, command: str | Command) -> str:
+        rendered = command.render() if isinstance(command, Command) else command
+        self.commands.append(rendered)
+        if not rendered.startswith("if [ -f "):
+            return ""
+        self.polls += 1
+        if self.polls <= self.pending_polls:
+            return ""
+        match = SENTINEL_PATTERN.search(rendered)
+        assert match is not None
+        sentinel = match.group()
+        stdout, stderr = (
+            base64.b64encode(text.encode()).decode() for text in (self.stdout, self.stderr)
+        )
+        return f"{sentinel}{self.exit_code}{sentinel}{stdout}{sentinel}{stderr}"
+
+    async def interactive(self, command: str | Command) -> None:
+        raise NotImplementedError
+
+    async def push(self, local_path: str | os.PathLike[str], remote_path: str) -> None:
+        raise NotImplementedError
+
+    async def pull(self, remote_path: str, local_path: str | os.PathLike[str]) -> None:
+        raise NotImplementedError
+
+
+def test_spool_root_is_in_the_session_root() -> None:
+    assert str(spool_root("abc")) == "/tmp/diavlos-session-abc/exec"
+
+
+async def test_result_fields() -> None:
+    transport = FakeSpoolTransport(exit_code="3", stdout="out\n", stderr="err\n")
+
+    result = await run_spooled(
+        transport, transport.send, handle_id="handle", command="do-something"
+    )
+
+    assert result.command == "do-something"
+    assert result.exit_code == 3
+    assert result.stdout == "out\n"
+    assert result.stderr == "err\n"
+    assert result.ok is False
+
+
+async def test_script_is_verbatim(monkeypatch) -> None:
+    """`run_spooled` writes the command to a script verbatim."""
+    monkeypatch.setattr("uuid.uuid4", lambda: uuid.UUID(int=0))
+    transport = FakeSpoolTransport()
+    command = "printf '%s\\n' \"$HOME\" | grep -c . # a $tricky 'line'"
+
+    await run_spooled(transport, transport.send, handle_id="handle", command=command)
+
+    heredoc = transport.commands[0]
+    assert f"\n{command}\n" in heredoc
+    root = PurePosixPath("/tmp/diavlos-session-handle")
+    directory = root / "exec" / ("0" * 32)
+    assert heredoc.startswith(private_directory_command(directory, root=root))
+
+
+async def test_sends_one_line() -> None:
+    transport = FakeSpoolTransport()
+
+    await run_spooled(transport, transport.send, handle_id="handle", command="true")
+
+    assert len(transport.lines) == 1
+    line = transport.lines[0]
+    assert "\n" not in line
+    assert line.startswith(" . /tmp/diavlos-session-handle/exec/")
+    directory = line.removeprefix(" . ").split("/cmd", 1)[0]
+    assert line == (
+        f" . {directory}/cmd < /dev/null >| {directory}/out 2>| {directory}/err; "
+        f"printf '%s' $? >| {directory}/rc.part; "
+        f"mv -- {directory}/rc.part {directory}/rc"
+    )
+
+
+async def test_exit_code_is_atomic() -> None:
+    """`run_spooled` moves the exit code into place atomically."""
+    transport = FakeSpoolTransport()
+
+    await run_spooled(transport, transport.send, handle_id="handle", command="true")
+
+    line = transport.lines[0]
+    assert "printf '%s' $? >| " in line
+    assert "; mv -- " in line
+    assert line.index("rc.part") < line.rindex("/rc")
+
+
+async def test_polls_until_done() -> None:
+    transport = FakeSpoolTransport(pending_polls=2)
+
+    result = await run_spooled(transport, transport.send, handle_id="handle", command="slow")
+
+    assert transport.polls == 3
+    assert result.exit_code == 0
+
+
+async def test_collected_spool_is_removed(local_session_root) -> None:
+    """`run_spooled` removes the spool directory it collected."""
+    await run_spooled(LocalTransport(), _shell_line, handle_id="handle", command="true")
+
+    assert list(Path(f"{local_session_root}handle/exec").iterdir()) == []
+
+
+async def test_one_round_trip() -> None:
+    """`run_spooled` collects a finished command in one round trip."""
+    transport = FakeSpoolTransport()
+
+    await run_spooled(transport, transport.send, handle_id="handle", command="true")
+
+    # One command writes the script, and one reads the outcome and removes the spool.
+    assert len(transport.commands) == 2
+
+
+async def test_non_text_output(local_session_root) -> None:
+    result = await run_spooled(
+        LocalTransport(), _shell_line, handle_id="handle", command=r"printf 'a\377b'"
+    )
+
+    assert result.stdout == "a\N{REPLACEMENT CHARACTER}b"
+
+
+async def test_line_endings_are_kept(local_session_root) -> None:
+    """A transport decodes what a command prints, which rewrites a carriage return."""
+    result = await run_spooled(
+        LocalTransport(),
+        _shell_line,
+        handle_id="handle",
+        command=r"printf 'a\r\nb\rc'; printf 'd\r\n' >&2",
+    )
+
+    assert (result.stdout, result.stderr) == ("a\r\nb\rc", "d\r\n")
+
+
+async def test_failed_spool_removal(local_session_root) -> None:
+    spool = Path(f"{local_session_root}handle/exec")
+
+    async def send(line: str) -> None:
+        await _shell_line(line)
+        spool.chmod(0o500)
+
+    try:
+        result = await run_spooled(LocalTransport(), send, handle_id="handle", command="printf ok")
+    finally:
+        spool.chmod(0o700)
+
+    assert (result.exit_code, result.stdout) == (0, "ok")
+
+
+@pytest.mark.parametrize("name", ["rc", "out", "err"])
+async def test_unreadable_file_keeps_spool(local_session_root, name: str) -> None:
+    """Output that was not read in full is neither reported as complete nor deleted."""
+    spool = Path(f"{local_session_root}handle/exec")
+
+    async def send(line: str) -> None:
+        """Run the line, then make one file unreadable."""
+        await _shell_line(line)
+        (directory,) = spool.iterdir()
+        (directory / name).chmod(0o000)
+
+    with pytest.raises(TransportError):
+        await run_spooled(LocalTransport(), send, handle_id="handle", command="printf ok")
+
+    (directory,) = spool.iterdir()
+    assert {path.name for path in directory.iterdir()} == {"cmd", "out", "err", "rc"}
+
+
+async def test_timeout_keeps_spool() -> None:
+    transport = FakeSpoolTransport(pending_polls=1_000)
+
+    with pytest.raises(SessionTimeoutError, match="did not finish within"):
+        await run_spooled(
+            transport,
+            transport.send,
+            handle_id="handle",
+            command="forever",
+            timeout=0.01,
+        )
+
+    # Only the poll removes the spool, and only once the exit code exists.
+    assert all(command.startswith("if [ -f ") for command in transport.commands[1:])
+
+
+async def _blocked_send(_line: str) -> None:
+    """A line that the session never takes, such as one for a FIFO that nothing reads."""
+    await asyncio.Event().wait()
+
+
+async def test_send_timeout() -> None:
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match=r"did not take a line within 0\.01 seconds"):
+            await run_spooled(
+                FakeSpoolTransport(),
+                _blocked_send,
+                handle_id="handle",
+                command="true",
+                timeout=0.01,
+                is_alive=AsyncMock(return_value=True),
+            )
+
+
+class SilentTransport(FakeSpoolTransport):
+    """Transport to a host that stops answering at a command."""
+
+    def __init__(self, stall_at: str) -> None:
+        super().__init__(pending_polls=1_000)
+        self.stall_at = stall_at
+
+    async def run(self, command: str | Command) -> str:
+        if self.stall_at in str(command):
+            await asyncio.Event().wait()
+        return await super().run(command)
+
+    async def is_alive(self) -> bool:
+        await self.run("probe")
+        return True
+
+
+@pytest.mark.parametrize(
+    ("stall_at", "message"),
+    [
+        ("DIAVLOS_SCRIPT_", r"did not answer within 0\.01 seconds, so the command was not started"),
+        ("if [ -f ", r"did not finish within 0\.01 seconds"),
+        ("probe", r"did not finish within 0\.01 seconds"),
+    ],
+    ids=["write", "poll", "liveness"],
+)
+async def test_timeout_on_silent_host(monkeypatch, stall_at: str, message: str) -> None:
+    """The timeout also covers a call to the host that never returns."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.05)
+    transport = SilentTransport(stall_at)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match=message):
+            await run_spooled(
+                transport,
+                transport.send,
+                handle_id="handle",
+                command="true",
+                timeout=0.01,
+                is_alive=transport.is_alive,
+            )
+
+    assert bool(transport.lines) is (stall_at != "DIAVLOS_SCRIPT_")
+
+
+async def test_send_timeout_on_silent_host(monkeypatch) -> None:
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.05)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match="did not take a line"):
+            await run_spooled(
+                FakeSpoolTransport(),
+                _blocked_send,
+                handle_id="handle",
+                command="true",
+                timeout=0.5,
+                is_alive=SilentTransport("probe").is_alive,
+            )
+
+
+async def test_send_to_ended_session(monkeypatch) -> None:
+    """Without a timeout, only the liveness check ends the wait."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.01)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionExecutionError, match="Session ended before it took"):
+            await run_spooled(
+                FakeSpoolTransport(),
+                _blocked_send,
+                handle_id="handle",
+                command="true",
+                is_alive=AsyncMock(side_effect=[True, False]),
+            )
+
+
+async def test_cancelled_send() -> None:
+    sending, stopped = asyncio.Event(), asyncio.Event()
+
+    async def send(_line: str) -> None:
+        sending.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    running = asyncio.create_task(
+        run_spooled(FakeSpoolTransport(), send, handle_id="handle", command="true")
+    )
+    await sending.wait()
+    running.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert stopped.is_set()
+
+
+async def test_zero_timeout_polls_once() -> None:
+    """`run_spooled` polls at least once with a zero timeout."""
+    transport = FakeSpoolTransport()
+
+    result = await run_spooled(
+        transport, transport.send, handle_id="handle", command="quick", timeout=0
+    )
+
+    assert result.exit_code == 0
+
+
+async def test_unreadable_exit_code() -> None:
+    transport = FakeSpoolTransport(exit_code="not-a-number")
+
+    with pytest.raises(SessionExecutionError, match="unreadable exit code"):
+        await run_spooled(transport, transport.send, handle_id="handle", command="true")
+
+
+async def test_markup_like_output() -> None:
+    """`run_spooled` keeps output that looks like shell markup."""
+    transport = FakeSpoolTransport(stdout="rc.part mv -- $? ")
+
+    result = await run_spooled(transport, transport.send, handle_id="handle", command="true")
+
+    assert result.stdout == "rc.part mv -- $? "
+
+
+def test_spool_root_rejects_unsafe_handle() -> None:
+    """`spool_root` refuses a handle that is not one path component."""
+    with pytest.raises(RegistryDataError, match="handle"):
+        spool_root("x/../../../home/u")
+
+
+async def test_ended_session(monkeypatch) -> None:
+    """A command that ends its own shell must not leave the caller waiting forever."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    transport = FakeSpoolTransport(pending_polls=1_000)
+
+    with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
+        await run_spooled(
+            transport,
+            transport.send,
+            handle_id="handle",
+            command="exit",
+            is_alive=AsyncMock(return_value=False),
+        )
+
+
+async def test_result_as_session_ends(monkeypatch) -> None:
+    """A shell that reports and then exits has still reported."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    transport = FakeSpoolTransport(pending_polls=1, exit_code="5")
+
+    result = await run_spooled(
+        transport,
+        transport.send,
+        handle_id="handle",
+        command="printf done; exit",
+        is_alive=AsyncMock(return_value=False),
+    )
+
+    assert result.exit_code == 5
+
+
+async def test_waits_while_session_lives(monkeypatch) -> None:
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    transport = FakeSpoolTransport(pending_polls=2)
+
+    result = await run_spooled(
+        transport,
+        transport.send,
+        handle_id="handle",
+        command="slow",
+        is_alive=AsyncMock(return_value=True),
+    )
+
+    assert result.exit_code == 0
+    assert transport.polls == 3
+
+
+async def _shell_line(line: str) -> None:
+    """Run a line the way a session shell would, under a permissive umask and noclobber."""
+    subprocess.run(["sh", "-c", f"umask 022; set -C; {line}"], check=True)
+
+
+@pytest.mark.usefixtures("permissive_umask")
+async def test_spool_is_private(local_session_root, monkeypatch) -> None:
+    """`run_spooled` keeps the spool private on a real shell."""
+    root = Path(f"{local_session_root}handle")
+    monkeypatch.setattr("uuid.uuid4", lambda: uuid.UUID(int=0))
+
+    spool = root / "exec"
+    token = spool / ("0" * 32)
+    modes: dict[str, int] = {}
+
+    async def send(line: str) -> None:
+        """Run the line, then read the modes before the result is collected and removed."""
+        await _shell_line(line)
+        for path in [root, spool, token, *token.iterdir()]:
+            modes[str(path.relative_to(root))] = stat.S_IMODE(path.lstat().st_mode)
+
+    result = await run_spooled(
+        LocalTransport(), send, handle_id="handle", command="printf secret; printf e >&2"
+    )
+
+    assert (result.exit_code, result.stdout, result.stderr) == (0, "secret", "e")
+    assert modes == {
+        ".": 0o700,
+        "exec": 0o700,
+        f"exec/{token.name}": 0o700,
+        **{f"exec/{token.name}/{name}": 0o600 for name in ("cmd", "out", "err", "rc")},
+    }
+
+
+async def test_exposed_root_is_refused(local_session_root) -> None:
+    """`run_spooled` refuses a session root others can reach."""
+    root = Path(f"{local_session_root}handle")
+    root.mkdir()
+    root.chmod(0o755)
+    lines: list[str] = []
+
+    with pytest.raises(TransportError, match="not a private directory"):
+        await run_spooled(
+            LocalTransport(), lines.append, handle_id="handle", command="true", timeout=1
+        )
+
+    assert lines == []
+    assert list(root.iterdir()) == []
+
+
+async def test_symlinked_root_is_refused(local_session_root) -> None:
+    """A root replaced by a link, say after /tmp was cleaned, is not followed."""
+    target = local_session_root.parent / "elsewhere"
+    target.mkdir(mode=0o700)
+    Path(f"{local_session_root}handle").symlink_to(target)
+    lines: list[str] = []
+
+    with pytest.raises(TransportError, match="not a private directory"):
+        await run_spooled(
+            LocalTransport(), lines.append, handle_id="handle", command="true", timeout=1
+        )
+
+    assert lines == []
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.usefixtures("permissive_umask")
+async def test_vanished_root_is_recreated(local_session_root) -> None:
+    """A /tmp cleaned while the session ran costs the spool nothing it must keep."""
+    root = Path(f"{local_session_root}handle")
+
+    result = await run_spooled(
+        LocalTransport(), _shell_line, handle_id="handle", command="printf ok"
+    )
+
+    assert (result.exit_code, result.stdout) == (0, "ok")
+    assert stat.S_IMODE(root.lstat().st_mode) == 0o700
+    assert list((root / "exec").iterdir()) == []
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+@pytest.mark.parametrize(
+    ("command", "exit_code"),
+    [
+        ('pwd; printf "%s" "$VALUE"', 0),
+        ('pwd; printf "%s" "$VALUE" # a comment', 0),
+        ('pwd; printf "%s" "$VALUE"; cd /; export VALUE=changed; exit 3', 3),
+    ],
+    ids=["plain", "comment", "exit"],
+)
+async def test_command_scope(local_session_root, tmp_path, shell, command, exit_code) -> None:
+    """The shell that sources the command keeps its own directory, environment, and life."""
+    directory = tmp_path / "a 'quoted' dir"
+    directory.mkdir()
+    value = "a 'b' $HOME\nc"
+    after: list[str] = []
+
+    async def send(line: str) -> None:
+        script = f'VALUE=before; {line}; pwd; printf "%s" "$VALUE"'
+        after.append(
+            subprocess.run(
+                [shell, "-c", script], check=True, capture_output=True, text=True, cwd=tmp_path
+            ).stdout
+        )
+
+    result = await run_spooled(
+        LocalTransport(),
+        send,
+        handle_id="handle",
+        command=command,
+        cwd=str(directory),
+        env={"VALUE": value, "OTHER": ""},
+    )
+
+    assert (result.exit_code, result.stdout, result.stderr) == (
+        exit_code,
+        f"{directory}\n{value}",
+        "",
+    )
+    assert result.command == command
+    assert after == [f"{tmp_path}\nbefore"]
+
+
+async def test_missing_directory_runs_nothing(local_session_root, tmp_path) -> None:
+    """`run_spooled` does not run the command outside its directory."""
+    result = await run_spooled(
+        LocalTransport(),
+        _shell_line,
+        handle_id="handle",
+        command="printf ran",
+        cwd=str(tmp_path / "missing"),
+        env={"A": "1"},
+    )
+
+    assert not result.ok
+    assert result.stdout == ""
+    assert "missing" in result.stderr
+
+
+async def _run_in_bash(command: str, *, setup: str = ":", **scope: Any) -> CommandResult:
+    """Run a command with a scope in a bash that has first run a line of setup."""
+
+    async def send(line: str) -> None:
+        subprocess.run(["bash", "-c", f"{setup}\n{line}\ntrue"], check=True)
+
+    return await run_spooled(LocalTransport(), send, handle_id="handle", command=command, **scope)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "shopt -s extglob\n[[ ab == +(a|b) ]] && echo !(*) >/dev/null; printf hi",
+        "shopt -s expand_aliases\nalias greet='printf hi'\ngreet",
+        "cat <<END\nhi\nEND",
+        "printf hi # a comment",
+    ],
+    ids=["option", "alias", "heredoc", "comment"],
+)
+async def test_scoped_lines_run_one_by_one(local_session_root, command) -> None:
+    """A scope must not change how the shell parses a command that works without one."""
+    result = await _run_in_bash(command, cwd="/")
+
+    assert (result.exit_code, result.stdout.strip(), result.stderr) == (0, "hi", "")
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ['cd() { builtin cd "$@" && ls -d .; }', "shopt -s expand_aliases\nalias cd='echo aliased'"],
+    ids=["function", "alias"],
+)
+async def test_wrapped_cd_is_silent(local_session_root, setup) -> None:
+    result = await _run_in_bash("pwd", setup=setup, cwd="/usr")
+
+    assert (result.exit_code, result.stdout) == (0, "/usr\n")
+
+
+async def test_empty_environment_scope(local_session_root) -> None:
+    """An environment that turns out empty must not let `exit` end the session."""
+    result = await _run_in_bash("exit 3", env={})
+
+    assert result.exit_code == 3
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
+@pytest.mark.parametrize("cwd", [None, "/"], ids=["sourced", "scoped"])
+async def test_command_has_empty_input(local_session_root, shell, cwd) -> None:
+    """A command that asks for input must not take the next command as its answer."""
+    if shutil.which(shell) is None:
+        pytest.skip(f"needs {shell}")
+    after: list[str] = []
+
+    async def send(line: str) -> None:
+        after.append(
+            subprocess.run(
+                [shell], input=f"{line}\necho next\n", check=True, capture_output=True, text=True
+            ).stdout
+        )
+
+    result = await run_spooled(
+        LocalTransport(),
+        send,
+        handle_id="handle",
+        command='read answer; echo "[$answer]"',
+        cwd=cwd,
+    )
+
+    assert result.stdout == "[]\n"
+    assert after == ["next\n"]
+
+
+async def test_line_stays_out_of_history(local_session_root, tmp_path) -> None:
+    """A shell set to ignore lines that start with a space saves only what the user typed."""
+    history = tmp_path / "history"
+
+    async def send(line: str) -> None:
+        subprocess.run(
+            ["bash", "--norc", "-i"],
+            input=f"echo typed\n{line}\n",
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HISTFILE": str(history), "HISTCONTROL": "ignorespace"},
+        )
+
+    await run_spooled(LocalTransport(), send, handle_id="handle", command="true")
+
+    assert history.read_text() == "echo typed\n"

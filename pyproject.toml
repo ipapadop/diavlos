@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["uv_build>=0.12.9,<0.13"]
+build-backend = "uv_build"
+
+[project]
+name = "diavlos"
+version = "0.1.0"
+description = "Crash-safe local and remote sessions in Docker, tmux, and dtach, with recovery and cleanup"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Yiannis Papadopoulos", email = "giannis.papadopoulos@gmail.com" },
+]
+maintainers = [
+    { name = "Yiannis Papadopoulos", email = "giannis.papadopoulos@gmail.com" },
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = [
+    "docker>=7.1.0",  # 7.0.0 can't connect to a daemon with requests 2.32 or later
+]
+
+[project.scripts]
+diavlos-cli = "diavlos.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ipapadop/diavlos"
+Repository = "https://github.com/ipapadop/diavlos.git"
+Issues = "https://github.com/ipapadop/diavlos/issues"
+"Guide for agents" = "https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md"
+
+[project.optional-dependencies]
+docker-ssh = [
+    "docker[ssh]>=7.1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "types-docker",
+    "ruff>=0.15.0",
+    "pyright>=1.1.414",
+    "pytest-cov>=7.1.0",
+    "paramiko>=3.0.0",
+    "pytest-asyncio>=1.5.0",
+    "codespell>=2.4.0",
+    "twine>=6.0.0",
+    "zizmor>=1.20.0",
+    "pytest-timeout>=2.3.1",
+]
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+include = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "error:coroutine .* was never awaited:RuntimeWarning",
+    # A coroutine that is never awaited is reported when it is collected, as this warning.
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
+addopts = "--strict-markers"
+# In seconds for each test, so that a hang names the test instead of using up the CI job.
+timeout = 120
+pythonpath = ["."]
+markers = [
+    "integration: tests that use real processes, filesystems, daemons, or network services",
+    "local: tests that use local host capabilities",
+    "ssh: tests that require non-interactive SSH and SCP access",
+    "tmux: tests that require the tmux executable",
+    "dtach: tests that require the dtach executable",
+    "docker: tests that require a reachable Docker daemon and a pre-pulled image",
+    "sshfs: tests that require FUSE, sshfs, and reverse SSH back to the caller",
+]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+# Just under the coverage of the unit tests. Raise it when coverage rises.
+fail_under = 95
+
+[tool.codespell]
+skip = "uv.lock,.git,.venv,.ruff_cache,.pytest_cache,dist"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL",]
+ignore = [
+    "ANN002",   # no type annotation for *args
+    "ANN003",   # no type annotation for **kwargs
+    "ANN401",   # dynamic typing
+    "ASYNC109", # a `timeout` argument reports a Diavlos error and leaves the command running
+    "BLE001",   # catch blind exception
+    "C901",     # too complex
+    "COM812",   # interferes with formatter
+    "CPY001",   # copyright notices are maintained at the project level
+    "D100",     # missing docstring in public module
+    "D104",     # missing docstring in public package
+    "INP001",   # implicit namespace package
+    "PLR0912",  # too many branches
+    "PLR2004",  # magic numbers
+    "S101",     # assert used
+    "S108",     # Diavlos sessions intentionally use remote /tmp paths
+    "S602",     # transports intentionally execute shell command strings
+    "S603",     # transports intentionally invoke subprocess commands
+    "S607",     # command names are resolved from the execution environment
+    "SLF001",   # private member accessed
+    "T201",     # using print
+    "TC001",    # TYPE_CHECKING blocks are disallowed by project convention
+    "TRY004",   # manifest schema errors intentionally use ValueError for compatibility
+]
+extend-select = ["I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Session and runtime constructors mirror the fields their registry record persists.
+"src/diavlos/session/docker_session.py" = ["PLR0913"]
+"src/diavlos/session/dtach_session.py" = ["PLR0913"]
+"src/diavlos/session/tmux_session.py" = ["PLR0913"]
+"src/diavlos/session/session.py" = ["B027", "PLR0913"]  # base-class hooks subclasses override
+"src/diavlos/session/lifecycle.py" = ["PLR0913"]  # creation takes every resource a session declares
+"src/diavlos/session/spool.py" = ["PLR0913"]  # one spooled command needs every part of it
+"src/diavlos/runtime/runtime.py" = ["ARG003", "B027"]  # base-class hooks subclasses override
+"src/diavlos/runtime/docker.py" = ["ARG003", "PLR0913"]  # Docker uses its SDK, not the transport
+"src/diavlos/runtime/dtach.py" = ["ARG002", "PLR0913"]  # backend hooks ignore what others use
+"src/diavlos/runtime/tmux.py" = ["ARG002"]  # backend hooks ignore what others use
+# A test checks local files and processes between awaits, where blocking harms nothing (ASYNC2xx).
+"tests/**" = ["ANN001", "ANN201", "ANN206", "ARG001", "ARG002", "ARG003", "ASYNC220", "ASYNC221", "ASYNC230", "ASYNC240", "D101", "D102", "D103", "D107", "PLC0415", "PLR0913", "PLR0917", "PT012", "S604", "TID252"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+ignore-var-parameters = true  # ignore missing documentation for *args and **kwargs parameters
+
+[tool.ruff.format]
+docstring-code-format = true
+docstring-code-line-length = 20
+quote-style = "double"

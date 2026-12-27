@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for destination directory inspection, creation, and removal on a real shell."""
+
+import asyncio
+import stat
+from pathlib import Path
+
+import pytest
+
+from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
+from diavlos.mount.directories import DirectoryState, MountDirectories
+from diavlos.transport import LocalTransport
+
+
+@pytest.fixture
+def directories() -> MountDirectories:
+    return MountDirectories(LocalTransport(), "handle")
+
+
+async def test_state_of_each_path_kind(directories: MountDirectories, tmp_path: Path) -> None:
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "file").write_text("x")
+    (tmp_path / "file").write_text("x")
+    (tmp_path / "link").symlink_to(tmp_path / "empty")
+
+    assert await directories.state(str(tmp_path / "absent")) is DirectoryState.ABSENT
+    assert await directories.state(str(tmp_path / "empty")) is DirectoryState.EMPTY
+    assert await directories.state(str(tmp_path / "full")) is DirectoryState.NONEMPTY
+    assert await directories.state(str(tmp_path / "file")) is DirectoryState.NOT_DIRECTORY
+    assert await directories.state(str(tmp_path / "link")) is DirectoryState.SYMLINK
+
+
+async def test_create_makes_one_private_directory(
+    directories: MountDirectories, tmp_path: Path
+) -> None:
+    await directories.create(str(tmp_path / "made"))
+
+    assert stat.S_IMODE((tmp_path / "made").stat().st_mode) == 0o700
+    with pytest.raises(MountSetupError, match="exists and is writable"):
+        await directories.create(str(tmp_path / "missing" / "child"))
+
+
+async def test_remove_owned_only_if_empty(directories: MountDirectories, tmp_path: Path) -> None:
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "file").write_text("x")
+
+    await directories.remove_owned(str(tmp_path / "empty"))
+    await directories.remove_owned(str(tmp_path / "absent"))
+    with pytest.raises(MountCleanupError, match="not empty"):
+        await directories.remove_owned(str(tmp_path / "full"))
+
+    assert not (tmp_path / "empty").exists()
+    assert (tmp_path / "full" / "file").exists()
+
+
+async def test_directory_needs_verified_root() -> None:
+    """A directory in the session root is made only once the root is verified."""
+
+    class Recording(LocalTransport):
+        async def run(self, command: str) -> str:
+            self.command = command
+            return ""
+
+    transport = Recording()
+
+    await MountDirectories(transport, "handle").create("/tmp/diavlos-session-handle/mounts")
+
+    check, _, mkdir = transport.command.rpartition(" && ")
+    assert "/tmp/diavlos-session-handle" in check
+    assert mkdir == "mkdir -m 0700 -- /tmp/diavlos-session-handle/mounts"
+
+
+async def test_inspection_is_limited(directories: MountDirectories, monkeypatch) -> None:
+    """An inspection blocks on a mount whose source host no longer answers."""
+    monkeypatch.setattr(MountDirectories, "_PROBE_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(MountDirectories, "_state_command", lambda _self, _path: "sleep 30")
+
+    async with asyncio.timeout(10):
+        with pytest.raises(TransportError):
+            await directories.state("/target")

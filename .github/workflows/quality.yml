@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: Apache-2.0
+name: quality
+
+on:
+  pull_request:
+  # Not for other branches, because their pull requests already run these checks.
+  push:
+    branches: [main]
+  # The release workflow runs these checks before it publishes.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: python-${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.9"
+          enable-cache: true
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check .
+      - name: Verify formatting
+        run: uv run ruff format --check .
+      - name: Type-check
+        run: uv run pyright
+      - name: Run unit tests with coverage
+        run: uv run pytest -q --cov=diavlos --cov-report=term-missing
+
+  spelling-and-workflows:
+    name: spelling-and-workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.9"
+          enable-cache: true
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11"
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Check spelling
+        run: uv run codespell
+      - name: Audit the workflows
+        run: uv run zizmor --offline .
+
+  lowest-dependencies:
+    name: lowest-dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.9"
+          enable-cache: true
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11"
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Install the lowest version of each direct dependency
+        run: uv pip install --upgrade --resolution lowest-direct .
+      # The unit tests mock the daemon, so they can't tell that the SDK fails to connect to one.
+      - name: Connect to the Docker daemon
+        run: uv run --no-sync python -c "import docker; print(docker.__version__); docker.from_env().ping()"
+      - name: Run unit tests
+        run: uv run --no-sync pytest -q
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.12.9"
+          enable-cache: true
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11"
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Build source and wheel distributions
+        run: uv build --no-sources
+      - name: Check distribution metadata
+        run: uv run twine check --strict dist/*
+      - name: Smoke-test the wheel in a clean environment
+        run: |
+          SMOKE_ENV="$(mktemp -d)/venv"
+          uv venv "$SMOKE_ENV" --python 3.11
+          uv pip install --python "$SMOKE_ENV/bin/python" dist/*.whl
+          "$SMOKE_ENV/bin/python" -c "from diavlos import Diavlos; assert Diavlos.__name__ == 'Diavlos'"
+          "$SMOKE_ENV/bin/python" -c "from importlib.resources import files; assert (files('diavlos') / 'py.typed').is_file()"
+          "$SMOKE_ENV/bin/diavlos-cli" --help

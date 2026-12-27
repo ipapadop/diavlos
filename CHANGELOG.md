@@ -1,0 +1,89 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Changelog
+
+All notable changes to this project are documented in this file. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-26
+
+Initial public release.
+
+### Added
+
+#### Sessions
+
+- Durable sessions in Docker, tmux, and dtach, on the local machine or on a remote host over SSH. A
+  session continues to run after the program that created it exits. See
+  [Sessions](docs/sessions.md).
+- An asyncio API. Every call that reaches a host is a coroutine, and a cancelled call releases what
+  it made or keeps a record for a later cleanup. See [Concurrency](docs/concurrency.md).
+- `exec_cmd()`, which runs a command and returns its exit code and output. It takes a timeout, a
+  directory, and environment variables. `run_cmd()` sends a command to a tmux or dtach session
+  without waiting for it.
+- Durable jobs: `start_job()` runs a command in the background of a session. A later process can
+  stream its output, wait for its exit code, cancel it, or remove it. See
+  [Durable jobs](docs/sessions.md#durable-jobs).
+- `interactive_shell()`, which opens a terminal in a session, and `capture_output()`, which returns
+  its recent output.
+- File copies in both directions, and batch copies from a JSON manifest. See
+  [Copying files](docs/sessions.md#copying-files).
+- `ContainerOptions`, which sets the environment, directory, user, command, limits, GPUs, devices,
+  and network of a container. See [Container options](docs/sessions.md#container-options).
+
+#### Forwards and mounts
+
+- Port forwards and reverse port forwards that a session owns. See [Forwards](docs/forwards.md).
+- Reverse SSHFS mounts, which make directories of the caller available in a session. The session owns
+  them, and they are read-only by default. See [SSHFS mounts](docs/sshfs-mounts.md).
+- Forwards and mounts can be declared at creation, or added and removed while a session runs. The
+  linked pages give the limits for Docker sessions.
+
+#### Recovery and cleanup
+
+- A session registry that records each resource before Diavlos creates it. The application saves
+  the registry through the `on_change` callback, and a later process can then find each session
+  again. See [Registry](docs/registry.md).
+- `reconcile()`, which releases what vanished sessions left behind, and `cleanup_session()` and
+  `terminate_session()`, which release a session from its record alone.
+- Release acts only on resources that the record proves Diavlos created.
+
+#### SSH
+
+- `SSHTransport`, which uses the system `ssh` and `scp` clients and shares connections between
+  calls. It has options for time limits, batch mode, and IPv4 or IPv6. See
+  [Transports](docs/transports.md).
+- Commands and copies do not use the agent, X11, or port forwarding that your ssh_config sets.
+
+#### Command line and extensions
+
+- `diavlos-cli`, which creates, lists, inspects, attaches to, and ends sessions, and runs commands
+  and jobs in them. It keeps its sessions in a JSON file. See [Command line](docs/cli.md).
+- `register_session()`, which adds a session type of your own. See
+  [Custom backends](docs/custom-backends.md).
+- Example programs for each main feature in [`examples/`](examples/README.md), and a
+  [guide for agents](docs/agent-guide.md) that run their work in sessions.
+- Type annotations for the public API, with a `py.typed` marker.
+
+### Requirements
+
+- Python 3.11 or later on Linux. macOS is untested, and Windows is not supported.
+- The `docker-ssh` extra for Docker sessions on a remote host.
+- tmux 2.1 or later for tmux sessions, and an OpenSSH client 8.7 or later for remote hosts.
+  [Requirements](docs/requirements.md) lists the programs that each feature needs.
+
+### Security
+
+- [`SECURITY.md`](SECURITY.md) describes the threat model and the known limits. Read it before you
+  give a session code that you do not control.
+- Docker binds `late_mount_root` read-only, so a container can write only inside the mounts under it.
+  It cannot redirect a late mount to another directory of the Docker host.
+- Diavlos finds and signals only the dtach processes of the session user, so a process of another
+  local user cannot make a session look alive or block its release.
+- `diavlos-cli` escapes control characters in errors and in the job commands that `jobs` lists.
+
+[Unreleased]: https://github.com/ipapadop/diavlos/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ipapadop/diavlos/releases/tag/v0.1.0

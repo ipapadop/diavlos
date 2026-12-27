@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Diavlos manages local and remote shell-like sessions."""
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from .command import Command, CommandResult
+from .container_options import ContainerOptions
+from .diavlos import Diavlos, ReconcileReport, SessionStatus
+from .exceptions import (
+    BatchSyncError,
+    CleanupFailure,
+    ContainerConfigurationError,
+    DiavlosError,
+    ForwardCleanupError,
+    ForwardConfigurationError,
+    ForwardSetupError,
+    MountCleanupError,
+    MountConfigurationError,
+    MountRecoveryError,
+    MountSetupError,
+    RegistryDataError,
+    SessionCleanupError,
+    SessionExecutionError,
+    SessionHostError,
+    SessionSetupError,
+    SessionStateError,
+    SessionTimeoutError,
+    SyncFailure,
+    TransportError,
+)
+from .forward import ForwardSpec, ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
+from .manifest import SyncMapping, resolve_manifest
+from .mount import MountAccess, MountSpec, ResolvedMount, SSHFSConfig
+from .registry import SessionRegistry
+from .registry.resources import ResourceState
+from .runtime import RuntimeStatus
+from .session import (
+    DtachSession,
+    Job,
+    JobOutput,
+    JobStatus,
+    Session,
+    SessionFactory,
+    TmuxSession,
+    register_session,
+)
+from .session_type import SessionType
+from .transport import LocalTransport, SSHTransport, Transport
+
+if TYPE_CHECKING:
+    # Typed for checkers only; at runtime `__getattr__` imports it on first use.
+    from .session.docker_session import DockerSession
+
+# The application decides what happens to the records. Without a handler here, Python would print
+# warnings to stderr in an application that configures no logging.
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
+__all__: list[str] = [
+    "BatchSyncError",
+    "CleanupFailure",
+    "Command",
+    "CommandResult",
+    "ContainerConfigurationError",
+    "ContainerOptions",
+    "Diavlos",
+    "DiavlosError",
+    "DockerSession",
+    "DtachSession",
+    "ForwardCleanupError",
+    "ForwardConfigurationError",
+    "ForwardSetupError",
+    "ForwardSpec",
+    "Job",
+    "JobOutput",
+    "JobStatus",
+    "LocalTransport",
+    "MountAccess",
+    "MountCleanupError",
+    "MountConfigurationError",
+    "MountRecoveryError",
+    "MountSetupError",
+    "MountSpec",
+    "ReconcileReport",
+    "RegistryDataError",
+    "ResolvedForward",
+    "ResolvedMount",
+    "ResolvedReverseForward",
+    "ResourceState",
+    "ReverseForwardSpec",
+    "RuntimeStatus",
+    "SSHFSConfig",
+    "SSHTransport",
+    "Session",
+    "SessionCleanupError",
+    "SessionExecutionError",
+    "SessionFactory",
+    "SessionHostError",
+    "SessionRegistry",
+    "SessionSetupError",
+    "SessionStateError",
+    "SessionStatus",
+    "SessionTimeoutError",
+    "SessionType",
+    "SyncFailure",
+    "SyncMapping",
+    "TmuxSession",
+    "Transport",
+    "TransportError",
+    "register_session",
+    "resolve_manifest",
+]
+
+
+if not TYPE_CHECKING:
+    # Hidden from checkers, for which it would make every name exist.
+    def __getattr__(name: str) -> Any:
+        """Import `DockerSession` on first use, so importing Diavlos skips the Docker SDK.
+
+        Args:
+            name: The attribute looked up on the package.
+
+        Returns:
+            The Docker session class.
+
+        Raises:
+            AttributeError: For any other name.
+        """
+        if name == "DockerSession":
+            from .session.docker_session import DockerSession  # noqa: PLC0415
+
+            return DockerSession
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
