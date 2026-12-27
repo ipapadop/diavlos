@@ -68,11 +68,12 @@ both out of the configuration that applies to the caller.
 
 ### macOS session hosts
 
-On macOS, install `sshfs` from [FUSE-T](https://www.fuse-t.org/), which needs no kernel extension:
+On macOS, install `sshfs` from [FUSE-T](https://www.fuse-t.org/), which needs no kernel extension.
+With the full names, Homebrew [trusts](https://docs.brew.sh/Tap-Trust) only these two casks of the
+tap:
 
 ```shell
-brew tap macos-fuse-t/homebrew-cask
-brew install --cask fuse-t fuse-t-sshfs
+brew install --cask macos-fuse-t/cask/fuse-t macos-fuse-t/cask/fuse-t-sshfs
 ```
 
 It installs `/usr/local/bin/sshfs`. If that directory is not

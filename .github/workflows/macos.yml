@@ -78,10 +78,7 @@ jobs:
           ssh-keyscan localhost >> ~/.ssh/known_hosts
           ssh -o BatchMode=yes -o ConnectTimeout=10 localhost command -v tmux dtach
       - name: Install FUSE-T
-        run: |
-          brew tap macos-fuse-t/homebrew-cask
-          brew trust macos-fuse-t/homebrew-cask
-          brew install --cask fuse-t fuse-t-sshfs
+        run: brew install --cask macos-fuse-t/cask/fuse-t macos-fuse-t/cask/fuse-t-sshfs
       # The runner has no Docker daemon.
       - name: Run the integration tests
         shell: bash # Sets pipefail, so that a failed test fails the step.
