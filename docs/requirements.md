@@ -150,6 +150,7 @@ examples. The unit suite also runs the custom backend of
 
 - An OpenSSH client older than 10.2. The minimum version is 8.7.
 - An SSH host on another machine.
+- macOS outside the hosted runners of GitHub, such as on a personal Mac.
 - Docker sessions with Docker Desktop, or with macOS on arm64.
 - SSHFS mounts of the directories of a macOS caller onto Linux. The tests on macOS mount from macOS
   onto macOS.

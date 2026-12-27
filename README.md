@@ -54,9 +54,12 @@ flowchart LR
 
 ## Installation
 
-Diavlos needs Python 3.11 or later and runs on Linux and macOS. Docker on macOS has limits. Windows
-is not supported. See
+Diavlos needs Python 3.11 or later and runs on Linux and macOS. Windows is not supported. See
 [Requirements](https://github.com/ipapadop/diavlos/blob/main/docs/requirements.md#supported-platforms).
+
+> **Note:** macOS support is tested only on the hosted runners of GitHub, where one machine is both
+> the caller and the session host. It is untested on a real configuration, such as your own Mac with
+> a remote host. Docker on macOS also has limits.
 
 ```shell
 python -m pip install diavlos  # with pip
