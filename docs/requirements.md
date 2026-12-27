@@ -21,7 +21,7 @@ programs of the features that use it.
 | `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`) | `sshd` with the SFTP subsystem |
 | Jobs | | `base64`, `find`, and Linux `/proc`. For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
 | tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
-| dtach sessions | | `dtach`, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
+| dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
 | Reverse forwards into Docker sessions | | `ss`, and `GatewayPorts clientspecified` in the configuration of `sshd` |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |
@@ -35,7 +35,7 @@ For a remote Docker session, the Docker SDK connects to `ssh://<host>`. This con
 `paramiko`, which the `docker-ssh` extra installs:
 
 ```shell
-python -m pip install "diavlos[docker-ssh]"
+python -m pip install "diavlos[docker-ssh] @ git+https://github.com/ipapadop/diavlos"
 ```
 
 ## What has been tested
@@ -60,7 +60,7 @@ no test ran with it.
 | tmux | 2.1, 2.6, 2.9a, 3.0a, 3.2a, 3.3a, 3.4, 3.5a, and 3.6 |
 | dtach | 0.9 |
 | Docker daemon and CLI | 29.10.2 |
-| Docker SDK for Python | 7.1.0 |
+| Docker SDK for Python | 7.2.0. The unit tests also ran with 7.1.0 |
 | SSHFS | 3.7.3, with FUSE 3.18.2 |
 | Shells for the session commands | bash 5.3.9, dash 0.5.12, zsh 5.9 |
 | Container image | `alpine:3.20` |

@@ -3,8 +3,6 @@
 # Diavlos
 
 [![quality](https://github.com/ipapadop/diavlos/actions/workflows/quality.yml/badge.svg)](https://github.com/ipapadop/diavlos/actions/workflows/quality.yml)
-[![PyPI](https://img.shields.io/pypi/v/diavlos)](https://pypi.org/project/diavlos/)
-[![Python versions](https://img.shields.io/pypi/pyversions/diavlos)](https://pypi.org/project/diavlos/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)][license]
 
 **Agents:** to run your work in Diavlos sessions, read the [guide for agents][agent-guide]. To
@@ -56,23 +54,18 @@ flowchart LR
 Diavlos needs Python 3.11 or later and runs on Linux. macOS is untested, and Windows is not
 supported.
 
-```shell
-python -m pip install diavlos  # with pip
-uv add diavlos                 # or in a uv project
-```
-
-**Note:** Diavlos is not on PyPI yet. Until the first release, install it from GitHub:
+Diavlos is not on PyPI yet. Until the first release, install it from GitHub:
 
 ```shell
 python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos"  # with pip
 uv add "diavlos @ git+https://github.com/ipapadop/diavlos"                 # or in a uv project
 ```
 
-For Docker sessions on a remote host, install the `docker-ssh` extra:
+For Docker sessions on a remote host, include the `docker-ssh` extra:
 
 ```shell
-python -m pip install "diavlos[docker-ssh]"  # with pip
-uv add "diavlos[docker-ssh]"                 # or in a uv project
+python -m pip install "diavlos[docker-ssh] @ git+https://github.com/ipapadop/diavlos"  # with pip
+uv add "diavlos[docker-ssh] @ git+https://github.com/ipapadop/diavlos"                 # or in a uv project
 ```
 
 Diavlos does not install the programs that it runs, such as `tmux`, `dtach`, `ssh`, and the Docker
@@ -209,7 +202,7 @@ names from untrusted users. Before you give a session code that you do not contr
 
 ## License
 
-Copyright 2025-2026 Yiannis Papadopoulos.
+Copyright 2026 Yiannis Papadopoulos.
 
 Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][license].
 

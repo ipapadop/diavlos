@@ -66,6 +66,9 @@ user started after the Diavlos session ended. Diavlos never types into it, captu
 Diavlos derives every path of a dtach session from the handle. The socket, the FIFO, and any log are
 in `<session root>/dtach`.
 
+The session runs `/bin/bash`. If the session host does not have it, pass another shell to
+`create_session()`, such as `shell="/bin/sh"`.
+
 To attach without Diavlos, run `dtach -a <session.socket_path>` on the session host. To detach,
 press `Ctrl-\`.
 

@@ -51,6 +51,12 @@ The session host mounts with an SSH key. Unless the caller restricts that key, i
 process of the session user a shell on the caller account. The commands of a tmux or dtach session
 are such processes. See [Restricting the mount key](docs/sshfs-mounts.md#restricting-the-mount-key).
 
+#### A session can forge its own results
+
+Code that runs as the session user can change the files and the shell that report an exit code or
+output. It can therefore report success for a command that failed or never ran. If you do not trust
+that code, do not rely on a result from its session. Check the result from outside the session.
+
 #### Forwards accept every connection that reaches them
 
 Diavlos adds no authentication to a forward or a reverse forward. These users and containers can
@@ -61,8 +67,20 @@ reach them:
 | Every session | Every local user of the caller | Every local user of the session host |
 | Docker session, in addition | Every local user of the Docker host | Every local user of the Docker host, and every container on that host |
 
+A reverse forward of a Docker session listens on an address of the Docker host. A machine on the same
+network can possibly reach that address too, because Linux by default accepts packets for any of its
+addresses on every interface. To prevent this, let the firewall accept the port only from the Docker
+networks.
+
 See [Port forwards](docs/forwards.md#port-forwards) and [Reverse
 forwards](docs/forwards.md#reverse-forwards).
+
+#### A forward does not authenticate its target
+
+A forward leads to an address and a port, not to a specific program. If the service in the session
+stops, another user of that host can listen on its port. If a container stops, another container can
+get its address. Use a protocol that authenticates the server, such as TLS, before you send
+credentials through a forward.
 
 #### Command text is not secret
 
@@ -113,7 +131,7 @@ The risk depends on the mount point:
 |---|---|---|
 | Staged mount of a Docker session | No | Its point, `<session root>/mounts/<tag>`, is named by its own tag, so no other mount is ever made there. Only the session user can create anything in the session root. |
 | tmux or dtach mount | Yes | The caller chooses its target. |
-| Late mount of a Docker session | Yes | Its point is `<session root>/mounts/late/<target name>`. The container sees the mount by that name, and a later mount at the same target reuses the point. Only a process of the session user can place a mount there. The container cannot, because it sees the directory that holds the point read-only, unless its options let it mount file systems, as `privileged` does. A session that was created before this protection was added keeps a writable directory, so create it again. |
+| Late mount of a Docker session | Yes | Its point is `<session root>/mounts/late/<target name>`. The container sees the mount by that name, and a later mount at the same target reuses the point. Only a process of the session user can place a mount there. The container cannot, because it sees the directory that holds the point read-only, unless its options let it mount file systems, as `privileged` does. |
 
 See [Mount identity](docs/sshfs-mounts.md#mount-identity).
 
