@@ -33,7 +33,7 @@ REFUSED = "refused"
 """What a cancel command prints if it can't signal the job without the session's shell."""
 
 ABSENT = "absent"
-"""What a probe or cancel command prints first if the files of the job no longer exist."""
+"""What a probe or cancel command prints first if the files of the job are gone or unusable."""
 
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -49,15 +49,26 @@ Hosts delete the files in `/tmp` that nobody used for some days: macOS after thr
 time changes, because `list_command` sorts by the other one.
 """
 
+_MAX_FILE_BYTES = 2**20
+"""The largest size of a job file other than the output. A host accepts no longer command text."""
+
+_READ_FILES = " ".join(f'"$job_dir/{name}"' for name in ("cmd", "run", "pid", "rc", "cancel"))
+_OUTPUT_FILES = '"$job_dir/out" "$job_dir/err"'
+
 _JOB_IS_ABSENT = (
     '[ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ] || '
-    '{ [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; }'
+    '{ [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; } || '
+    f'[ -n "$(find {_READ_FILES} {_OUTPUT_FILES} -prune ! -type f 2>/dev/null; '
+    f'find {_READ_FILES} -prune -size +{_MAX_FILE_BYTES}c 2>/dev/null)" ]'
 )
 """Shell that succeeds if `job_dir` can't be used as the directory of a job.
 
 If `/tmp` was cleaned, another user can make the directory again. Its files could then name any
 process of this user to signal. The cleaning can also leave only the recent output of a job that
 still runs. Without `run` and `pid`, such a job would look as if it never started.
+
+Code in the session can change the files. A look at a FIFO would never end, and a very large file
+would fill the memory of the caller.
 """
 
 _MATCH_PROCESS = (
@@ -307,7 +318,7 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
 
     If the shell gave the job no group of its own, the group is the one that the session's shell
     runs in. The command then prints `REFUSED` and leaves the job as it was. If the files of the
-    job no longer exist, it prints `ABSENT`.
+    job are gone or unusable, it prints `ABSENT`.
 
     Args:
         paths: The files of the job.
@@ -422,7 +433,7 @@ def list_command(parent: PurePosixPath) -> str:
     return _posix(
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
         "ls -tr -- */cmd 2>/dev/null | while IFS=/ read -r job_id job_rest; do\n"
-        f"  job_dir=$job_id\n  if {_JOB_IS_ABSENT}; then continue; fi\n  {_KEEP_FILES}"
+        f"  job_dir=./$job_id\n  if {_JOB_IS_ABSENT}; then continue; fi\n  {_KEEP_FILES}"
         '  job_text=$(base64 <"$job_id/cmd") 2>/dev/null && echo "$job_id" $job_text\n'
         "done\n"
         ":"

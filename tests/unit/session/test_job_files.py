@@ -298,6 +298,36 @@ def test_cleaned_job_is_absent(paths: JobPaths, session_shell: subprocess.Popen[
     assert _probe(paths)[:3] == ["pending", "0", "0"]
 
 
+@pytest.mark.parametrize("name", ["cmd", "run", "pid", "rc", "cancel", "out", "err"])
+@pytest.mark.parametrize("change", ["fifo", "symlink", "directory", "huge"])
+def test_changed_job_file(paths: JobPaths, name: str, change: str) -> None:
+    """Code in the session can change a file, so that reading it never ends or fills the memory."""
+    _write(paths, "true")
+    good = JobPaths(paths.directory.with_name("f" * 32), paths.root)
+    _write(good, "true")
+    file = Path(paths.directory) / name
+    file.unlink(missing_ok=True)
+    if change == "fifo":
+        os.mkfifo(file)
+    elif change == "symlink":
+        file.symlink_to("/dev/zero")
+    elif change == "directory":
+        file.mkdir()
+    else:
+        with file.open("w") as stream:
+            stream.truncate(2**30)
+
+    listed = [line.split()[0] for line in _sh(list_command(paths.directory.parent)).splitlines()]
+
+    if change == "huge" and name in {"out", "err"}:
+        assert listed == [paths.directory.name, good.directory.name]
+        assert str(2**30) in _probe(paths)
+        return
+    assert listed == [good.directory.name]
+    for command in (probe_command(paths), find_command(paths), cancel_command(paths, 1)):
+        assert _sh(command).strip() == "absent"
+
+
 def test_unwritable_exit_code(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
     """On a full disk, the file for the code is made but stays empty."""
     _write(paths, "echo out")

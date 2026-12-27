@@ -57,6 +57,13 @@ Code that runs as the session user can change the files and the shell that repor
 output. It can therefore report success for a command that failed or never ran. If you do not trust
 that code, do not rely on a result from its session. Check the result from outside the session.
 
+#### A session can make a call wait or return much output
+
+A call to a session ends when the session answers, and its output has no size limit. Code that runs
+as the session user can delay the answer, for example if it changes the programs of a container.
+Diavlos ignores a job whose files were replaced, but code can still replace a file between the check
+and its use. If you do not trust that code, limit each call with `asyncio.timeout()`.
+
 #### Forwards accept every connection that reaches them
 
 Diavlos adds no authentication to a forward or a reverse forward. These users and containers can
