@@ -7,6 +7,7 @@ must not name a file to remove, another SSH master to close, or a wildcard to li
 
 import os
 import socket
+import stat
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -14,7 +15,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from diavlos import ForwardSpec, ResolvedForward
-from diavlos.exceptions import ForwardCleanupError, ForwardConfigurationError, TransportError
+from diavlos.exceptions import (
+    ForwardCleanupError,
+    ForwardConfigurationError,
+    ForwardSetupError,
+    TransportError,
+)
 from diavlos.forward import (
     ForwardManager,
     ResolvedReverseForward,
@@ -200,6 +206,34 @@ async def test_missing_socket_is_accepted(tmp_path: Path) -> None:
     await _forward_manager(registry, RecordingRunner(alive=False)).release_all()
 
     assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+
+
+async def test_restore_makes_control_directory(tmp_path: Path) -> None:
+    """A restart of the caller empties `/tmp`, and ssh can't make its socket without it."""
+    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
+    registry = tmux_registry()
+    record = _forward_record(str(directory / "fwd-h-9001"))
+    registry.update_session_data("h", {"forwards": [record]})
+
+    await _forward_manager(registry, RecordingRunner(alive=False)).reconcile()
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+async def test_exposed_control_directory_is_not_used(tmp_path: Path) -> None:
+    """Another user can make the directory, with a socket that answers as a master."""
+    directory = _control_directory(tmp_path)
+    directory.chmod(0o755)
+    registry = tmux_registry()
+    record = _forward_record(str(directory / "fwd-h-9001"))
+    registry.update_session_data("h", {"forwards": [record]})
+    runner = RecordingRunner(alive=True)
+
+    with pytest.raises(ForwardSetupError) as raised:
+        await _forward_manager(registry, runner).reconcile()
+
+    assert "not a private directory" in str(raised.value.__cause__)
+    assert runner.commands == []
 
 
 async def test_resolved_forwards_round_trip(

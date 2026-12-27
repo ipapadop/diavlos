@@ -17,6 +17,7 @@ import pytest
 from diavlos.session.job_files import (
     JobPaths,
     cancel_command,
+    find_command,
     launch_line,
     list_command,
     probe_command,
@@ -262,14 +263,20 @@ def test_cancel_spares_reused_group(
     assert _probe(paths)[0] == "alive"
 
 
-def test_probe_keeps_files_from_being_cleaned(paths: JobPaths) -> None:
+@pytest.mark.parametrize("look", ["probe", "find", "list"])
+def test_look_keeps_files_from_being_cleaned(paths: JobPaths, look: str) -> None:
     """A host deletes files from `/tmp` that nobody used, but the order of jobs must stay."""
     _write(paths, "true")
     files = list(Path(paths.directory).iterdir())
     for file in files:
         os.utime(file, (1000, 1000))
+    commands = {
+        "probe": probe_command(paths),
+        "find": find_command(paths),
+        "list": list_command(paths.directory.parent),
+    }
 
-    _probe(paths)
+    _sh(commands[look])
 
     assert all(file.stat().st_atime > 1000 and file.stat().st_mtime == 1000 for file in files)
 
@@ -284,8 +291,10 @@ def test_cleaned_job_is_absent(paths: JobPaths, session_shell: subprocess.Popen[
 
     assert _probe(paths) == ["absent"]
     assert _sh(cancel_command(paths, 1)).strip() == "absent"
+    assert _sh(list_command(paths.directory.parent)) == ""
 
     Path(paths.exit_code).write_text("0")
+    assert _sh(list_command(paths.directory.parent)).split()[0] == paths.directory.name
     assert _probe(paths)[:3] == ["pending", "0", "0"]
 
 

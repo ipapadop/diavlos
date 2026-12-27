@@ -596,6 +596,22 @@ def test_ssh_control_directory_is_made_again(tmp_path, monkeypatch) -> None:
     assert transport._ssh_options() == UNSHARED
 
 
+@patch("diavlos.transport.ssh_transport.run_process")
+async def test_ssh_close_checks_control_directory(mock_run, tmp_path, monkeypatch) -> None:
+    """Another user can make a deleted directory again, with a socket that never answers."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    transport = SSHTransport(host="remote-host")
+    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
+
+    directory.chmod(0o755)  # as if another user had made it
+    await transport.close()
+    directory.rmdir()
+    await transport.close()
+
+    mock_run.assert_not_called()
+    assert not directory.exists()
+
+
 def test_ssh_exposed_control_directory(tmp_path, monkeypatch, caplog) -> None:
     """A control directory others can reach is never used to share a connection."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))

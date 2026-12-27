@@ -43,6 +43,8 @@ from diavlos.transport.ssh_transport import (
     SSHTransport,
     control_directory,
     control_directory_name,
+    is_private,
+    make_private,
     ssh_argv,
     validate_host,
 )
@@ -429,6 +431,8 @@ class TunnelManager(ABC, Generic[_T]):
             The tunnel, updated with anything learned while starting it.
 
         Raises:
+            ForwardSetupError: If the directory of the control socket can't be made or isn't
+                private.
             BaseException: Whatever starting the master or adding its forwarding raised. A
                 failure or a cancellation after the master starts closes the master first,
                 since a master left without its forwarding would still answer a health check.
@@ -440,6 +444,11 @@ class TunnelManager(ABC, Generic[_T]):
             self._noun,
             tunnel.local_port,
         )
+        # A recorded tunnel can outlive it: a restart of this machine empties `/tmp`.
+        directory = Path(tunnel.control_path).parent
+        if not make_private(directory):
+            msg = f"SSH control directory {str(directory)!r} is not a private directory"
+            raise ForwardSetupError(msg)
         try:
             # A start that a cancellation stopped waiting for could still leave a master,
             # after a release has looked for its socket.
@@ -620,10 +629,13 @@ class TunnelManager(ABC, Generic[_T]):
             tunnel: The tunnel to check.
 
         Returns:
-            The observed health. A tunnel that owns no master is always healthy.
+            The observed health. A tunnel that owns no master is always healthy. One whose control
+            socket isn't in a private directory is absent, since another user could answer there.
         """
         if not tunnel.tunnelled:
             return ForwardHealth.HEALTHY
+        if not is_private(Path(tunnel.control_path).parent):
+            return ForwardHealth.ABSENT
         try:
             await self.runner.run(self._control_command(tunnel, "check"))
         except TransportError as exc:

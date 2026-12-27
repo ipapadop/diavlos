@@ -1409,7 +1409,7 @@ def _tunnelled(connect_host: str, connect_port: int) -> ResolvedForward:
     return ResolvedForward(
         ForwardSpec(remote_port=80),
         9001,
-        f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001",
+        f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001",
         ResourceState.OWNED,
         connect_host=connect_host,
         connect_port=connect_port,
@@ -1440,7 +1440,7 @@ async def test_reconcile_moves_changed_tunnel(
     moved: tuple[str, int],
 ) -> None:
     """A restarted container can come back elsewhere, while its old tunnel looks healthy."""
-    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data("h", {"forwards": [_tunnelled(*recorded).to_dict()]})
@@ -1466,7 +1466,7 @@ async def test_reconcile_keeps_unmoved_tunnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reconcile leaves a tunnel whose target did not move."""
-    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data(
@@ -1521,7 +1521,7 @@ async def test_reconcile_stopped_container(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A stopped container still exists, but publishes no port and has no address."""
-    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data(

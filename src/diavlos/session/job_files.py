@@ -42,6 +42,20 @@ _POLL_SECONDS = 0.1
 _KILL_SECONDS = 2
 """Seconds that the processes of a job get after `SIGKILL` to exit."""
 
+_KEEP_FILES = 'touch -ac -- "$job_dir"/* 2>/dev/null || :\n'
+"""Shell that keeps the host from deleting the files of a job.
+
+Hosts delete the files in `/tmp` that nobody used for some days: macOS after three. Only the access
+time changes, because `list_command` sorts by the other one.
+"""
+
+_FILES_ARE_GONE = '[ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]'
+"""Shell that succeeds if a host deleted the files that tell the state of a job.
+
+The recent output of a job that still runs can be left. Without `run` and `pid`, such a job would
+look as if it never started.
+"""
+
 _MATCH_PROCESS = (
     r"""
 job_state=pending
@@ -242,9 +256,6 @@ def probe_command(paths: JobPaths) -> str:
     """
     return _posix(
         f"{_owned_directory(paths)}{_MATCH_PROCESS}"
-        # Hosts delete the files in /tmp that nobody used for some days: macOS after three. Only the
-        # access time changes, because `list_command` sorts by the other one.
-        'touch -ac -- "$job_dir"/* 2>/dev/null || :\n'
         "job_cancelled=0 job_code=-\n"
         '[ ! -e "$job_dir/cancel" ] || job_cancelled=1\n'
         '[ ! -s "$job_dir/rc" ] || read -r job_code <"$job_dir/rc" || :\n'
@@ -394,7 +405,7 @@ def list_command(parent: PurePosixPath) -> str:
     """Render the command that prints the jobs in a directory, oldest first.
 
     It prints a line for each job: its ID, and its command text as base64, which can hold spaces. A
-    job that is removed at the same time is left out.
+    job that is removed at the same time is left out, as is one that `find_command` calls `ABSENT`.
 
     Args:
         parent: The directory that holds the directory of each job.
@@ -408,6 +419,7 @@ def list_command(parent: PurePosixPath) -> str:
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
         "ls -tr -- */cmd 2>/dev/null | while IFS=/ read -r job_id job_rest; do\n"
         '  [ -O "$job_id" ] && [ ! -L "$job_id" ] || continue\n'
+        f"  job_dir=$job_id\n  if {_FILES_ARE_GONE}; then continue; fi\n  {_KEEP_FILES}"
         '  job_text=$(base64 <"$job_id/cmd") 2>/dev/null && echo "$job_id" $job_text\n'
         "done\n"
         ":"
@@ -418,8 +430,7 @@ def _owned_directory(paths: JobPaths) -> str:
     """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it can't be used.
 
     If `/tmp` was cleaned, another user can make the directory again. Its files could then name
-    any process of this user to signal. The cleaning can also leave only the recent output of a job
-    that still runs. Without `run` and `pid`, such a job would look as if it never started.
+    any process of this user to signal. The files of a job that is found are kept from the cleaning.
 
     Args:
         paths: The files of the job.
@@ -432,9 +443,10 @@ def _owned_directory(paths: JobPaths) -> str:
         'if [ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ]; then\n'
         f"  echo {ABSENT}; exit 0\n"
         "fi\n"
-        'if [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; then\n'
+        f"if {_FILES_ARE_GONE}; then\n"
         f"  echo {ABSENT}; exit 0\n"
         "fi\n"
+        f"{_KEEP_FILES}"
     )
 
 

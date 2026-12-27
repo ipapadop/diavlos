@@ -5,13 +5,14 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from diavlos import ForwardSpec
 from diavlos.exceptions import TransportError
-from diavlos.forward import ForwardManager
+from diavlos.forward import ForwardHealth, ForwardManager
 from diavlos.registry import SessionRegistry
 from diavlos.session import SessionFactory, TmuxSession
 from diavlos.session_type import SessionType
@@ -115,6 +116,27 @@ async def test_dead_tunnel_is_restored(
         timeout=15.0,
     )
     await rebuilt.terminate()
+
+
+async def test_tunnel_is_restored_without_its_directory(
+    ssh_tmux_transport: SSHTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart of the caller can delete the directory of the control sockets."""
+    # The path of `tmp_path` is too long for a socket.
+    with tempfile.TemporaryDirectory(dir="/tmp") as runtime_dir:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime_dir)
+        manager = ForwardManager(ssh_tmux_transport.host, tmux_registry(), "h")
+        [forward] = await manager.start(
+            manager.resolve([ForwardSpec(remote_port=support.free_port())])
+        )
+        _close_master(forward.control_path, ssh_tmux_transport.host)
+        shutil.rmtree(Path(forward.control_path).parent)
+
+        restored = await manager.reconcile()
+        try:
+            assert await manager.health_all(restored) == [ForwardHealth.HEALTHY]
+        finally:
+            await manager.release_all()
 
 
 async def test_concurrent_connections(

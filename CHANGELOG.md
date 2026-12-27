@@ -19,7 +19,9 @@ All notable changes to this project are documented in this file. The format is b
 - A look at a job keeps the host from deleting its files from `/tmp`. If they are deleted, `cancel()`
   raises `SessionExecutionError`. Before, it could report success for a job that kept running.
 - An `SSHTransport` makes its directory for control sockets again if the host deleted it. Before,
-  each later command failed.
+  each later command failed. A recorded forward does the same when it is restored.
+- `SSHTransport.close()` and forwards do not use a control socket whose directory is not private any
+  more. Before, another user who made a deleted directory again could make `close()` wait forever.
 
 ## [0.1.0] - 2026-12-26
 

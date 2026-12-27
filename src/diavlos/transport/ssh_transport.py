@@ -55,10 +55,10 @@ def control_directory() -> Path | None:
     else:
         base = tempfile.gettempdir()
     directory = Path(os.path.normpath(base)) / control_directory_name()
-    return directory if _make_private(directory) else None
+    return directory if make_private(directory) else None
 
 
-def _make_private(directory: Path) -> bool:
+def make_private(directory: Path) -> bool:
     """Make a control-socket directory if it is absent, and check that only this user can reach it.
 
     Args:
@@ -69,7 +69,29 @@ def _make_private(directory: Path) -> bool:
     """
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("SSH control directory %s is unusable: %s", directory, exc)
+        return False
+    return is_private(directory)
+
+
+def is_private(directory: Path) -> bool:
+    """Check that only this user can reach a control-socket directory.
+
+    A host can delete the directory from `/tmp`, and another user can then make it again. So check
+    it before each connection to a socket in it.
+
+    Args:
+        directory: The directory.
+
+    Returns:
+        `True` if it is private; `False` if it is absent or, after a logged warning, if it isn't
+        private.
+    """
+    try:
         info = directory.lstat()
+    except FileNotFoundError:
+        return False
     except OSError as exc:
         logger.warning("SSH control directory %s is unusable: %s", directory, exc)
         return False
@@ -432,12 +454,17 @@ class SSHTransport(Transport):
         ssh_config here, because `%C` in the path depends on the host name, port, and user that
         it sets. `LogLevel` overrides one that would hide why ssh failed.
 
+        Nothing is asked if the directory of the socket is gone or isn't private any more. No later
+        call uses a master there, and one that still runs ends once idle.
+
         Args:
             control_path: The master's control socket.
 
         Raises:
             TransportError: If the master may still take calls.
         """
+        if not is_private(Path(control_path).parent):
+            return
         options = ["-o", "LogLevel=ERROR", "-S", control_path, "-O", "stop"]
         try:
             result = await run_process(
@@ -475,7 +502,7 @@ class SSHTransport(Transport):
             The SSH `-o` option arguments, empty when multiplexing is off or the directory of the
             socket isn't private any more.
         """
-        if control_path is None or not _make_private(Path(control_path).parent):
+        if control_path is None or not make_private(Path(control_path).parent):
             return []
         return [
             "-o",
