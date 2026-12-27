@@ -57,19 +57,22 @@ Diavlos needs Python 3.11 or later and runs on Linux. macOS is untested, and Win
 supported.
 
 ```shell
-python -m pip install diavlos
+python -m pip install diavlos  # with pip
+uv add diavlos                 # or in a uv project
 ```
 
 **Note:** Diavlos is not on PyPI yet. Until the first release, install it from GitHub:
 
 ```shell
-python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos"
+python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos"  # with pip
+uv add "diavlos @ git+https://github.com/ipapadop/diavlos"                 # or in a uv project
 ```
 
 For Docker sessions on a remote host, install the `docker-ssh` extra:
 
 ```shell
-python -m pip install "diavlos[docker-ssh]"
+python -m pip install "diavlos[docker-ssh]"  # with pip
+uv add "diavlos[docker-ssh]"                 # or in a uv project
 ```
 
 Diavlos does not install the programs that it runs, such as `tmux`, `dtach`, `ssh`, and the Docker
