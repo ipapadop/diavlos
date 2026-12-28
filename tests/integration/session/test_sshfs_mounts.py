@@ -13,7 +13,6 @@ import pytest
 from diavlos import Diavlos
 from diavlos.exceptions import (
     MountRecoveryError,
-    MountSetupError,
     SessionCleanupError,
     SessionExecutionError,
     SessionSetupError,
@@ -364,11 +363,6 @@ async def test_staged_mount_point(
     manager = MountManager(sshfs_environment.transport, diavlos.registry, session.handle_id)
     specs = [MountSpec(sshfs_environment.source_path, f"/{token}/{i}") for i in range(2)]
 
-    if sys.platform == "darwin":
-        # A container runs in a virtual machine there, which doesn't see the mounts.
-        with pytest.raises(MountSetupError, match="macOS session host"):
-            await manager.prepare(specs, staged=True)
-        return
     mounts = await manager.prepare(specs, staged=True)
     for mount in mounts:
         _cleanup(request, diavlos, sshfs_environment, mount.host_path)
