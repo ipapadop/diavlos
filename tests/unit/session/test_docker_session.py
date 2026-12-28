@@ -130,7 +130,8 @@ async def test_run_cmd_failure() -> None:
 async def test_terminate() -> None:
     """Test that terminate stops the container and clears the registry."""
     mock_docker = MagicMock()
-    mock_container = MagicMock()
+    mock_container = _named_container("diavlos", {"diavlos.handle": "test-handle"})
+    mock_container.id = "12345"
     mock_docker.containers.get.return_value = mock_container
     registry = SessionRegistry()
     registry.set_session(
@@ -684,7 +685,8 @@ async def test_terminate_order(mounted_docker) -> None:
     client, registry = mounted_docker
     session = await _create_mounted(registry)
     registry.events.clear()
-    container = MagicMock()
+    container = _named_container("diavlos-new-handle", {"diavlos.handle": "new-handle"})
+    container.id = "container-id"
     client.containers.get.return_value = container
 
     await session.terminate()
@@ -1626,11 +1628,37 @@ async def test_cleanup_spares_unproven_container(
             "diavlos.runtime.docker",
             logging.WARNING,
             (
-                "Leaving container 'diavlos-h' in place: its name or owner label does not match "
+                "Leaving container 'diavlos-h' in place: its ID, name, or label does not match "
                 "session 'h'"
             ),
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("actual_id", "labels", "removed"),
+    [
+        ("recorded", {"diavlos.handle": "h"}, True),
+        ("recorded", {}, False),
+        ("recorded", {"diavlos.handle": "other"}, False),
+        ("recorded-prefix", {"diavlos.handle": "h"}, False),
+    ],
+    ids=["own", "unlabelled", "another-handle", "id-prefix-match"],
+)
+async def test_release_by_id_needs_proof(
+    actual_id: str, labels: dict[str, str], *, removed: bool
+) -> None:
+    """A changed record must not name a container that the session didn't create."""
+    container = _named_container("renamed", labels)
+    container.id = actual_id
+    client = MagicMock()
+    client.containers.get.return_value = container
+    registry = SessionRegistry()
+    data = _creating_record(registry, "diavlos-h")["data"] | {"container_id": "recorded"}
+
+    await DockerRuntime.release(MagicMock(), registry, "h", data, client)
+
+    assert container.remove.called is removed
 
 
 @pytest.mark.usefixtures("permissive_umask")
@@ -1851,7 +1879,12 @@ async def _create_plain(
     """Create a local Docker session over a mocked client, and return both."""
     client = MagicMock()
     container = MagicMock(id="container-id")
-    client.containers.run.return_value = container
+
+    def run(*_args: Any, labels: dict[str, str], **_kwargs: Any) -> MagicMock:
+        container.attrs = {"Config": {"Labels": labels}}
+        return container
+
+    client.containers.run.side_effect = run
     client.containers.get.return_value = container
     monkeypatch.setattr("diavlos.runtime.docker.docker.from_env", lambda: client)
     session = await DockerSession.create(

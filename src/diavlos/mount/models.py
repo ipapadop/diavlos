@@ -10,7 +10,13 @@ from pathlib import PurePosixPath
 from typing import ClassVar, cast
 
 from diavlos.exceptions import MountConfigurationError
-from diavlos.registry.resources import ResourceState, require_fields
+from diavlos.registry.resources import (
+    ResourceState,
+    optional_string_field,
+    require_fields,
+    state_field,
+    string_field,
+)
 from diavlos.transport.ssh_transport import validate_host
 
 
@@ -205,23 +211,14 @@ class SSHFSConfig:
         """
         fields = ("source_host", "port", "identity_file", "known_hosts_file", "options")
         require_fields(data, fields, "SSHFSConfig", MountConfigurationError)
-        source_host = data["source_host"]
+        source_host = string_field(data, "source_host", MountConfigurationError)
         port = data["port"]
-        identity_file = data["identity_file"]
-        known_hosts_file = data["known_hosts_file"]
+        identity_file = optional_string_field(data, "identity_file", MountConfigurationError)
+        known_hosts_file = optional_string_field(data, "known_hosts_file", MountConfigurationError)
         options = data["options"]
 
-        if not isinstance(source_host, str):
-            msg = "source_host must be a string"
-            raise MountConfigurationError(msg)
         if isinstance(port, bool) or not isinstance(port, int):
             msg = "port must be an integer"
-            raise MountConfigurationError(msg)
-        if identity_file is not None and not isinstance(identity_file, str):
-            msg = "identity_file must be a string or null"
-            raise MountConfigurationError(msg)
-        if known_hosts_file is not None and not isinstance(known_hosts_file, str):
-            msg = "known_hosts_file must be a string or null"
             raise MountConfigurationError(msg)
         if not isinstance(options, list) or not all(
             isinstance(option, str) for option in cast("list[object]", options)
@@ -326,42 +323,20 @@ class ResolvedMount:
         fields = ("spec", "host_path", "provider_type", "state", "directory_created", "tag")
         require_fields(data, fields, "resolved mount", MountConfigurationError)
         spec_data = data["spec"]
-        host_path = data["host_path"]
-        provider_type = data["provider_type"]
-        state = data["state"]
         directory_created = data["directory_created"]
-        tag = data["tag"]
 
         if not isinstance(spec_data, Mapping):
             msg = "spec must be a serialized mount specification"
             raise MountConfigurationError(msg)
-        if not isinstance(host_path, str):
-            msg = "host_path must be a string"
-            raise MountConfigurationError(msg)
-        if not isinstance(provider_type, str):
-            msg = "provider_type must be a string"
-            raise MountConfigurationError(msg)
-        if not isinstance(state, str):
-            msg = "state must be a string"
-            raise MountConfigurationError(msg)
         if not isinstance(directory_created, bool):
             msg = "directory_created must be a boolean"
             raise MountConfigurationError(msg)
-        if not isinstance(tag, str):
-            msg = "tag must be a string"
-            raise MountConfigurationError(msg)
-
-        try:
-            resource_state = ResourceState(state)
-        except ValueError as exc:
-            msg = f"state must be a valid resource state: {state!r}"
-            raise MountConfigurationError(msg) from exc
 
         return cls(
             spec=MountSpec.from_dict(cast("Mapping[str, object]", spec_data)),
-            host_path=host_path,
-            provider_type=provider_type,
-            state=resource_state,
+            host_path=string_field(data, "host_path", MountConfigurationError),
+            provider_type=string_field(data, "provider_type", MountConfigurationError),
+            state=state_field(data, MountConfigurationError),
             directory_created=directory_created,
-            tag=tag,
+            tag=string_field(data, "tag", MountConfigurationError),
         )

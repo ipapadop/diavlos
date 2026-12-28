@@ -23,6 +23,9 @@ All notable changes to this project are documented in this file. The format is b
 - `SSHTransport.close()` and forwards do not use a control socket whose directory is not private any
   more. Before, another user who made a deleted directory again could make `close()` wait forever. A
   directory of another user also no longer blocks the cleanup of a session.
+- Code in a session can no longer make `list_jobs()` and the calls of a job wait forever, or return
+  very much data, by replacing a file of a job with a FIFO or a large file.
+- Cleanup removes a container by its recorded ID only if the container has the label of the session.
 
 ## [0.1.0] - 2026-12-26
 
