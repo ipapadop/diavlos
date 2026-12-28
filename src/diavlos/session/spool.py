@@ -20,6 +20,7 @@ asks for input would otherwise take the next command as its answer.
 
 import asyncio
 import base64
+import re
 import shlex
 import time
 import uuid
@@ -30,7 +31,7 @@ from pathlib import PurePosixPath
 
 from diavlos.command import CommandResult
 from diavlos.concurrency import settled, within
-from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
+from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, TransportError
 from diavlos.private_directory import private_directory_command
 from diavlos.session_root import SPOOL_DIRECTORY, session_root_path
 from diavlos.transport import Transport
@@ -40,6 +41,12 @@ LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
 
 Module scope because the tests patch it to drive the liveness path without waiting.
 """
+
+PARTIAL_OUTPUT_BYTES = 64 * 1024
+"""Longest end of each output stream that a timed-out command reports."""
+
+INTERRUPTED = "interrupted"
+"""What stands in place of the exit code of a command that an interrupt dropped."""
 
 MINIMUM_CALL_SECONDS = 5.0
 """Time that a call to the host gets, even if less of the caller's timeout is left.
@@ -246,8 +253,106 @@ async def run_spooled(
             transport, paths, sentinel, command, deadline=deadline, is_alive=is_alive
         )
     except TimeoutError:
+        stdout, stderr = await _partial_output(transport, paths, sentinel)
         msg = f"Command did not finish within {timeout} seconds: {command}"
-        raise SessionTimeoutError(msg) from None
+        raise SessionTimeoutError(msg, stdout=stdout, stderr=stderr) from None
+
+
+def partial_text(output: bytes) -> str:
+    """Return the text of the end of an output, without the rest of a character that was cut.
+
+    Args:
+        output: The last bytes of the output.
+
+    Returns:
+        The text. Other bytes that aren't UTF-8 are replaced.
+    """
+    start = 0
+    if len(output) >= PARTIAL_OUTPUT_BYTES:
+        output = output[-PARTIAL_OUTPUT_BYTES:]
+        while start < min(3, len(output)) and output[start] & 0xC0 == 0x80:
+            start += 1
+    return output[start:].decode(errors="replace")
+
+
+async def _partial_output(
+    transport: Transport, paths: SpoolPaths, sentinel: str
+) -> tuple[str, str]:
+    """Return the end of what an unfinished command has written so far.
+
+    Args:
+        transport: The transport reaching the destination host.
+        paths: The spool files of the command.
+        sentinel: The per-command marker separating the two streams.
+
+    Returns:
+        The standard output and the standard error; empty if they can't be read, because the
+        timeout is what the caller has to know.
+    """
+    read = (
+        f"tail -c {PARTIAL_OUTPUT_BYTES} -- {shlex.quote(paths.stdout)} | base64 && "
+        f"printf '%s' {shlex.quote(sentinel)} && "
+        f"tail -c {PARTIAL_OUTPUT_BYTES} -- {shlex.quote(paths.stderr)} | base64"
+    )
+    try:
+        output = await within(transport.run(read), MINIMUM_CALL_SECONDS)
+        stdout, found, stderr = output.partition(sentinel)
+        if not found:
+            return "", ""
+        return partial_text(base64.b64decode(stdout)), partial_text(base64.b64decode(stderr))
+    except (TimeoutError, TransportError, ValueError):
+        return "", ""
+
+
+def unreported_command(handle_id: str) -> str:
+    """Render the command that prints the spool directories of the commands without a result.
+
+    Args:
+        handle_id: The unique handle identifier for the session.
+
+    Returns:
+        The shell command, which prints the name of one directory on each line.
+    """
+    script = (
+        f"cd {shlex.quote(str(spool_root(handle_id)))} 2>/dev/null || exit 0\n"
+        'for spool in *; do [ ! -d "$spool" ] || [ -f "$spool/rc" ] || echo "$spool"; done'
+    )
+    return f"sh -c {shlex.quote(script)}"
+
+
+def drop_command(handle_id: str, tokens: Iterable[str]) -> str:
+    """Render the command that ends the waits for commands that an interrupt dropped.
+
+    A command that reported in the meantime keeps its result.
+
+    Args:
+        handle_id: The unique handle identifier for the session.
+        tokens: The names of the spool directories of the commands.
+
+    Returns:
+        The shell command.
+    """
+    script = (
+        f"cd {shlex.quote(str(spool_root(handle_id)))} 2>/dev/null || exit 0\n"
+        f"for spool in {shlex.join(tokens)}; do\n"
+        '  [ -d "$spool" ] && [ ! -f "$spool/rc" ] || continue\n'
+        f'  printf {INTERRUPTED} >"$spool/rc.drop" && '
+        'mv -- "$spool/rc.drop" "$spool/rc"\n'
+        "done"
+    )
+    return f"sh -c {shlex.quote(script)}"
+
+
+def is_spool_token(name: str) -> bool:
+    """Return whether a name is that of a spool directory: 32 lowercase hexadecimal digits.
+
+    Args:
+        name: The name to check.
+
+    Returns:
+        `True` if it is one; `False` otherwise.
+    """
+    return re.fullmatch("[0-9a-f]{32}", name) is not None
 
 
 async def _wait_for_result(
@@ -481,6 +586,12 @@ async def _collect(
         return None
 
     _, raw_exit_code, stdout, stderr = output.split(sentinel, 3)
+    if raw_exit_code.strip() == INTERRUPTED:
+        msg = (
+            "The session was interrupted before it reported the outcome of the command, "
+            f"which may not have run at all: {command}"
+        )
+        raise SessionExecutionError(msg)
     try:
         exit_code = int(raw_exit_code.strip())
     except ValueError as exc:

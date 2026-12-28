@@ -228,6 +228,10 @@ class TmuxSession(SpooledSession):
             )
         )
 
+    async def _send_interrupt(self) -> None:
+        """Press Ctrl+C in the tmux session's shell."""
+        await self.transport.run(self._tmux_command("send-keys", "C-c", pane=True))
+
     async def _send_line(self, line: str) -> None:
         """Type one line into the tmux session's shell and press Enter.
 

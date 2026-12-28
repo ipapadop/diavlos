@@ -6,6 +6,7 @@ import base64
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import uuid
@@ -23,7 +24,14 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.private_directory import private_directory_command
-from diavlos.session.spool import run_spooled, spool_root
+from diavlos.session.spool import (
+    PARTIAL_OUTPUT_BYTES,
+    drop_command,
+    partial_text,
+    run_spooled,
+    spool_root,
+    unreported_command,
+)
 from diavlos.transport import LocalTransport, Transport
 
 SENTINEL_PATTERN = re.compile(r"__DIAVLOS_EXEC_[0-9a-f]{32}__")
@@ -221,7 +229,7 @@ async def test_unreadable_file_keeps_spool(local_session_root, name: str) -> Non
 async def test_timeout_keeps_spool() -> None:
     transport = FakeSpoolTransport(pending_polls=1_000)
 
-    with pytest.raises(SessionTimeoutError, match="did not finish within"):
+    with pytest.raises(SessionTimeoutError, match="did not finish within") as raised:
         await run_spooled(
             transport,
             transport.send,
@@ -231,7 +239,87 @@ async def test_timeout_keeps_spool() -> None:
         )
 
     # Only the poll removes the spool, and only once the exit code exists.
-    assert all(command.startswith("if [ -f ") for command in transport.commands[1:])
+    *polls, partial = transport.commands[1:]
+    assert all(command.startswith("if [ -f ") for command in polls)
+    assert partial.startswith("tail -c ")
+    # The output can't be read here, and the timeout is what counts.
+    assert (raised.value.stdout, raised.value.stderr) == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"short \xc3\xa9", "short é"),
+        # Only a full read can start in the middle of a character.
+        (b"\x82\xac" + b"x" * PARTIAL_OUTPUT_BYTES, "x" * PARTIAL_OUTPUT_BYTES),
+        (b"\x82\xac" + b"x" * (PARTIAL_OUTPUT_BYTES - 2), "x" * (PARTIAL_OUTPUT_BYTES - 2)),
+        (b"\xff\xfe", "\ufffd\ufffd"),
+    ],
+    ids=["whole", "longer", "cut-character", "binary"],
+)
+def test_partial_text(output: bytes, expected: str) -> None:
+    assert partial_text(output) == expected
+
+
+async def test_timeout_reports_partial_output(tmp_path: Path, monkeypatch) -> None:
+    """What a real shell wrote before the timeout is on the error, but not in its message."""
+    monkeypatch.setattr("diavlos.session.spool.spool_root", lambda _handle: tmp_path / "exec")
+    monkeypatch.setattr(
+        "diavlos.session.spool.private_directory_command",
+        lambda path, **_options: f"mkdir -p {path}",
+    )
+    processes: list[subprocess.Popen[bytes]] = []
+
+    async def send(line: str) -> None:
+        processes.append(subprocess.Popen(["/bin/sh", "-c", line], start_new_session=True))
+
+    try:
+        with pytest.raises(SessionTimeoutError) as raised:
+            await run_spooled(
+                LocalTransport(),
+                send,
+                handle_id="handle",
+                command="echo o''ut; echo e''rr >&2; sleep 30",
+                timeout=1,
+            )
+    finally:
+        for process in processes:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+    assert (raised.value.stdout, raised.value.stderr) == ("out\n", "err\n")
+    assert "\nout" not in str(raised.value)
+
+
+async def test_dropped_command_is_reported() -> None:
+    """A command that an interrupt dropped must not pass for one that ended."""
+    transport = FakeSpoolTransport(exit_code="interrupted")
+
+    with pytest.raises(SessionExecutionError, match="may not have run"):
+        await run_spooled(transport, transport.send, handle_id="handle", command="queued")
+
+
+async def test_drop_keeps_a_result(tmp_path: Path, monkeypatch) -> None:
+    """Only the listed commands that never reported are marked."""
+    monkeypatch.setattr("diavlos.session.spool.spool_root", lambda _handle: tmp_path)
+    waiting, ended, later = ("a" * 32, "b" * 32, "c" * 32)
+    for name in (waiting, ended, later):
+        (tmp_path / name).mkdir()
+    (tmp_path / ended / "rc").write_text("3")
+
+    listed = (await LocalTransport().run(unreported_command("handle"))).split()
+    await LocalTransport().run(drop_command("handle", [waiting, ended]))
+
+    assert listed == [waiting, later]
+    assert (tmp_path / waiting / "rc").read_text() == "interrupted"
+    assert (tmp_path / ended / "rc").read_text() == "3"
+    assert list((tmp_path / later).iterdir()) == []
+
+
+async def test_unreported_without_spool(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("diavlos.session.spool.spool_root", lambda _handle: tmp_path / "missing")
+
+    assert await LocalTransport().run(unreported_command("handle")) == ""
 
 
 async def _blocked_send(_line: str) -> None:

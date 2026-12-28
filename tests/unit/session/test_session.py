@@ -2,15 +2,21 @@
 import asyncio
 import json
 import logging
+import socket
 from pathlib import Path
 from typing import Never, cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from diavlos import DockerSession, DtachSession, TmuxSession
 from diavlos.command import CommandResult
-from diavlos.exceptions import BatchSyncError, SessionExecutionError, TransportError
+from diavlos.exceptions import (
+    BatchSyncError,
+    SessionExecutionError,
+    SessionTimeoutError,
+    TransportError,
+)
 from diavlos.mount import MountManager, MountSpec, ResolvedMount
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resources import ResourceState
@@ -457,12 +463,11 @@ def _backend_session(backend: str) -> Session:
     if backend == "dtach":
         return DtachSession(spooling_transport(), workspace="/w", **fields)
     client = MagicMock()
-    client.containers.get.return_value.exec_run.side_effect = (
-        lambda _command, *, demux=False, **_scope: (
-            0,
-            (b"", b"") if demux else b"",
-        )
-    )
+    client.containers.get.return_value.exec_run.return_value = (0, b"")
+    connection, daemon = socket.socketpair()
+    daemon.close()
+    client.api.exec_start.return_value = connection
+    client.api.exec_inspect.return_value = {"ExitCode": 0}
     return DockerSession(
         MagicMock(spec=Transport), container_id="c", image="alpine", docker_client=client, **fields
     )
@@ -481,3 +486,16 @@ async def test_command_log(caplog, backend: str, method: str) -> None:
     assert "command" in caplog.text
     assert "'h'" in caplog.text
     assert "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize("backend", ["tmux", "dtach"])
+async def test_interrupt_reports_a_busy_shell(monkeypatch, backend: str) -> None:
+    """A command that ignores the signal must not pass for one that was stopped."""
+    session = _backend_session(backend)
+    monkeypatch.setattr(session, "exec_cmd", AsyncMock(side_effect=SessionTimeoutError("secret")))
+    monkeypatch.setattr(session, "list_jobs", AsyncMock(return_value=[]))
+
+    with pytest.raises(SessionTimeoutError, match="still busy 3 seconds") as raised:
+        await session.interrupt(timeout=3)
+
+    assert "secret" not in str(raised.value)

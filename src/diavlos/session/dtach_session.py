@@ -9,7 +9,7 @@ from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, 
 from diavlos.mount import MountManager, MountSpec, SSHFSConfig
 from diavlos.registry import SessionRegistry
 from diavlos.registry.records import SessionResourceData
-from diavlos.runtime.dtach import STOP_TIMEOUT_SECONDS, DtachPaths, DtachRuntime
+from diavlos.runtime.dtach import INTERRUPT_TRAP, STOP_TIMEOUT_SECONDS, DtachPaths, DtachRuntime
 from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
@@ -285,6 +285,23 @@ class DtachSession(SpooledSession):
         await self.transport.interactive(
             f"exec {shlex.quote(self.runtime_class.executable)} -a {shlex.quote(self.socket_path)}"
         )
+
+    async def _send_interrupt(self) -> None:
+        """Send `SIGINT` to the shell and to the command that it runs.
+
+        Ctrl+C on the terminal would also end the `tail` that feeds the shell, and the session.
+        """
+        await DtachRuntime.interrupt(self.runtime_data(), self.transport)
+
+    async def _send_command_line(self, line: str) -> None:
+        """Hand the shell a command that `INTERRUPT_TRAP` can end.
+
+        The trap is set again each time, because an earlier command can have changed it.
+
+        Args:
+            line: The shell line to send.
+        """
+        await self._send_line(f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n diavlos_running=")
 
     async def _send_line(self, line: str) -> None:
         """Write one line of shell into the FIFO the session's shell reads from.

@@ -16,9 +16,16 @@ from pathlib import Path
 import docker
 import pytest
 
-from diavlos.exceptions import DiavlosError, MountConfigurationError
+from diavlos.command import CommandResult
+from diavlos.exceptions import (
+    DiavlosError,
+    MountConfigurationError,
+    SessionExecutionError,
+    SessionTimeoutError,
+)
 from diavlos.mount import MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.sshfs import SSHFSProvider
+from diavlos.session import Session
 from diavlos.transport import Transport
 
 
@@ -40,6 +47,40 @@ async def run_cli(registry: Path, *arguments: str) -> tuple[int | None, str, str
     )
     out, err = await process.communicate()
     return process.returncode, out.decode(), err.decode()
+
+
+async def check_interrupt(session: Session, workspace: str) -> None:
+    """Check that `interrupt()` stops only the command that keeps a shell busy."""
+    after = f"{workspace}/after"
+    job = await session.start_job("sleep 6; echo survived")
+    # With a directory of its own, the command runs in a subshell.
+    for scope in ({}, {"cwd": "/tmp"}):
+        with pytest.raises(SessionTimeoutError) as raised:
+            await session.exec_cmd(
+                f"echo out; echo err >&2; sleep 60; echo x > {after}", timeout=1, **scope
+            )
+        assert (raised.value.stdout, raised.value.stderr) == ("out\n", "err\n")
+
+        await session.interrupt()
+
+        free = await session.exec_cmd(f"test ! -e {after} && echo free", timeout=10)
+        assert free.stdout == "free\n"
+
+    waiting = asyncio.create_task(session.exec_cmd("sleep 60"))
+    await asyncio.sleep(0.5)
+    await session.interrupt()
+    # Some shells still run the end of the line, which reports the status of the signal.
+    (outcome,) = await asyncio.wait_for(asyncio.gather(waiting, return_exceptions=True), 10)
+    dropped = isinstance(outcome, SessionExecutionError) and "interrupted" in str(outcome)
+    assert dropped or (isinstance(outcome, CommandResult) and outcome.exit_code == 130)
+
+    await session.interrupt()  # An idle shell survives it.
+    assert (await job.wait(timeout=20)).stdout == "survived\n"
+
+    with suppress(SessionTimeoutError):
+        await session.exec_cmd("trap '' INT; sleep 5", timeout=0.5)
+    with pytest.raises(SessionTimeoutError, match="still busy"):
+        await session.interrupt(timeout=1)
 
 
 def tmux_names(request: pytest.FixtureRequest, transport: Transport) -> tuple[str, str]:

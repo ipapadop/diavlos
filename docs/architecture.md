@@ -230,6 +230,22 @@ is empty, because the shell reads its next line from the same terminal. The comm
 session's own shell, or in a subshell if the call gives `cwd` or `env`. See [Running
 commands](sessions.md#running-commands).
 
+### Interrupts in tmux and dtach
+
+`SpooledSession.interrupt()` frees a shell that a command keeps busy. The rules are:
+
+- **Proof.** The shell takes its lines in order. An empty command that returns after the interrupt
+  therefore proves that the shell is free, and that every earlier command without a result will
+  never report one.
+- **Dropped commands.** `interrupt()` lists the commands without a result before it sends the
+  interrupt. After the proof, it gives those that still have none a mark in place of the exit code,
+  so that their callers stop waiting. It cancels the jobs that were pending in the same way.
+- **tmux.** Ctrl+C goes to the terminal, which also drops the lines that wait there.
+- **dtach.** Ctrl+C on the terminal would also end the `tail` that feeds the shell. Diavlos
+  therefore sends `SIGINT` to the shell and to its descendants, the shell first. The shell reads a
+  pipe, so by default it would end. A trap, `INTERRUPT_TRAP`, ends only the command instead.
+  Diavlos sends no signal to a shell that does not catch it.
+
 ### Jobs
 
 A job keeps its whole state in files inside the session, and the registry does not record it. A
@@ -532,7 +548,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
-| `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`. |
+| `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, and `_send_interrupt()` if it can interrupt its shell. |
 | `spool.py` | Collects exit codes and output for tmux and dtach. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
 | `job_files.py` | The files of a job, and the shell commands that write, probe, read, and cancel it. |

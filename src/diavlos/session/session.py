@@ -47,6 +47,9 @@ from diavlos.transport.releasing import releasing
 
 logger = logging.getLogger(__name__)
 
+INTERRUPT_TIMEOUT_SECONDS = 10.0
+"""Default seconds that an interrupted shell has to become free."""
+
 JOB_LAUNCH_GRACE_SECONDS = SETTLE_SECONDS
 """Seconds that a cancelled `start_job()` still waits for the session to take the job.
 
@@ -303,6 +306,32 @@ class Session(ABC):
             TransportError: If the session host can't be reached.
         """
         return await find_jobs(self._job_host())
+
+    async def interrupt(
+        self,
+        *,
+        timeout: float = INTERRUPT_TIMEOUT_SECONDS,  # noqa: ARG002
+    ) -> None:
+        """Stop the command that keeps the session's shell busy, as Ctrl+C does.
+
+        Use it if `exec_cmd()` timed out and its command still runs, because the next command
+        waits for the shell. Running jobs go on. The call returns once the shell is free.
+
+        Only a backend whose commands share one shell can do this. In a Docker session, commands
+        don't wait for each other.
+
+        Args:
+            timeout: The number of seconds to wait for the shell to become free.
+
+        Raises:
+            SessionTimeoutError: If the shell is still busy when `timeout` elapses, for example
+                because the command ignores the signal.
+            SessionExecutionError: If the backend has no shared shell, or the session ended.
+            SessionStateError: If the session isn't active.
+            TransportError: If the session host can't be reached.
+        """
+        msg = f"The commands of this {type(self).__name__} share no shell that can be interrupted"
+        raise SessionExecutionError(msg)
 
     @abstractmethod
     async def capture_output(self, *, lines: int = DEFAULT_CAPTURE_LINES) -> str:

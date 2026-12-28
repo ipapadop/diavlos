@@ -27,6 +27,14 @@ from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
 
+INTERRUPT_TRAP = " trap '[ -z \"${diavlos_running-}\" ] || return 130' INT"
+"""The line that lets `DtachRuntime.interrupt()` end a command without ending the shell.
+
+The shell of a dtach session reads a pipe, so by default it ends on `SIGINT`. The trap ends the
+script of an `exec_cmd()` command, for which `diavlos_running` is set. Between commands it does
+nothing, because there a `return` would end a zsh.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class DtachPaths:
@@ -69,7 +77,8 @@ class DtachStartCommand(Command):
         Returns:
             The dtach shell command string.
         """
-        inner_command = f"tail -f {shlex.quote(self.fifo)} | {shlex.quote(self.shell)}"
+        lines = f"echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {shlex.quote(self.fifo)}"
+        inner_command = f"{{ {lines}; }} | {shlex.quote(self.shell)}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
         return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
@@ -311,6 +320,45 @@ class DtachRuntime(Runtime):
             'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
         )
         return [int(pid) for pid in output.split()]
+
+    @classmethod
+    async def interrupt(cls, data: dict[str, Any], transport: Transport) -> None:
+        """Send `SIGINT` to the session's shell and to the processes that it started.
+
+        The shell is the child of the leader of the POSIX session that catches the signal. One that
+        doesn't would end, and with it the session, so nothing is signalled then. The shell gets
+        the signal first: if its command ended before that, it would go on with the next one. A
+        background process of the shell ignores the signal.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Raises:
+            TransportError: If the processes can't be inspected.
+        """
+        bounded = (
+            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
+            f"{shlex.quote(cls.pgrep_executable)}"
+        )
+        for leader in await cls._find_process_sessions(data, transport):
+            script = (
+                f"for shell in $({bounded} -P {leader}); do\n"
+                "  caught=\n"
+                "  while read -r name value; do\n"
+                '    [ "$name" != SigCgt: ] || caught=$value\n'
+                '  done <"/proc/$shell/status"\n'
+                "  case $caught in *[2367abef]) ;; *) continue ;; esac\n"  # bit 1 is SIGINT
+                "  found=$shell next=$shell\n"
+                '  while [ -n "$next" ]; do\n'
+                f'    next=$({bounded} -P "$(echo $next | tr " " ,)")\n'
+                '    found="$found $next"\n'
+                "  done\n"
+                '  for pid in $found; do kill -s INT "$pid" 2>/dev/null; done\n'
+                "done\n"
+                ":"
+            )
+            await transport.run(f"sh -c {shlex.quote(script)}")
 
     @classmethod
     async def release(
