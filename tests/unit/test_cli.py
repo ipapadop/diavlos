@@ -20,6 +20,7 @@ from unittest.mock import DEFAULT, AsyncMock, MagicMock
 import pytest
 
 from diavlos import (
+    BatchSyncError,
     CommandResult,
     Diavlos,
     ForwardSpec,
@@ -33,6 +34,8 @@ from diavlos import (
     Session,
     SessionExecutionError,
     SessionType,
+    SyncFailure,
+    SyncMapping,
     TransportError,
     cli,
 )
@@ -384,7 +387,23 @@ def test_exec_does_not_hold_lock(
             "dtach",
             {"workspace": "/w", "keep_log": True},
         ),
-        (["docker", "alpine", "--name", "box"], "docker", {"image": "alpine", "name": "box"}),
+        (
+            ["docker", "alpine", "--name", "box"],
+            "docker",
+            {"image": "alpine", "name": "box", "forwards": []},
+        ),
+        (
+            ["docker", "alpine", "--forward", "80", "--forward", "8443:443"],
+            "docker",
+            {
+                "image": "alpine",
+                "name": None,
+                "forwards": [
+                    ForwardSpec(remote_port=80),
+                    ForwardSpec(remote_port=443, local_port=8443),
+                ],
+            },
+        ),
     ],
 )
 def test_create_prints_the_handle(
@@ -444,6 +463,7 @@ def test_attach_exit_status(
         (["exec", "h", "sleep 1000"], "exec_cmd"),
         (["push", "h", "big", "/big"], "sync_local_to_remote"),
         (["pull", "h", "/big", "big"], "sync_remote_to_local"),
+        (["push-manifest", "h", "m.json"], "sync_from_manifest"),
     ],
 )
 def test_time_limit_covers_rebuild_only(
@@ -720,6 +740,51 @@ def test_push_and_pull_name_the_source_first(file: cli.RegistryFile, session: Ma
 
     session.sync_local_to_remote.assert_awaited_once_with("here", "/there")
     session.sync_remote_to_local.assert_awaited_once_with("/there", "here")
+
+
+@pytest.mark.parametrize("value", ["", "http", ":80", "80:", "1:2:3", "0", "80:65536"])
+def test_create_refuses_a_malformed_forward(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    with pytest.raises(SystemExit):
+        _run(file, "create", "docker", "alpine", "--forward", value)
+
+    assert "is not [LOCAL_PORT:]PORT" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("options", "base_path", "max_workers"),
+    [([], None, None), (["--base-path", "data", "--max-workers", "1"], "data", 1)],
+)
+def test_push_manifest(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    options: list[str],
+    base_path: str | None,
+    max_workers: int | None,
+) -> None:
+    assert _run(file, "push-manifest", *options, "h", "m.json") == 0
+
+    session.sync_from_manifest.assert_awaited_once_with(
+        "m.json", base_path, max_workers=max_workers
+    )
+
+
+def test_push_manifest_names_each_failed_copy(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.sync_from_manifest.side_effect = BatchSyncError(
+        "2 transfers failed",
+        [SyncFailure(SyncMapping(name, "/d"), TransportError("no\x1b")) for name in ("a", "b\n")],
+    )
+
+    assert _run(file, "push-manifest", "h", "m.json") == cli.FAILURE
+
+    assert capsys.readouterr().err.splitlines() == [
+        "diavlos-cli: 2 transfers failed",
+        r"  not copied: a to /d: no\x1b",
+        r"  not copied: b\n to /d: no\x1b",
+    ]
 
 
 def test_failed_copy_is_an_error(

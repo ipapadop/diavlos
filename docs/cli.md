@@ -27,7 +27,7 @@ go before `COMMAND`:
 |---|---|---|---|
 | `create tmux` | `NAME WORKSPACE` | `--host HOST` | Creates a tmux session that starts in `WORKSPACE`, and prints its handle |
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
-| `create docker` | `IMAGE` | `--host HOST`, `--name NAME` | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container |
+| `create docker` | `IMAGE` | `--host HOST`, `--name NAME`, `--forward [LOCAL_PORT:]PORT` | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
 | `list` | | `--json` | Lists the sessions with their status. `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
@@ -39,6 +39,7 @@ go before `COMMAND`:
 | `cancel` | `HANDLE JOB` | | Ends a job, or keeps it from starting |
 | `remove-job` | `HANDLE JOB` | | Deletes the output of a job that has ended |
 | `push` | `HANDLE LOCAL REMOTE` | | [Copies](#file-copies) a file or directory from this machine to a session |
+| `push-manifest` | `HANDLE MANIFEST` | `--base-path DIR`, `--max-workers N` | [Copies](#copies-from-a-manifest) the files that a JSON manifest lists from this machine to a session |
 | `pull` | `HANDLE REMOTE LOCAL` | | [Copies](#file-copies) a file or directory from a session to this machine |
 | `forward` | `HANDLE REMOTE_PORT` | `--local-port PORT`, `--target-host ADDRESS` | Makes a port of a session reachable on this machine, and prints the local port. See [Port forwards](#port-forwards) |
 | `reverse-forward` | `HANDLE LOCAL_PORT` | `--remote-port PORT`, `--local-host ADDRESS` | Makes a port of this machine reachable from a session, and prints the `ADDRESS:PORT` to use there |
@@ -102,6 +103,22 @@ copy from a session](sessions.md#symlinks-in-a-copy-from-a-session).
 Use an absolute path in the session, and name the whole destination, not only the directory that
 receives it. See [Copying files](sessions.md#copying-files). A copy has no time limit.
 
+### Copies from a manifest
+
+`push-manifest` copies every file that a JSON manifest lists:
+
+```shell
+diavlos-cli push-manifest "$handle" manifest.json
+```
+
+[Copy the files of a manifest](sessions.md#copy-the-files-of-a-manifest) describes the format, the
+placeholders, and the environment variables. `--base-path` names the directory of each relative
+`src`, instead of that of the manifest. The copies run concurrently. To run them in the order of the
+manifest, set `--max-workers 1`.
+
+If a copy fails, the others still run. The command then exits with 1, and prints a `not copied` line
+for each failure.
+
 ### Port forwards
 
 **Caution:** Diavlos adds no authentication to a forward. Every local user of this machine can
@@ -128,9 +145,17 @@ Not every session can take a forward:
 
 - A tmux or dtach session on this machine already shares its ports. `forward` and `reverse-forward`
   then open nothing, and print the port or address itself.
-- A Docker session on this machine takes no forwards from `diavlos-cli`. Its forwards must be
-  declared at creation, which only the library can do. See [Docker
+- A Docker session on this machine cannot open or close a forward while it runs, and takes no
+  reverse forwards. Declare its forwards at creation. See [Docker
   sessions](forwards.md#docker-sessions).
+
+`create docker --forward` declares a forward. `create` still prints only the handle, so name the
+local port yourself, or read it from `forwards`:
+
+```shell
+handle=$(diavlos-cli create docker nginx --forward 8080:80 --forward 443)
+diavlos-cli forwards "$handle"
+```
 
 ### Options of reconcile
 
@@ -142,8 +167,8 @@ also releases a session whose record cannot be read, but `diavlos-cli reconcile`
 
 ### What the command line does not do
 
-`diavlos-cli` does not copy the files of a manifest, mount directories, or set container options.
-Use the library for these tasks. See [Sessions](sessions.md) and [SSHFS mounts](sshfs-mounts.md).
+`diavlos-cli` does not mount directories or set container options. Use the library for these tasks.
+See [SSHFS mounts](sshfs-mounts.md) and [Container options](sessions.md#container-options).
 
 ## Registry file
 

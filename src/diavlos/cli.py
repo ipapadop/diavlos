@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from diavlos import (
+    BatchSyncError,
     Diavlos,
     DiavlosError,
     ForwardSpec,
@@ -336,7 +337,7 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     session_type = SessionType(args.type)
     options: dict[str, Any]
     if session_type is SessionType.DOCKER:
-        options = {"image": args.image, "name": args.name}
+        options = {"image": args.image, "name": args.name, "forwards": args.forward}
     else:
         workspace = args.workspace
         if args.host is None:
@@ -659,6 +660,24 @@ async def push(file: RegistryFile, args: argparse.Namespace) -> int:
     return 0
 
 
+async def push_manifest(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Copy the files that a JSON manifest lists from this machine to a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        lift_time_limit(session)
+        await session.sync_from_manifest(
+            args.manifest, args.base_path, max_workers=args.max_workers
+        )
+    return 0
+
+
 async def pull(file: RegistryFile, args: argparse.Namespace) -> int:
     """Copy a file or directory from a session to this machine.
 
@@ -884,13 +903,20 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
 
 
 def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
-    """Print an error, with each resource that a failed cleanup left behind.
+    """Print an error, with each failed copy, or each resource that a failed cleanup left behind.
 
     Args:
         error: The error.
         subject: The subject of the error.
     """
     print(f"{subject}: {printable_lines(str(error))}", file=sys.stderr)
+    if isinstance(error, BatchSyncError):
+        for failed in error.errors:
+            source, destination = map(printable, failed.mapping)
+            print(
+                f"  not copied: {source} to {destination}: {printable_lines(str(failed.error))}",
+                file=sys.stderr,
+            )
     cleanup = error.cleanup_error if isinstance(error, SessionSetupError) else error
     if isinstance(cleanup, SessionCleanupError):
         for failure in cleanup.failures:
@@ -987,6 +1013,26 @@ def add_copy_commands(
     command.set_defaults(run=push)
     command.add_argument("local", help="path on this machine")
     command.add_argument("remote", help="path in the session; use an absolute path")
+    command = add_parser(
+        "push-manifest",
+        parents=[handle],
+        help="copy the files that a JSON manifest lists to a session",
+        description="Copy the files that a JSON manifest lists to a session. The manifest is a "
+        "list of objects, each with a src and a dest string.",
+    )
+    command.set_defaults(run=push_manifest)
+    command.add_argument("manifest", help="path of the manifest on this machine")
+    command.add_argument(
+        "--base-path",
+        metavar="DIR",
+        help="directory of each relative src; the default is that of the manifest",
+    )
+    command.add_argument(
+        "--max-workers",
+        type=int,
+        metavar="N",
+        help="most copies to run at once; 1 copies in the order of the manifest",
+    )
     summary = "copy a file or directory from a session"
     command = add_parser(
         "pull",
@@ -998,6 +1044,26 @@ def add_copy_commands(
     command.set_defaults(run=pull)
     command.add_argument("remote", help="path in the session; use an absolute path")
     command.add_argument("local", help="path on this machine")
+
+
+def forward_argument(value: str) -> ForwardSpec:
+    """Parse a forward that is declared at creation.
+
+    Args:
+        value: The port of the container, after the local port and a colon if one is named.
+
+    Returns:
+        The forward.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value doesn't name usable ports.
+    """
+    local, colon, remote = value.rpartition(":")
+    try:
+        return ForwardSpec(remote_port=int(remote), local_port=int(local) if colon else None)
+    except (DiavlosError, ValueError) as exc:
+        msg = f"{value!r} is not [LOCAL_PORT:]PORT with ports from 1 to 65535"
+        raise argparse.ArgumentTypeError(msg) from exc
 
 
 def add_forward_commands(
@@ -1109,6 +1175,15 @@ def build_parser() -> argparse.ArgumentParser:
     docker = types.add_parser("docker", parents=[host], help="a Docker container")
     docker.add_argument("image", help="image to run")
     docker.add_argument("--name", help="name of the container")
+    docker.add_argument(
+        "--forward",
+        action="append",
+        type=forward_argument,
+        default=[],
+        metavar="[LOCAL_PORT:]PORT",
+        help="make a port of the container reachable on this machine, for every local user; the "
+        "default local port is a free one, which the command forwards lists; can be repeated",
+    )
 
     command = commands.add_parser("list", help="list the sessions with their status")
     command.set_defaults(run=list_sessions)

@@ -150,6 +150,9 @@ diavlos-cli pull "$handle" /tmp/report.txt report.txt
 **Caution:** `pull` follows symlinks. If the session runs code that you do not trust, that code can
 make `pull` copy another file of the session host. See [File copies](cli.md#file-copies).
 
+To copy many files at once, list them in a JSON file and run `diavlos-cli push-manifest`. See
+[Copies from a manifest](cli.md#copies-from-a-manifest).
+
 ## Reach a port
 
 To reach a server in a session on another host, forward its port. `forward` prints the local port:
@@ -163,6 +166,10 @@ diavlos-cli remove-forward "$handle" "$port"
 Start the server as a [job](#run-a-long-job), so that it does not block the session. The forward
 stays open until you remove it or end the session. If you lose the port, run `diavlos-cli forwards
 --json "$handle"`.
+
+For a container on your own machine, declare the port when you create the session, because `forward`
+fails there: `diavlos-cli create docker IMAGE --forward 8000`. Then read the local port from
+`forwards --json`.
 
 To let the session reach a server on your machine, run `diavlos-cli reverse-forward "$handle" PORT`.
 It prints the address to use in the session.
@@ -198,9 +205,8 @@ Use a registry file from one machine only. See [Registry file](cli.md#registry-f
 
 ## Use Diavlos from Python
 
-The library also offers what `diavlos-cli` does not: [SSHFS mounts](sshfs-mounts.md), [container
-options](sessions.md#container-options), and [copies from a
-manifest](sessions.md#copy-the-files-of-a-manifest). This program gives one task a container and always releases
+The library also offers what `diavlos-cli` does not: [SSHFS mounts](sshfs-mounts.md) and [container
+options](sessions.md#container-options). This program gives one task a container and always releases
 it:
 
 ```python

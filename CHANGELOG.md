@@ -15,6 +15,10 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli forward`, `reverse-forward`, `forwards`, `remove-forward`, and
   `remove-reverse-forward`, which manage the forwards of a session. A forward stays open after the
   command exits. See [Port forwards](docs/cli.md#port-forwards).
+- `diavlos-cli create docker --forward`, which declares a port forward. A Docker session on the
+  local machine takes forwards only at creation.
+- `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
+  [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
 ## [0.1.0] - 2026-12-26
 
