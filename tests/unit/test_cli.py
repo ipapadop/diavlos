@@ -21,8 +21,12 @@ import pytest
 
 from diavlos import (
     BatchSyncError,
+    CleanupFailure,
     CommandResult,
     Diavlos,
+    ForwardCleanupError,
+    ForwardConfigurationError,
+    ForwardSetupError,
     ForwardSpec,
     Job,
     JobOutput,
@@ -33,6 +37,7 @@ from diavlos import (
     ReverseForwardSpec,
     Session,
     SessionExecutionError,
+    SessionSetupError,
     SessionType,
     SyncFailure,
     SyncMapping,
@@ -801,6 +806,46 @@ def test_failed_copy_is_an_error(
     assert _run(file, "pull", "h", "/there", "here") == cli.FAILURE
 
     assert capsys.readouterr() == ("", "diavlos-cli: no such file\n")
+
+
+def _caused(error: Exception, cause: Exception) -> Exception:
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            _caused(ForwardSetupError("not forwarded"), TransportError("in\x1b use")),
+            "diavlos-cli: not forwarded\n  reason: in\\x1b use\n",
+        ),
+        (
+            _caused(
+                SessionSetupError("not created: not forwarded"),
+                _caused(ForwardSetupError("not forwarded"), TransportError("in use")),
+            ),
+            "diavlos-cli: not created: not forwarded\n  reason: in use\n",
+        ),
+        (
+            _caused(ForwardSetupError("bad gateway"), ForwardConfigurationError("bad gateway")),
+            "diavlos-cli: bad gateway\n",
+        ),
+        (
+            ForwardCleanupError(
+                "not closed",
+                [CleanupFailure("forward", "forward", "8080", TransportError("still runs"))],
+            ),
+            "diavlos-cli: not closed\n  not released: forward 8080: still runs\n",
+        ),
+    ],
+)
+def test_forward_error_names_its_reason(
+    capsys: pytest.CaptureFixture[str], error: Exception, expected: str
+) -> None:
+    cli.report_error(error)
+
+    assert capsys.readouterr().err == expected
 
 
 @pytest.fixture

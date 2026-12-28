@@ -29,6 +29,8 @@ from diavlos import (
     BatchSyncError,
     Diavlos,
     DiavlosError,
+    ForwardCleanupError,
+    ForwardSetupError,
     ForwardSpec,
     Job,
     LocalTransport,
@@ -932,13 +934,21 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
 
 
 def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
-    """Print an error, with each failed copy, or each resource that a failed cleanup left behind.
+    """Print an error, with the details that its message leaves out.
+
+    These are the reason that a forward failed, each failed copy, and each resource that a failed
+    cleanup left behind.
 
     Args:
         error: The error.
         subject: The subject of the error.
     """
     print(f"{subject}: {printable_lines(str(error))}", file=sys.stderr)
+    setup = error.__cause__ if isinstance(error, SessionSetupError) else error
+    if isinstance(setup, ForwardSetupError) and setup.__cause__ is not None:
+        reason = str(setup.__cause__)
+        if reason not in str(error):
+            print(f"  reason: {printable_lines(reason)}", file=sys.stderr)
     if isinstance(error, BatchSyncError):
         for failed in error.errors:
             source, destination = map(printable, failed.mapping)
@@ -947,13 +957,14 @@ def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
                 file=sys.stderr,
             )
     cleanup = error.cleanup_error if isinstance(error, SessionSetupError) else error
-    if isinstance(cleanup, SessionCleanupError):
+    if isinstance(cleanup, (ForwardCleanupError, SessionCleanupError)):
         for failure in cleanup.failures:
             print(
                 f"  not released: {failure.resource_type} {failure.locator}: "
                 f"{printable_lines(str(failure.error))}",
                 file=sys.stderr,
             )
+    if isinstance(cleanup, SessionCleanupError):
         print(f"  to retry: diavlos-cli terminate {cleanup.handle_id}", file=sys.stderr)
 
 

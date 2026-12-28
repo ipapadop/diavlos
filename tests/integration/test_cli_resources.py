@@ -102,18 +102,18 @@ async def test_copies_in_both_directions(
 async def test_forward_declared_at_creation(
     request: pytest.FixtureRequest, run: Run, kind: str, needs: str
 ) -> None:
-    named = support.free_port()
-    options = ("--forward", "80", "--forward", f"{named}:81")
+    named, shared = support.free_port(), support.free_port()
+    options = ("--forward", "80", "--forward", f"{named}:81", "--forward", f"{shared}:81")
     handle = await _create(request, run, kind, needs, *options)
     token = uuid.uuid4().hex
     for port in (80, 81):
         serve = f"while true; do echo {token}-{port} | nc -l -p {port}; done"
         await run("start", handle, serve)
 
-    first, second = json.loads(await run("forwards", "--json", handle))
-    assert (first["remote_port"], second["remote_port"]) == (80, 81)
-    assert second["local_port"] == named
-    for row in (first, second):
+    rows = json.loads(await run("forwards", "--json", handle))
+    assert [row["remote_port"] for row in rows] == [80, 81, 81]
+    assert [row["local_port"] for row in rows[1:]] == [named, shared]
+    for row in rows:
         await waiting.wait_until(
             lambda row=row: f"{token}-{row['remote_port']}" in support.fetch(row["local_port"]),
             description="the declared forward answering",

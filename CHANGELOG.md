@@ -20,6 +20,11 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
+### Fixed
+
+- A local Docker session that declares several forwards of one container port now publishes all of
+  their local ports, not only the last.
+
 ## [0.1.0] - 2026-12-26
 
 Initial public version.
