@@ -24,6 +24,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - A local Docker session that declares several forwards of one container port now publishes all of
   their local ports, not only the last.
+- A copy of a directory into itself, in a local tmux or dtach session, now fails with an error.
+  Before, it copied its own output again and again.
 
 ## [0.1.0] - 2026-12-26
 

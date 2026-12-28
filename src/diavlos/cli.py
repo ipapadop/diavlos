@@ -1221,8 +1221,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=forward_argument,
         default=[],
         metavar="[LOCAL_PORT:]PORT",
-        help="make a port of the container reachable on this machine, for every local user; the "
-        "default local port is a free one, which the command forwards lists; can be repeated",
+        help="make a port of the container reachable on this machine, for every local user, and "
+        "on the Docker host for its local users; the default local port is a free one, which the "
+        "command forwards lists; can be repeated",
     )
 
     command = commands.add_parser("list", help="list the sessions with their status")

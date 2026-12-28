@@ -123,7 +123,8 @@ for each failure.
 
 **Caution:** Diavlos adds no authentication to a forward. Every local user of this machine can
 connect to a forward, and every local user of the session host to a reverse forward. For a Docker
-session, every container on the Docker host can also connect to a reverse forward. Read the [known
+session, every container on the Docker host can also connect to a reverse forward, and every local
+user of the Docker host to a forward that you declare at creation. Read the [known
 limits](../SECURITY.md#known-limits) first.
 
 ```shell

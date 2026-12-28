@@ -157,6 +157,12 @@ class LocalTransport(Transport):
 
         try:
             if Path(source_path).is_dir():
+                # Not `Path.resolve`, which raises a `RuntimeError` for a symlink loop.
+                source = Path(os.path.realpath(source_path))
+                if source in Path(os.path.realpath(destination_path)).parents:
+                    # `copytree` would copy its own output without end.
+                    msg = f"Local {operation} failed: {destination_path} is inside {source_path}"
+                    raise TransportError(msg)
                 shutil.copytree(
                     source_path, destination_path, dirs_exist_ok=True, copy_function=copy_file
                 )
