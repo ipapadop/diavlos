@@ -112,6 +112,13 @@ class Runtime(ABC):
     async def preflight(self) -> None:
         """Reject a creation that can't succeed, before anything external changes."""
 
+    async def check_staged_mounts(self) -> None:
+        """Reject mounts that the runtime couldn't see, before any is made.
+
+        Called only if the session has mounts, or takes some later. Only a backend with a mount
+        namespace of its own, such as Docker, needs it.
+        """
+
     @property
     @abstractmethod
     def locator(self) -> str:
@@ -566,13 +573,16 @@ class Runtime(ABC):
                 f"sleep {cls._child_poll_seconds}; done"
             )
 
-        on_macos = kill_sessions_command(sessions, stop_seconds, cls._child_kill_seconds)
         # One ID for each call: BusyBox rejects a list, with the status that means no match.
-        await transport.run(
-            f"if ! {HAS_PROC}; then {on_macos}; exit $?; fi; "
+        with_proc = (
             f"{signal_and_wait('TERM', stop_seconds)}; "
             f"{signal_and_wait('KILL', cls._child_kill_seconds)}; "
             f"printf '%s\\n' {survived} >&2; exit 1"
+        )
+        await transport.run(
+            kill_sessions_command(
+                sessions, stop_seconds, cls._child_kill_seconds, with_proc=with_proc
+            )
         )
 
     async def release_own(self, handle_id: str, data: dict[str, Any]) -> None:

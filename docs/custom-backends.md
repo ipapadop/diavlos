@@ -79,7 +79,8 @@ added while the session runs, as the Docker backend does. It must override these
 
 The Docker backend also overrides these methods:
 
-- In the runtime: `connect_forwards()`, `connect_reverse_forwards()`, and `check_reverse_forward()`.
+- In the runtime: `check_staged_mounts()`, `connect_forwards()`, `connect_reverse_forwards()`, and
+  `check_reverse_forward()`.
 - In the session: `_bind_late_reverse_forwards()` and `_require_removable_forward()`.
 
 This page does not cover these methods. Before you set either variable, read `DockerRuntime` and

@@ -258,7 +258,7 @@ async def test_failed_mount_leaves_nothing(
     diavlos: Diavlos,
 ) -> None:
     """On macOS, an sshfs that can't mount doesn't exit, and neither does the server it started."""
-    monkeypatch.setattr(SSHFSProvider, "macos_mount_timeout_seconds", 5)
+    monkeypatch.setattr(SSHFSProvider, "connect_timeout_seconds", 5)
     token = uuid.uuid4().hex
     target = _target(token)
     _cleanup(request, diavlos, sshfs_environment, target)

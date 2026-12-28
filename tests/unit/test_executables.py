@@ -290,7 +290,7 @@ async def test_sshfs_unmount_single_program(
     await provider.unmount("/dst", "diavlos-" + "0" * 32)
 
     rendered = _rendered(transport)
-    assert "; else /opt/bin/fusermount3 -u -- /dst; fi" in rendered
+    assert "; then /opt/bin/fusermount3 -u -- /dst; else /sbin/umount -- /dst; fi" in rendered
 
 
 async def test_sshfs_unmount_falls_through(
@@ -305,10 +305,10 @@ async def test_sshfs_unmount_falls_through(
     await provider.unmount("/dst", "diavlos-" + "0" * 32)
 
     rendered = _rendered(transport)
-    assert "command -v first" in rendered
-    assert "command -v second" in rendered
-    assert "command -v third" not in rendered
-    assert "third -u -- /dst" in rendered
+    programs = ("first", "second", "third")
+    looked_for = [rendered.index(f"command -v {name}") for name in programs]
+    assert looked_for == sorted(looked_for)
+    assert "then third -u -- /dst; else /sbin/umount -- /dst; fi" in rendered
 
 
 async def test_sshfs_unmount_without_program(monkeypatch: pytest.MonkeyPatch) -> None:

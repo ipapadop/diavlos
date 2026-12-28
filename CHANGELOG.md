@@ -14,6 +14,12 @@ All notable changes to this project are documented in this file. The format is b
   SSHFS mounts with FUSE-T, which need `allow_other`. Docker on macOS has limits and is not in the
   regular tests. See [Requirements](docs/requirements.md#supported-platforms).
 
+### Changed
+
+- A Docker daemon that runs containers in a virtual machine, on any system, is recognized by its
+  kernel. Creation with SSHFS mounts, and a forward that is added later, then fail with a clear error.
+- A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.
+
 ### Fixed
 
 - A look at a job keeps the host from deleting its files from `/tmp`. If they are deleted, `cancel()`

@@ -217,14 +217,14 @@ def _runner(paths: JobPaths, script: str) -> str:
     process, exit_code = shlex.quote(paths.process), shlex.quote(paths.exit_code)
     process_part = shlex.quote(paths.partial_process)
     exit_code_part = shlex.quote(paths.partial_exit_code)
-    record_on_macos = record_process_command('"$job_pid"')
+    record = record_process_command(
+        '"$job_pid"',
+        with_proc='\\cat "/proc/$job_pid/stat" /proc/sys/kernel/random/boot_id',
+    )
     return (
         "set +e\n"
         "job_pid=$(exec sh -c 'echo \"$PPID\"')\n"
-        f"if {HAS_PROC}; then "
-        f'\\cat "/proc/$job_pid/stat" /proc/sys/kernel/random/boot_id >| {process_part}; '
-        f"else {record_on_macos} >| {process_part}; fi; "
-        "job_recorded=$?\n"
+        f"{record} >| {process_part}; job_recorded=$?\n"
         f'\\mv -f -- {process_part} {process} && [ "$job_recorded" = 0 ] || exit\n'
         f"[ ! -e {shlex.quote(paths.cancel)} ] || exit\n"
         f"( . {shlex.quote(script)} ) </dev/null "

@@ -12,6 +12,8 @@ from diavlos.exceptions import (
     ForwardConfigurationError,
     ForwardSetupError,
     MountConfigurationError,
+    MountSetupError,
+    TransportError,
 )
 from diavlos.forward import ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
 from diavlos.runtime.docker import DockerRuntime
@@ -41,11 +43,20 @@ ATTRS: dict[str, Any] = {
 }
 
 
-def _network(host: str | None = "user@host", answer: str = "") -> ContainerNetwork:
+KERNEL = "6.8.0-45-generic"
+
+
+def _client(kernel: str = KERNEL) -> MagicMock:
     client = MagicMock()
+    client.version.return_value = {"KernelVersion": kernel}
+    return client
+
+
+def _network(host: str | None = "user@host", kernel: str = f"{KERNEL}\n") -> ContainerNetwork:
+    client = _client()
     client.containers.get.return_value = MagicMock(attrs=ATTRS)
     transport = MagicMock(spec=Transport)
-    transport.run.return_value = answer
+    transport.run.return_value = kernel
     return ContainerNetwork(client, "c", host, transport)
 
 
@@ -67,15 +78,15 @@ async def test_late_forward() -> None:
     assert (await _network().connect_late([_forward()]))[0].target == ("172.17.0.2", 80)
 
 
-async def test_late_forward_on_macos() -> None:
-    """The containers of a Mac run in a virtual machine, so the tunnel would get no answer."""
-    with pytest.raises(ForwardSetupError, match="is a Mac"):
-        await _network(answer="__DIAVLOS_MACOS__\n").connect_late([_forward()])
+async def test_late_forward_in_virtual_machine() -> None:
+    """The address of the container isn't on the Docker host, so the tunnel would get no answer."""
+    with pytest.raises(ForwardSetupError, match="virtual machine"):
+        await _network(kernel="25.0.0\n").connect_late([_forward()])
 
 
-async def test_shell_banner_is_not_macos() -> None:
+async def test_shell_banner_is_no_kernel() -> None:
     """The startup files of a remote shell can print text of their own."""
-    network = _network(answer="Welcome\n")
+    network = _network(kernel=f"Welcome\n{KERNEL}\n")
 
     assert (await network.connect_late([_forward()]))[0].target == ("172.17.0.2", 80)
 
@@ -88,11 +99,11 @@ async def test_reverse_forward() -> None:
     assert (connected.remote_host, connected.listen_host) == ("172.17.0.1", "172.17.0.1")
 
 
-async def test_reverse_forward_on_macos() -> None:
+async def test_reverse_forward_in_virtual_machine() -> None:
     """The gateway is in the virtual machine, where sshd can't listen."""
     forward = ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 40621, "/run/c")
 
-    (connected,) = await _network(answer="__DIAVLOS_MACOS__\n").connect_reverse([forward])
+    (connected,) = await _network(kernel="25.0.0\n").connect_reverse([forward])
 
     assert (connected.remote_host, connected.listen_host) == ("host.docker.internal", "127.0.0.1")
     assert ResolvedReverseForward.from_dict(connected.to_dict()) == connected
@@ -105,7 +116,7 @@ async def test_reverse_forward_on_macos() -> None:
         ("*", pytest.raises(ForwardSetupError, match=r"listens on \*, not only on 127\.0\.0\.1")),
     ],
 )
-async def test_listener_on_macos(
+async def test_listener_without_ss(
     address: str, expectation: contextlib.AbstractContextManager[object]
 ) -> None:
     forward = ResolvedReverseForward(
@@ -116,6 +127,26 @@ async def test_listener_on_macos(
 
     with expectation:
         await DockerRuntime.check_reverse_forward(transport, forward)
+
+
+@pytest.mark.parametrize(
+    ("kernel", "expectation"),
+    [
+        (KERNEL, contextlib.nullcontext()),
+        ("25.0.0", pytest.raises(MountSetupError, match="virtual machine")),
+        (TransportError("lost"), pytest.raises(MountSetupError, match="Docker host")),
+    ],
+)
+async def test_mounts_need_the_kernel_of_the_host(
+    kernel: str | Exception, expectation: contextlib.AbstractContextManager[object]
+) -> None:
+    """A container in a virtual machine would find an empty directory."""
+    transport = MagicMock(spec=Transport)
+    transport.run.side_effect = [kernel]
+    runtime = DockerRuntime(transport, MagicMock(), image="alpine", client=_client())
+
+    with expectation:
+        await runtime.check_staged_mounts()
 
 
 async def test_retarget_inspects_once() -> None:

@@ -3,7 +3,7 @@
 
 import os
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -24,6 +24,14 @@ from tests.unit.fakes import tmux_data
 from tests.unit.forward.fakes import MasterRunner
 
 GATEWAY = "172.17.0.1"
+
+
+@pytest.fixture(autouse=True)
+def shared_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the mocked Docker daemon run containers on the kernel of its host."""
+    answer = AsyncMock(return_value=False)
+    monkeypatch.setattr("diavlos.runtime.docker.runs_in_virtual_machine", answer)
+    monkeypatch.setattr("diavlos.runtime.docker_network.runs_in_virtual_machine", answer)
 
 
 @pytest.fixture
@@ -66,7 +74,7 @@ def _listening(address: str) -> MagicMock:
     """A Docker-host transport whose `ss` reports one listener at `address`."""
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = lambda command: (
-        f"LISTEN 0 128 {address}:40621 0.0.0.0:*\n" if str(command).startswith("ss ") else ""
+        f"LISTEN 0 128 {address}:40621 0.0.0.0:*\n" if "; then ss " in str(command) else ""
     )
     return transport
 
@@ -292,7 +300,8 @@ async def test_listener_check_executable(
 
     await DockerRuntime.check_reverse_forward(transport, forward)
 
-    transport.run.assert_called_once_with("/usr/sbin/ss -ltnH 'sport = :40621'")
+    transport.run.assert_called_once()
+    assert "; then /usr/sbin/ss -ltnH 'sport = :40621'; else" in transport.run.call_args.args[0]
 
 
 async def test_local_docker_is_refused(
@@ -369,7 +378,7 @@ async def test_rebuild_moves_to_new_gateway(
     runner.commands.clear()
     session.docker_client.containers.get.return_value = MagicMock(attrs=_docker_attrs("172.18.0.1"))
     session.transport.run.side_effect = lambda command: (
-        "LISTEN 0 128 172.18.0.1:40621 0.0.0.0:*\n" if str(command).startswith("ss ") else ""
+        "LISTEN 0 128 172.18.0.1:40621 0.0.0.0:*\n" if "; then ss " in str(command) else ""
     )
 
     await session.reconcile_reverse_forwards()

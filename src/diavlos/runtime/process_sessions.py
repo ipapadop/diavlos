@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple, cast
 
 from diavlos.exceptions import SessionSetupError
-from diavlos.host_fallbacks import HAS_PROC, seen_now_command, still_running_command
+from diavlos.host_fallbacks import seen_now_command, still_running_command
 from diavlos.transport import Transport
 
 logger = logging.getLogger(__name__)
@@ -96,10 +96,12 @@ class ProcessSessions(NamedTuple):
             "diavlos: Linux /proc or macOS is needed to kill child processes; "
             "use kill_children=False to leave them running"
         )
-        output = await transport.run(
-            f"{{ if ! {HAS_PROC}; then {seen_now_command()}; else "
+        with_proc = (
             f"cat {_BOOT_ID} && seen_at=$({_start_ticks('$$')}) && "
-            '[ "$seen_at" -gt 0 ] && printf "%s\\n" "$seen_at"; fi; } || '
+            '[ "$seen_at" -gt 0 ] && printf "%s\\n" "$seen_at"'
+        )
+        output = await transport.run(
+            f"{{ {seen_now_command(with_proc=with_proc)}; }} || "
             f"{{ printf '%s\\n' {missing} >&2; exit 1; }}"
         )
         boot_id, seen_at = output.split()
@@ -119,9 +121,7 @@ class ProcessSessions(NamedTuple):
             TransportError: If the processes can't be looked up.
         """
         ids = " ".join(map(str, self.ids))
-        on_macos = still_running_command(self.boot_id, self.seen_at, ids)
-        output = await transport.run(
-            f"if ! {HAS_PROC}; then {on_macos}; exit $?; fi; "
+        with_proc = (
             f"boot_id=$(cat {_BOOT_ID}) || exit 1; "
             f'[ "$boot_id" = {shlex.quote(self.boot_id)} ] || exit 0; '
             f"for child_sid in {ids}; do "
@@ -132,6 +132,9 @@ class ProcessSessions(NamedTuple):
             f"started=$({_start_ticks('$child_pid')}); "
             f'if [ -n "$started" ] && [ "$started" -le {self.seen_at} ]; then child_is=same; fi; '
             'done; printf "%s %s\\n" "$child_is" "$child_sid"; }; done'
+        )
+        output = await transport.run(
+            still_running_command(self.boot_id, self.seen_at, ids, with_proc=with_proc)
         )
         found = [line.split() for line in output.splitlines()]
         if others := [sid for state, sid in found if state == "other"]:

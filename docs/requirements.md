@@ -32,7 +32,7 @@ programs of the features that use it.
 | tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
 | dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
-| Reverse forwards into Docker sessions | | On Linux, `ss`, and `GatewayPorts clientspecified` in the configuration of `sshd` |
+| Reverse forwards into Docker sessions | | `ss` or `netstat`. Also `GatewayPorts clientspecified` in the configuration of `sshd`, unless Docker [runs containers in a virtual machine](forwards.md#reverse-forwards-of-a-remote-docker-session) |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |
 
 If a program is not on `PATH`, set its path as [Executables](configuration.md#executables)
@@ -41,8 +41,8 @@ describes.
 ### Process information
 
 Diavlos identifies a process by its start time and its POSIX session, so that it never signals
-another process that has the same ID. It reads them from `/proc` on Linux, and with `/usr/bin/perl`
-on macOS. On a host that offers neither, the command of a job does not run, and Diavlos reports an
+another process that has the same ID. It reads them from `/proc`, and on macOS, which has none, with
+`/usr/bin/perl`. On a host that offers neither, the command of a job does not run, and Diavlos reports an
 error instead of killing the processes that a session leaves.
 
 On macOS, only root can read the start of another user's process by the clock that never changes. If
@@ -71,7 +71,9 @@ because the arm64 runners of GitHub cannot start one. The Docker integration tes
 SSHFS ran separately, with Python 3.12 and Colima on macOS 15 (Intel): 24 passed, and one that does not
 apply to macOS was skipped.
 
-These limits apply:
+These limits apply to every Docker host that runs containers in a virtual machine. Diavlos recognizes
+one by comparing the kernel that Docker reports with the kernel of the host. Docker Desktop on Linux
+is probably one too, but was not tested.
 
 - Declare each forward when you create the session, because you cannot [add one
   later](forwards.md#docker-sessions).

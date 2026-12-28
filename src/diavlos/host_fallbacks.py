@@ -2,10 +2,9 @@
 """Commands for a session host without what Linux has: `/proc`, `timeout`, `findmnt`, `pgrep -s`.
 
 This module only renders text, so it can be imported on every system. The caller can be another
-machine than the session host, so Python can't tell which commands the host needs. Each command
-is rendered without knowing the host, and the shell chooses on the host: one with a readable
-`/proc` never runs the programs that replace it. Only `timeout_fallback` is for any host without
-the program. The other replacements are for macOS.
+machine than the session host, so Python can't tell which commands the host needs. The shell tests
+on the host for what a command needs, such as `/proc` or `findmnt`, and runs the replacement only
+without it. Use `IS_MACOS` only where the replacement itself works on no other system.
 
 `ps` on macOS doesn't report the session of a process, and reports its start only by a clock that
 can be changed. The programs here therefore ask the kernel, through the Perl that macOS includes.
@@ -24,11 +23,6 @@ HAS_PROC = "[ -r /proc/self/stat ]"
 
 IS_MACOS = '[ "$(uname -s)" = Darwin ]'
 """Shell test for a host that runs macOS."""
-
-_MACOS_SENTINEL = "__DIAVLOS_MACOS__"
-
-ASK_MACOS = f"if {IS_MACOS}; then echo {_MACOS_SENTINEL}; fi"
-"""Shell command whose output `said_macos` reads."""
 
 _PERL_VARIABLES = ("PERL5LIB", "PERL5OPT", "PERL_UNICODE")
 
@@ -189,13 +183,32 @@ print "$_\n" for @sources; exit(@sources ? 0 : 1);
 """
 
 
-def said_macos(output: str) -> bool:
-    """Return whether a host that ran `ASK_MACOS` runs macOS.
+def has_program(executable: str) -> str:
+    """Render a shell test for a program.
 
     Args:
-        output: The output, which can also have lines that the startup files of the shell print.
+        executable: The name or path of the program.
     """
-    return _MACOS_SENTINEL in output.splitlines()
+    return f"command -v {shlex.quote(executable)} >/dev/null 2>&1"
+
+
+def has_timeout(executable: str) -> str:
+    """Render a shell test for a program that limits time, or its replacement.
+
+    Args:
+        executable: The configured program, as for `timeout_fallback`.
+    """
+    program = has_program(executable)
+    return f"{{ {program} || [ -x {PERL} ]; }}" if timeout_fallback(executable) else program
+
+
+def has_mount_sources(findmnt: str) -> str:
+    """Render a shell test for a host on which `mount_sources_command` works.
+
+    Args:
+        findmnt: The configured `findmnt` program.
+    """
+    return f"{{ {has_program(findmnt)} || {IS_MACOS}; }}"
 
 
 def _perl(program: str, *arguments: str) -> str:
@@ -236,7 +249,12 @@ def timeout_fallback(executable: str) -> str:
     return f"command -v timeout >/dev/null 2>&1 || timeout() {{ {function}; }}; "
 
 
-def record_process_command(pid: str) -> str:
+def _proc_or(with_proc: str, program: str) -> str:
+    """Render running shell text on a host with `/proc`, and a Perl program on another one."""
+    return f"if {HAS_PROC}; then {with_proc}; else {program}; fi"
+
+
+def record_process_command(pid: str, *, with_proc: str) -> str:
     """Render printing a process and the boot of the host, in the format of Linux.
 
     The first line has the fields of `/proc/<pid>/stat` that `job_files` reads, with zeros for the
@@ -244,11 +262,12 @@ def record_process_command(pid: str) -> str:
 
     Args:
         pid: Shell text for the process ID.
+        with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
         The shell command, which fails if the process can't be identified.
     """
-    return _perl(_PROCESSES + _RECORD, pid)
+    return _proc_or(with_proc, _perl(_PROCESSES + _RECORD, pid))
 
 
 def match_process_command(pid: str) -> str:
@@ -282,12 +301,16 @@ def now_command() -> str:
     return _perl(_NOW)
 
 
-def seen_now_command() -> str:
-    """Render printing the boot of the host and the start of a process that starts now."""
-    return _perl(_PROCESSES + _SEEN_NOW)
+def seen_now_command(*, with_proc: str) -> str:
+    """Render printing the boot of the host and the start of a process that starts now.
+
+    Args:
+        with_proc: The shell text that does the same on a host with `/proc`.
+    """
+    return _proc_or(with_proc, _perl(_PROCESSES + _SEEN_NOW))
 
 
-def still_running_command(boot_id: str, seen_at: int, session_ids: str) -> str:
+def still_running_command(boot_id: str, seen_at: int, session_ids: str, *, with_proc: str) -> str:
     """Render printing `same` or `other`, and the ID, for each session that has a process.
 
     Args:
@@ -295,36 +318,45 @@ def still_running_command(boot_id: str, seen_at: int, session_ids: str) -> str:
         seen_at: The start from `seen_now_command` at which they were seen. A session is the same
             one if a process in it started no later.
         session_ids: The session IDs, separated by spaces.
+        with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
         The shell command, which prints nothing after another boot. It fails if only processes of
         other users could tell whether a session is the same one.
     """
-    return _perl(_PROCESSES + _STILL_RUNNING, shlex.quote(boot_id), str(seen_at), session_ids)
+    program = _perl(_PROCESSES + _STILL_RUNNING, shlex.quote(boot_id), str(seen_at), session_ids)
+    return _proc_or(with_proc, program)
 
 
-def kill_sessions_command(session_ids: str, stop_seconds: int, kill_seconds: int) -> str:
+def kill_sessions_command(
+    session_ids: str, stop_seconds: int, kill_seconds: int, *, with_proc: str
+) -> str:
     """Render sending `SIGTERM`, then `SIGKILL`, to every process in some sessions.
 
     Args:
         session_ids: The session IDs, separated by spaces.
         stop_seconds: The number of seconds the processes have to exit on `SIGTERM`.
         kill_seconds: The number of seconds they have to exit on `SIGKILL`.
+        with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
         The shell command, which fails if a process survives.
     """
-    return _perl(_PROCESSES + _KILL_SESSIONS, str(stop_seconds), str(kill_seconds), session_ids)
+    program = _perl(_PROCESSES + _KILL_SESSIONS, str(stop_seconds), str(kill_seconds), session_ids)
+    return _proc_or(with_proc, program)
 
 
-def mount_sources_command(path: str) -> str:
+def mount_sources_command(path: str, *, findmnt: str) -> str:
     """Render printing the source name of each mount at a path, without a FUSE-T prefix.
 
     Args:
         path: The path.
+        findmnt: The configured `findmnt` program. Without it, the kernel of macOS is asked.
 
     Returns:
         The shell command, which exits with 1 if nothing is mounted at the path, and with a higher
-        status if that can't be told, or not within 10 seconds.
+        status if that can't be told, or not within 10 seconds on macOS.
     """
-    return _perl(_MOUNT_SOURCES, shlex.quote(path))
+    query = shlex.join([findmnt, "-rn", "-o", "SOURCE", "--mountpoint", path])
+    program = _perl(_MOUNT_SOURCES, shlex.quote(path))
+    return f"if {has_program(findmnt)}; then {query}; else {program}; fi"

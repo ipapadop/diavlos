@@ -109,21 +109,23 @@ def test_configured_timeout_has_no_fallback() -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        host_fallbacks.record_process_command("$$"),
+        host_fallbacks.record_process_command("$$", with_proc=":"),
         host_fallbacks.match_process_command("$$"),
         host_fallbacks.process_table_command("2", "2"),
-        host_fallbacks.seen_now_command(),
-        host_fallbacks.still_running_command("boot", 1, "2"),
-        host_fallbacks.kill_sessions_command("2", 0, 0),
+        host_fallbacks.seen_now_command(with_proc=":"),
+        host_fallbacks.still_running_command("boot", 1, "2", with_proc=":"),
+        host_fallbacks.kill_sessions_command("2", 0, 0, with_proc=":"),
+        host_fallbacks.mount_sources_command("/", findmnt="diavlos-no-findmnt"),
     ],
 )
 def test_other_systems_are_refused(command: str) -> None:
-    """The system calls have other meanings there, so nothing may look ended."""
+    """The system calls have other meanings there, so nothing may look ended or unmounted."""
+    command = command.replace(host_fallbacks.HAS_PROC, "false")
     done = subprocess.run(["sh", "-c", command], check=False, capture_output=True, text=True)
 
     assert done.returncode not in {0, 1}
     assert done.stdout == ""
-    assert "is not macOS" in done.stderr
+    assert "not macOS" in done.stderr
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS")
@@ -206,7 +208,7 @@ async def test_unreadable_start_is_not_another_session(monkeypatch: pytest.Monke
 @needs_macos
 def test_mount_sources(tmp_path: Path) -> None:
     def sources(path: str) -> subprocess.CompletedProcess[str]:
-        command = host_fallbacks.mount_sources_command(path)
+        command = host_fallbacks.mount_sources_command(path, findmnt="findmnt")
         return subprocess.run(
             ["/bin/sh", "-c", command], check=False, capture_output=True, text=True
         )

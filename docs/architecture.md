@@ -211,12 +211,17 @@ See [Ending a session](sessions.md#ending-a-session).
 
 ### macOS hosts
 
+A command tests for the program or file that it needs, not for the system, and only the session host
+can run that test. If a replacement works on one system only, it checks the system itself. A test that
+cannot tell must choose the safe answer. A host without `fusermount`, for example, needs
+`allow_other` for a mount.
+
 Diavlos identifies a process by the ID of the boot, its start time, and its POSIX session. Linux
 gives these in `/proc`. On macOS, no program prints the session, or a precise start time. The programs
 in `host_fallbacks.py` therefore make the system calls with the Perl that macOS includes. These rules
 apply:
 
-- The commands test for `/proc` first, so the commands for Linux are the same on every Linux host.
+- The commands use `/proc` if the host has it, so the commands for Linux are the same on every Linux host.
 - The programs refuse to run on a host that is not macOS, because the numbers of its system calls
   differ.
 - A program that cannot identify a process fails. Diavlos then reports an error and does not signal
@@ -342,10 +347,10 @@ the configured forwardings also clears those on the command line.
 
 - Late forwards are tunneled to the network address of the container.
 - A rebuild of the session moves any tunnel whose container target changed.
-- Reverse forwards listen on the gateway of the container. On a Mac, the gateway is in a virtual
-  machine, so they listen on the loopback of the Mac, which containers reach as
-  `host.docker.internal`.
-- Diavlos accepts such a reverse forward only after `ss`, or `netstat` on a Mac, confirms that
+- Reverse forwards listen on the gateway of the container. If the daemon reports another kernel than
+  that of its host, as on macOS, the gateway is in a virtual machine. They then listen on the loopback
+  of the Docker host, which containers reach as `host.docker.internal`.
+- Diavlos accepts such a reverse forward only after `ss`, or `netstat` without it, confirms that
   sshd bound it to that address. sshd can ignore the requested address and still report success.
 
 ## Asyncio and cancellation

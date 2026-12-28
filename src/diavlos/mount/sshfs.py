@@ -15,10 +15,12 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.host_fallbacks import (
-    ASK_MACOS,
+    HAS_PROC,
     IS_MACOS,
+    has_mount_sources,
+    has_program,
+    has_timeout,
     mount_sources_command,
-    said_macos,
     timeout_fallback,
 )
 from diavlos.transport import Transport
@@ -36,8 +38,10 @@ class SSHFSProvider(MountProvider):
     A class variable names each program. If a program has an unusual path on the
     destination, override its variable.
 
-    A macOS destination needs only sshfs, from FUSE-T. The programs of macOS, which are the ones in
-    `host_fallbacks` and `/sbin/umount`, take the place of `findmnt` and the unmount programs there.
+    The FUSE of Linux comes with an unmount program, and the kernel keeps other users out of a
+    mount. A destination without that program, such as macOS with FUSE-T, unmounts with
+    `/sbin/umount`. Nothing is known there about who can read a mount, so the configuration must
+    accept that all can.
 
     Attributes:
         executable: The sshfs program.
@@ -45,8 +49,8 @@ class SSHFSProvider(MountProvider):
         findmnt_executable: The program querying the mount table.
         stat_executable: The program probing a mounted path.
         unmount_executables: The FUSE unmount programs, in order of preference.
-        macos_mount_timeout_seconds: The number of seconds in which sshfs must connect on macOS. The
-            sshfs of FUSE-T doesn't exit if it can't connect.
+        connect_timeout_seconds: The number of seconds in which sshfs must connect on a destination
+            without a FUSE unmount program. The sshfs of FUSE-T doesn't exit if it can't connect.
         busy_timeout_seconds: The number of seconds to keep trying to unmount a mount that is in
             use.
     """
@@ -56,11 +60,12 @@ class SSHFSProvider(MountProvider):
     findmnt_executable: ClassVar[str] = "findmnt"
     stat_executable: ClassVar[str] = "stat"
     unmount_executables: ClassVar[tuple[str, ...]] = ("fusermount3", "fusermount")
-    macos_mount_timeout_seconds: ClassVar[int] = 30
+    connect_timeout_seconds: ClassVar[int] = 30
     busy_timeout_seconds: ClassVar[float] = 3.0
 
     _BUSY_POLL_SECONDS: ClassVar[float] = 0.1
 
+    _UMOUNT: ClassVar[str] = "/sbin/umount"
     _CAPABILITY_SENTINEL: ClassVar[str] = "__DIAVLOS_CAPABILITY__:"
     _MOUNT_PRESENT_SENTINEL: ClassVar[str] = "__DIAVLOS_MOUNT_PRESENT__"
     _MOUNT_ABSENT_SENTINEL: ClassVar[str] = "__DIAVLOS_MOUNT_ABSENT__"
@@ -118,7 +123,7 @@ class SSHFSProvider(MountProvider):
 
         Raises:
             MountSetupError: If a command is missing, or capability inspection fails, or the
-                destination runs macOS and the configuration has no `allow_other`.
+                destination has no FUSE unmount program and the configuration no `allow_other`.
         """
         try:
             output = await self._transport.run(self._capability_command())
@@ -126,26 +131,23 @@ class SSHFSProvider(MountProvider):
             msg = "Could not inspect SSHFS mount capabilities"
             raise MountSetupError(msg) from exc
 
-        on_macos = said_macos(output)
         available = {
             line.removeprefix(self._CAPABILITY_SENTINEL)
             for line in output.splitlines()
             if line.startswith(self._CAPABILITY_SENTINEL)
         }
-        required = (self.executable,) if on_macos else self._required_commands()
-        missing = [command for command in required if command not in available]
+        missing = [command for command in self._required_commands() if command not in available]
         if missing:
             msg = f"Destination is missing required SSHFS capability: {', '.join(missing)}"
             raise MountSetupError(msg)
-        if on_macos:
-            self._require_shared_mount()
-            return
 
         self._unmount_command = next(
             (command for command in self.unmount_executables if command in available),
             None,
         )
-        if self._unmount_command is None:
+        if self._unmount_command is None and self._UMOUNT in available:
+            self._require_shared_mount()
+        elif self._unmount_command is None:
             msg = "Destination is missing required SSHFS unmount capability"
             raise MountSetupError(msg)
 
@@ -282,10 +284,11 @@ class SSHFSProvider(MountProvider):
                 return
 
     def _require_shared_mount(self) -> None:
-        """Require the option that accepts what FUSE-T does in any case.
+        """Require the option that accepts that every local user can read the mount.
 
         FUSE-T serves a mount over NFS on the loopback, so every user of the Mac can read the files
-        of the caller through it, also a file that only its owner can read.
+        of the caller through it, also a file that only its owner can read. The sshfs program
+        doesn't tell whether FUSE-T serves its mounts, because any sshfs can load its library.
 
         Raises:
             MountSetupError: If the configuration has no `allow_other`.
@@ -293,8 +296,9 @@ class SSHFSProvider(MountProvider):
         options = self._config.options if self._config is not None else ()
         if "allow_other" not in {option.casefold() for option in options}:
             msg = (
-                "On a macOS session host, every local user can read an SSHFS mount; add "
-                "`allow_other` to the options of SSHFSConfig to accept that"
+                "The session host has no fusermount, as with FUSE-T on macOS, so every local user "
+                "may read an SSHFS mount; add `allow_other` to the options of SSHFSConfig to "
+                "accept that"
             )
             raise MountSetupError(msg)
 
@@ -302,14 +306,20 @@ class SSHFSProvider(MountProvider):
         """Render a sentinel-producing command-presence inspection.
 
         Returns:
-            A shell command printing one sentinel per command found on the destination, and one
-            if the destination runs macOS.
+            A shell command printing one sentinel per command that the destination has, or has a
+            replacement for.
         """
-        checks = [ASK_MACOS]
-        for command in (*self._required_commands(), *self.unmount_executables):
-            command_check = shlex.join(["command", "-v", command])
+        commands = (*self._required_commands(), *self.unmount_executables)
+        tests = {command: has_program(command) for command in commands} | {
+            self.timeout_executable: has_timeout(self.timeout_executable),
+            self.findmnt_executable: has_mount_sources(self.findmnt_executable),
+            # Elsewhere, only root can unmount with it.
+            self._UMOUNT: IS_MACOS,
+        }
+        checks: list[str] = []
+        for command, test in tests.items():
             sentinel = shlex.quote(f"{self._CAPABILITY_SENTINEL}{command}\\n")
-            checks.append(f"if {command_check} >/dev/null 2>&1; then printf {sentinel}; fi")
+            checks.append(f"if {test}; then printf {sentinel}; fi")
         return "; ".join((*checks, ":"))
 
     def _mount_state_command(self, mount_path: str) -> str:
@@ -412,10 +422,10 @@ class SSHFSProvider(MountProvider):
         source = f"{operand_host(config.source_host)}:{mount.spec.source_path}"
         operands = [source, mount.host_path]
         # FUSE-T names the mount by its volume name, and ignores `fsname`.
-        on_macos = shlex.join(
+        bounded = shlex.join(
             [
                 self.timeout_executable,
-                str(self.macos_mount_timeout_seconds),
+                str(self.connect_timeout_seconds),
                 *arguments,
                 "-o",
                 f"volname={mount.tag}",
@@ -427,10 +437,11 @@ class SSHFSProvider(MountProvider):
         occupied = shlex.quote(f"diavlos: {mount.host_path} holds a mount or can't be inspected")
         # A mount that can't be found again couldn't be released, so it is reported now.
         failure = shlex.quote(f"diavlos: the mount named {mount.tag} isn't at {mount.host_path}")
+        no_fusermount = " && ".join(f"! {has_program(name)}" for name in self.unmount_executables)
         return (
-            f"if {IS_MACOS}; then {self._source_query(mount.host_path)} >/dev/null; "
+            f"if {no_fusermount}; then {self._source_query(mount.host_path)} >/dev/null; "
             f"if [ $? -ne 1 ]; then printf '%s\\n' {occupied} >&2; exit 1; fi; "
-            f"{timeout_fallback(self.timeout_executable)}{on_macos} && "
+            f"{timeout_fallback(self.timeout_executable)}{bounded} && "
             f'if [ "$({self._source_query(mount.host_path)})" != {shlex.quote(mount.tag)} ]; '
             f"then printf '%s\\n' {failure} >&2; exit 1; fi; "
             f"else {shlex.join([*arguments, *operands])}; fi"
@@ -442,7 +453,7 @@ class SSHFSProvider(MountProvider):
 
         That is sshfs, the NFS server of FUSE-T, and a shell that has yet to start them. An
         `ssh` that carries the command on the same machine is left alone, because it can be a
-        shared connection. Linux `/proc` is read directly, so the destination needs no `pgrep`.
+        shared connection. `/proc` is read directly, so the destination needs no `pgrep`.
 
         Args:
             tag: The source name of the mount.
@@ -453,7 +464,7 @@ class SSHFSProvider(MountProvider):
         """
         # Bracketed, so that the pattern doesn't match the processes of this command itself.
         pattern = f"(fsname=|volname[= ])[{tag[0]}]{tag[1:]}"
-        on_linux = (
+        from_proc = (
             f"for stop_file in $(grep -lsE -- {shlex.quote(pattern)} /proc/[0-9]*/cmdline "
             "2>/dev/null); do "
             'stop_process="${stop_file%/cmdline}"; if [ -O "$stop_process" ] && '
@@ -463,7 +474,7 @@ class SSHFSProvider(MountProvider):
         # The list has at least this shell, so an empty one is a failure. In the C locale, sed
         # accepts any bytes.
         select = shlex.quote(rf"/{pattern}/s/^ *([0-9]+) .*/\1/p")
-        on_macos = (
+        from_ps = (
             'stop_table=$(/bin/ps -xww -U "$(id -u)" -o pid= -o command=) && '
             '[ -n "$stop_table" ] || exit 1; printf \'%s\\n\' "$stop_table" | '
             rf"LC_ALL=C sed -nE -e '/^ *[0-9]+ +([^ ]*\/)?ssh /d' -e {select}"
@@ -473,7 +484,7 @@ class SSHFSProvider(MountProvider):
             "stop_polls=0; while :; do "
             'case "$stop_polls" in 0|10) stop_signal=TERM;; [23]?) stop_signal=KILL;; '
             "40) break;; *) stop_signal=0;; esac; "
-            f"stop_left=$(if {IS_MACOS}; then {on_macos}; else {on_linux}; fi) || exit 1; "
+            f"stop_left=$(if {HAS_PROC}; then {from_proc}; else {from_ps}; fi) || exit 1; "
             'if [ -z "$stop_left" ]; then exit 0; fi; '
             # zsh splits the output of a command, but not a variable.
             'for stop_process in $(echo "$stop_left"); do '
@@ -487,8 +498,7 @@ class SSHFSProvider(MountProvider):
 
         If `check_capabilities` has selected a program, the command uses that program. A
         provider built only to release a session never runs that check. Its command looks for
-        each configured program in order of preference, and runs the last one without looking
-        for it.
+        each configured program in order of preference, and runs `umount` if there is none.
 
         Args:
             mount_path: The destination path to unmount.
@@ -506,16 +516,10 @@ class SSHFSProvider(MountProvider):
             msg = "No FUSE unmount program is configured"
             raise MountConfigurationError(msg)
         else:
-            *guarded, fallback = self.unmount_executables
-            unmount = shlex.join([fallback, "-u", "--", mount_path])
-            for command in reversed(guarded):
-                available = shlex.join(["command", "-v", command])
+            unmount = shlex.join([self._UMOUNT, "--", mount_path])
+            for command in reversed(self.unmount_executables):
                 primary = shlex.join([command, "-u", "--", mount_path])
-                unmount = f"if {available} >/dev/null 2>&1; then {primary}; else {unmount}; fi"
-        unmount = (
-            f"if {IS_MACOS}; then {shlex.join(['/sbin/umount', '--', mount_path])}; "
-            f"else {unmount}; fi"
-        )
+                unmount = f"if {has_program(command)}; then {primary}; else {unmount}; fi"
         message = shlex.quote(
             f"diavlos: {mount_path} does not hold the mount named {tag}: it is unmounted, "
             "holds another mount, or could not be inspected"
@@ -534,10 +538,7 @@ class SSHFSProvider(MountProvider):
         Returns:
             A shell command that exits 1 if nothing is mounted at the path.
         """
-        findmnt = shlex.join(
-            [self.findmnt_executable, "-rn", "-o", "SOURCE", "--mountpoint", mount_path]
-        )
-        return f"if {IS_MACOS}; then {mount_sources_command(mount_path)}; else {findmnt}; fi"
+        return mount_sources_command(mount_path, findmnt=self.findmnt_executable)
 
     def _validated_sshfs_options(self, config: SSHFSConfig) -> tuple[str, ...]:
         """Return the configured options after checking that the provider supports each one.

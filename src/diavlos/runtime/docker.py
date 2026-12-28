@@ -15,7 +15,7 @@ from docker.types import DeviceRequest
 
 from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, settled
 from diavlos.container_options import ContainerOptions
-from diavlos.exceptions import SessionSetupError
+from diavlos.exceptions import MountSetupError, SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
@@ -31,6 +31,7 @@ from .docker_network import (
     bind_declared,
     published_ports,
     require_gateway_listener,
+    runs_in_virtual_machine,
 )
 from .runtime import Runtime, RuntimeStatus, recorded_stop_timeout
 
@@ -161,6 +162,22 @@ class DockerRuntime(Runtime):
         self.late_mount_root = late_mount_root
         self.late_mount_source: str | None = None
         self.options = options if options is not None else ContainerOptions()
+
+    async def check_staged_mounts(self) -> None:
+        """Reject mounts if Docker runs containers in a virtual machine of its host.
+
+        The container would see an empty directory, because the virtual machine doesn't see what is
+        mounted on the host.
+
+        Raises:
+            MountSetupError: If Docker runs containers in a virtual machine, or the daemon or its
+                host can't be asked.
+        """
+        if await runs_in_virtual_machine(self.client, self.transport, MountSetupError):
+            msg = (
+                "Docker runs containers in a virtual machine here, so they can't take SSHFS mounts"
+            )
+            raise MountSetupError(msg)
 
     def bind_forwards(self, forwards: Sequence[ResolvedForward]) -> list[ResolvedForward]:
         """Take the forwards whose ports the container must publish.

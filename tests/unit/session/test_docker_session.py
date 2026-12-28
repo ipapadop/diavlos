@@ -15,7 +15,7 @@ from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import docker
 import pytest
@@ -57,6 +57,14 @@ from tests.processes import SETSID
 from tests.unit.fakes import registry_mock
 from tests.unit.forward.fakes import MasterRunner
 from tests.unit.session.fakes import RecordingMountManager
+
+
+@pytest.fixture(autouse=True)
+def shared_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the mocked Docker daemon run containers on the kernel of its host."""
+    answer = AsyncMock(return_value=False)
+    monkeypatch.setattr("diavlos.runtime.docker.runs_in_virtual_machine", answer)
+    monkeypatch.setattr("diavlos.runtime.docker_network.runs_in_virtual_machine", answer)
 
 
 def test_session_init() -> None:

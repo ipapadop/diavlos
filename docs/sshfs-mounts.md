@@ -36,8 +36,8 @@ The **session host** needs:
 
 - Linux, with FUSE available to the session user, or macOS with FUSE-T. See
   [macOS session hosts](#macos-session-hosts).
-- `sshfs` on `PATH`. Linux also needs `timeout`, `findmnt`, `stat`, and `fusermount3` or
-  `fusermount`.
+- `sshfs`, `stat`, `timeout`, `findmnt`, and `fusermount3` or `fusermount` on `PATH`. On macOS,
+  Diavlos has replacements for the last three. On any host, `/usr/bin/perl` can replace `timeout`.
 - Permission to mount, and write access to the target directories.
 - An SSH key for the caller, and a `known_hosts` entry for the caller. See
   [Host keys](#host-keys).
@@ -85,8 +85,9 @@ for how to extend it.
 > FUSE-T serves the mount over NFS on the loopback of the Mac and does not check the user. A private
 > parent directory hides the mount point, but not that server.
 
-Diavlos therefore mounts onto a macOS host only if the configuration accepts this with
-`allow_other`. Without it, the mount fails with `MountSetupError`:
+Diavlos therefore mounts onto a host without `fusermount` only if the configuration accepts this with
+`allow_other`. Without it, the mount fails with `MountSetupError`. This also applies to macFUSE,
+because Diavlos cannot tell from `sshfs` whether FUSE-T serves its mounts:
 
 ```python
 config = SSHFSConfig(source_host="developer@caller.example", options=("allow_other",))
@@ -94,10 +95,11 @@ config = SSHFSConfig(source_host="developer@caller.example", options=("allow_oth
 
 These differences also apply:
 
-- Docker sessions cannot have mounts, because their containers run in a virtual machine that does
-  not see the mounts of the Mac. Creation fails with `SessionSetupError`.
+- Docker sessions cannot have mounts if Docker runs containers in a virtual machine, as it does on
+  macOS. The virtual machine does not see the mounts of its host. Creation fails with
+  `SessionSetupError`.
 - `sshfs` does not exit if it cannot connect or the source does not exist. Diavlos stops it after 30
-  seconds. To change that limit, set `SSHFSProvider.macos_mount_timeout_seconds`. The error does not
+  seconds. To change that limit, set `SSHFSProvider.connect_timeout_seconds`. The error does not
   say why ssh failed.
 - macOS caches the attributes of a mount for up to a minute, so a connection that hangs can be
   reported as healthy for that time.
@@ -210,9 +212,10 @@ session host or a manual `umount`, the record of a tmux or dtach session still n
 newer session or the user can then mount something else there.
 
 Before each mount, Diavlos records a random tag, `diavlos-<32 hex digits>`, and passes it to sshfs
-as `-o fsname=<tag>`, and on macOS also as `-o volname=<tag>`. The mount table of the session host
+as `-o fsname=<tag>`, and on a host without `fusermount` also as `-o volname=<tag>`. The mount table of the session host
 then shows the tag as the source of the mount, in place of `user@host:path`. A later process reads
-the source with `findmnt -o SOURCE --mountpoint <path>`, or with a system call on macOS.
+the source with `findmnt -o SOURCE --mountpoint <path>`, or without `findmnt` with a system call of
+macOS.
 
 The tag is recorded before the mount exists, so a crash between the mount and the next record leaves
 no unnamed mount. The mount ID of the kernel cannot identify a mount. Linux gives a new mount the

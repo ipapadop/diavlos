@@ -21,7 +21,6 @@ from diavlos.exceptions import (
     RegistryDataError,
     TransportError,
 )
-from diavlos.host_fallbacks import ASK_MACOS
 from diavlos.mount import MountHealth, MountManager, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.directories import DirectoryState
 from diavlos.mount.provider import MountProvider
@@ -59,11 +58,8 @@ class RecordingTransport(Transport):
         self.states_at_create: list[ResourceState] = []
         self.states_at_staging_create: list[list[ResourceState]] = []
         self.handle_states_at_staging_create: list[ResourceState | None] = []
-        self.macos = False
 
     async def run(self, command: str) -> str:
-        if command == ASK_MACOS:
-            return "__DIAVLOS_MACOS__\n" if self.macos else "macOS or not, welcome\n"
         self.commands.append(command)
         # A directory in the session root is made only once the root is verified private.
         _, verified, command = command.rpartition(" && mkdir ")
@@ -400,19 +396,6 @@ async def test_prepare_rejects_occupied_mountpoint(tmp_path: Path, health: Mount
 
     assert transport.commands == []
     assert provider.unmounted == []
-
-
-async def test_container_on_macos(tmp_path: Path) -> None:
-    """Its virtual machine doesn't see the mount, so the container would find an empty directory."""
-    provider = RecordingProvider()
-    manager, transport, _ = make_manager(tmp_path, provider)
-    transport.macos = True
-
-    with pytest.raises(MountSetupError, match="macOS session host"):
-        await manager.prepare([MountSpec("/source", "/target")], staged=True)
-
-    assert provider.mounted == []
-    assert transport.created == []
 
 
 async def test_docker_paths(tmp_path: Path) -> None:
