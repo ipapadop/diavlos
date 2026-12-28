@@ -82,7 +82,7 @@ async def test_forward_added_to_remote(
         )
         (await session.exec_cmd(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
         if support.on_macos(ssh_host):
-            with pytest.raises(ForwardSetupError, match="is a Mac"):
+            with pytest.raises(ForwardSetupError, match="virtual machine"):
                 await session.add_forwards([ForwardSpec(remote_port=80)])
             return
         forward = (await session.add_forwards([ForwardSpec(remote_port=80)]))[0]
