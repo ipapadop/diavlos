@@ -130,7 +130,7 @@ given with them, agent and X11 forwarding, and `LocalCommand`.
 _ADDRESS_FAMILY_TAGS = {None: "", "inet": "4", "inet6": "6"}
 """What marks the control sockets of each address family, because `%C` doesn't depend on it."""
 
-_GLOB_SPECIAL = re.compile(r"[\\*?\[]")
+_GLOB_ESCAPES = str.maketrans({character: f"\\{character}" for character in r"\*?["})
 _MAX_COMMAND_EXIT_CODE = 254
 """The highest exit code that ssh passes on; it exits with 255 for failures of its own too."""
 
@@ -160,7 +160,7 @@ def _remote_operand(path: str, *, globbed: bool) -> str:
     if not path or path.startswith("~"):
         msg = f"Remote path must be non-empty and not start with '~': {path!r}"
         raise ValueError(msg)
-    return _GLOB_SPECIAL.sub(r"\\\g<0>", path) if globbed else path
+    return path.translate(_GLOB_ESCAPES) if globbed else path
 
 
 def binding_address(address: str) -> str:

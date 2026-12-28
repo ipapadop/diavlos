@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """How the ports of a Docker container are reached, at creation and while it runs."""
 
-import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -35,8 +34,6 @@ PUBLISHED_HOST = "127.0.0.1"
 
 A tunnel to any other address goes directly to the container's own address instead.
 """
-
-_SOCKET_ADDRESS = re.compile(r"(?P<host>.*)[.:](?P<port>[0-9]+)")
 
 
 @dataclass(frozen=True)
@@ -427,11 +424,12 @@ def _listeners(output: str, port: int | None) -> set[str]:
         port: The port.
     """
     sockets = (line.split() for line in output.splitlines())
-    found = (_SOCKET_ADDRESS.fullmatch(fields[3]) for fields in sockets if "LISTEN" in fields)
+    addresses = (fields[3] for fields in sockets if "LISTEN" in fields)
+    endings = (f":{port}", f".{port}")
     return {
-        address["host"].removeprefix("[").removesuffix("]")
-        for address in found
-        if address is not None and address["port"] == str(port)
+        address[: -len(endings[0])].removeprefix("[").removesuffix("]")
+        for address in addresses
+        if address.endswith(endings)
     }
 
 
