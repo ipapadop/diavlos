@@ -138,6 +138,39 @@ for a job before you end the session. See [Durable jobs](sessions.md#durable-job
 
 In Docker, a job starts in the directory of the container. Start its command with `cd DIR &&`.
 
+## Copy files
+
+Give the source first, and use an absolute path in the session:
+
+```shell
+diavlos-cli push "$handle" data/input.csv /tmp/input.csv
+diavlos-cli pull "$handle" /tmp/report.txt report.txt
+```
+
+**Caution:** `pull` follows symlinks. If the session runs code that you do not trust, that code can
+make `pull` copy another file of the session host. See [File copies](cli.md#file-copies).
+
+## Reach a port
+
+To reach a server in a session on another host, forward its port. `forward` prints the local port:
+
+```shell
+port=$(diavlos-cli forward "$handle" 8000)
+curl --max-time 10 "http://127.0.0.1:$port/"
+diavlos-cli remove-forward "$handle" "$port"
+```
+
+Start the server as a [job](#run-a-long-job), so that it does not block the session. The forward
+stays open until you remove it or end the session. If you lose the port, run `diavlos-cli forwards
+--json "$handle"`.
+
+To let the session reach a server on your machine, run `diavlos-cli reverse-forward "$handle" PORT`.
+It prints the address to use in the session.
+
+**Caution:** Other local users can connect to a forward, and Diavlos adds no authentication. Before
+you forward a service that does not authenticate its clients, ask the user. See [Port
+forwards](cli.md#port-forwards).
+
 ## Recover
 
 If your process was interrupted, find your sessions first:
@@ -165,9 +198,9 @@ Use a registry file from one machine only. See [Registry file](cli.md#registry-f
 
 ## Use Diavlos from Python
 
-The library also offers what `diavlos-cli` does not: [file copies](sessions.md#copying-files), [port
-forwards](forwards.md), [SSHFS mounts](sshfs-mounts.md), and [container
-options](sessions.md#container-options). This program gives one task a container and always releases
+The library also offers what `diavlos-cli` does not: [SSHFS mounts](sshfs-mounts.md), [container
+options](sessions.md#container-options), and [copies from a
+manifest](sessions.md#copy-the-files-of-a-manifest). This program gives one task a container and always releases
 it:
 
 ```python

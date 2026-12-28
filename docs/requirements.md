@@ -82,7 +82,9 @@ The integration suite covers these features:
 | Reverse forwards | tmux sessions over SSH; Docker sessions over SSH |
 | SSHFS mounts declared at creation | tmux, dtach, and Docker sessions |
 | SSHFS mounts added later | tmux and Docker sessions |
-| `diavlos-cli` | Local tmux sessions |
+| `diavlos-cli`: sessions, commands, and jobs | Local tmux sessions |
+| `diavlos-cli`: file copies | tmux, dtach, and Docker sessions, each local and over SSH |
+| `diavlos-cli`: forwards and reverse forwards | tmux and Docker sessions over SSH |
 | `examples/interactive.py`, `examples/container.py` | A local Docker session |
 | `examples/commands.py`, `jobs.py`, `registry.py`, `files.py`, and `parallel.py` | Local tmux sessions |
 | `examples/reverse_forward.py`, `examples/mounts.py` | tmux sessions over SSH |
