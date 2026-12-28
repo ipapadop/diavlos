@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """File copies and forwards of `diavlos-cli`, where each command is a process of its own."""
 
-import asyncio
 import json
 import shlex
-import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -20,6 +18,9 @@ pytestmark = pytest.mark.integration
 Run: TypeAlias = Callable[..., Awaitable[str]]
 
 TMUX_SSH = pytest.param("tmux", "ssh_tmux_transport", marks=[pytest.mark.tmux, pytest.mark.ssh])
+DOCKER_LOCAL = pytest.param(
+    "docker", "docker_client", marks=[pytest.mark.docker, pytest.mark.local]
+)
 DOCKER_SSH = pytest.param(
     "docker", "ssh_docker_client", marks=[pytest.mark.docker, pytest.mark.ssh]
 )
@@ -30,15 +31,9 @@ def run(tmp_path: Path) -> Run:
     """Run one command that must succeed, and return what it prints."""
 
     async def run(*arguments: str) -> str:
-        process = await asyncio.create_subprocess_exec(
-            *(sys.executable, "-m", "diavlos.cli", "--registry", str(tmp_path / "sessions.json")),
-            *arguments,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await process.communicate()
-        assert process.returncode == 0, err.decode()
-        return out.decode().strip()
+        status, out, err = await support.run_cli(tmp_path / "sessions.json", *arguments)
+        assert status == 0, err
+        return out.strip()
 
     return run
 
@@ -63,11 +58,6 @@ async def _create(
 
     support.add_finalizer(request, terminate)
     return handle
-
-
-DOCKER_LOCAL = pytest.param(
-    "docker", "docker_client", marks=[pytest.mark.docker, pytest.mark.local]
-)
 
 
 @pytest.mark.parametrize(

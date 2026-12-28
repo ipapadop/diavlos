@@ -589,12 +589,18 @@ def test_interrupted_create(
     assert _handles(file) == (["old"] if interrupts == 1 else ["old", "new"])
 
 
-@pytest.fixture
-def session(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """A session that `open_session()` returns for the handle `h`."""
+def _session_mock() -> MagicMock:
+    """Make a session that a `with` statement enters and leaves."""
     session = MagicMock(spec=Session)
     session.__enter__.return_value = session
     session.__exit__.return_value = False
+    return session
+
+
+@pytest.fixture
+def session(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """A session that `open_session()` returns for the handle `h`."""
+    session = _session_mock()
     session.get_job.return_value = None
     session.transport = LocalTransport()
     monkeypatch.setattr(cli, "open_session", AsyncMock(return_value=session))
@@ -800,9 +806,7 @@ def test_failed_copy_is_an_error(
 @pytest.fixture
 def forwarding(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
     """A session `h` whose forwards can change only while the lock of the registry is held."""
-    session = MagicMock(spec=Session)
-    session.__enter__.return_value = session
-    session.__exit__.return_value = False
+    session = _session_mock()
 
     async def get_session(self: Diavlos, handle_id: str) -> MagicMock:
         def save(*_arguments: Any) -> Any:

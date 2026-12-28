@@ -100,8 +100,8 @@ diavlos-cli pull "$handle" /tmp/report.txt report.txt
 expect a file, and give you any file of the session host that you can read there. See [Symlinks in a
 copy from a session](sessions.md#symlinks-in-a-copy-from-a-session).
 
-Use an absolute path in the session, and name the whole destination, not only the directory that
-receives it. See [Copying files](sessions.md#copying-files). A copy has no time limit.
+Use an absolute path in the session. A copy has no time limit. See [Copying
+files](sessions.md#copying-files) for the choice of the destination.
 
 ### Copies from a manifest
 

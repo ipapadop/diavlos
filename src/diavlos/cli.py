@@ -288,6 +288,28 @@ async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
     return session
 
 
+@asynccontextmanager
+async def locked_session(file: RegistryFile, handle_id: str) -> AsyncGenerator[Session]:
+    """Rebuild a running session, and hold the lock of the registry for as long as it is used.
+
+    A command that changes the forwards of a session needs the lock to its end, because each step
+    of the change is saved.
+
+    Args:
+        file: The registry file.
+        handle_id: The handle of the session.
+
+    Yields:
+        The session.
+
+    Raises:
+        SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
+    """
+    async with file.locked() as registry:
+        with await rebuild_session(registry, handle_id) as session:
+            yield session
+
+
 def lift_time_limit(session: Session) -> None:
     """Let what a session runs next take longer than the calls that rebuilt it.
 
@@ -710,8 +732,7 @@ def address(host: str, port: int | None) -> str:
 async def forward(file: RegistryFile, args: argparse.Namespace) -> int:
     """Make a port of a session reachable on this machine, and print the local port.
 
-    The commands that change forwards hold the lock to their end, because each step of the change
-    is saved. The tunnel is a process of its own, so it stays open after this one exits.
+    The tunnel is a process of its own, so it stays open after this one exits.
 
     Args:
         file: The registry file.
@@ -723,9 +744,8 @@ async def forward(file: RegistryFile, args: argparse.Namespace) -> int:
     spec = ForwardSpec(
         remote_port=args.remote_port, local_port=args.local_port, target_host=args.target_host
     )
-    async with file.locked() as registry:
-        with await rebuild_session(registry, args.handle) as session:
-            (added,) = await session.add_forwards([spec])
+    async with locked_session(file, args.handle) as session:
+        (added,) = await session.add_forwards([spec])
     print(added.local_port)
     return 0
 
@@ -743,9 +763,8 @@ async def reverse_forward(file: RegistryFile, args: argparse.Namespace) -> int:
     spec = ReverseForwardSpec(
         local_port=args.local_port, remote_port=args.remote_port, local_host=args.local_host
     )
-    async with file.locked() as registry:
-        with await rebuild_session(registry, args.handle) as session:
-            (added,) = await session.add_reverse_forwards([spec])
+    async with locked_session(file, args.handle) as session:
+        (added,) = await session.add_reverse_forwards([spec])
     print(address(added.remote_host, added.remote_port))
     return 0
 
@@ -761,22 +780,34 @@ async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
         The exit status.
     """
     with await open_session(file, args.handle) as session:
-        rows = [
-            ("forward", "127.0.0.1", item.local_port, item.spec.target_host, item.spec.remote_port)
+        rows: list[dict[str, Any]] = [
+            {
+                "type": "forward",
+                "local_host": "127.0.0.1",
+                "local_port": item.local_port,
+                "remote_host": item.spec.target_host,
+                "remote_port": item.spec.remote_port,
+            }
             for item in session.forwards
         ] + [
-            ("reverse", item.spec.local_host, item.local_port, item.remote_host, item.remote_port)
+            {
+                "type": "reverse",
+                "local_host": item.spec.local_host,
+                "local_port": item.local_port,
+                "remote_host": item.remote_host,
+                "remote_port": item.remote_port,
+            }
             for item in session.reverse_forwards
         ]
     if args.json:
-        keys = ("type", "local_host", "local_port", "remote_host", "remote_port")
-        print(json.dumps([dict(zip(keys, row, strict=True)) for row in rows], indent=2))
+        print(json.dumps(rows, indent=2))
         return 0
     layout = "{:<7}  {:<21}  {}"
     print(layout.format("TYPE", "LOCAL", "REMOTE"))
-    for kind, local_host, local_port, remote_host, remote_port in rows:
-        local, remote = address(local_host, local_port), address(remote_host, remote_port)
-        print(layout.format(kind, local, remote))
+    for row in rows:
+        local = address(row["local_host"], row["local_port"])
+        remote = address(row["remote_host"], row["remote_port"])
+        print(layout.format(row["type"], local, remote))
     return 0
 
 
@@ -790,9 +821,8 @@ async def remove_forward(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    async with file.locked() as registry:
-        with await rebuild_session(registry, args.handle) as session:
-            await session.remove_forward(args.local_port)
+    async with locked_session(file, args.handle) as session:
+        await session.remove_forward(args.local_port)
     return 0
 
 
@@ -806,9 +836,8 @@ async def remove_reverse_forward(file: RegistryFile, args: argparse.Namespace) -
     Returns:
         The exit status.
     """
-    async with file.locked() as registry:
-        with await rebuild_session(registry, args.handle) as session:
-            await session.remove_reverse_forward(args.local_port)
+    async with locked_session(file, args.handle) as session:
+        await session.remove_reverse_forward(args.local_port)
     return 0
 
 
