@@ -40,8 +40,8 @@ python -m pip install "diavlos[docker-ssh]"
 
 ## What has been tested
 
-Except where a result names another system, the results in this section are from one machine. A version that is not in the tables can work, but
-no test ran with it.
+Except where a result names another system, the results in this section are from one machine. A
+version that is not in the tables can work, but no test ran with it.
 
 ### Test suites
 
@@ -49,7 +49,6 @@ no test ran with it.
 - The integration suite passed, with no test skipped, with Python 3.14.4 on Ubuntu 26.04 (Linux
   7.0). This suite uses real sessions, daemons, and network connections. The SSH host was
   `localhost` in each test.
-
 - The SSH tests of tmux and dtach sessions also passed against a [separate SSH
   host](integration-testing.md#a-separate-ssh-host). This container runs Alpine Linux 3.20, and
   shares no files, processes, or network addresses with the caller.
