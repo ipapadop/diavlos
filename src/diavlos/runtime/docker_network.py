@@ -19,7 +19,7 @@ from diavlos.forward.models import (
     ResolvedReverseForward,
     validate_listen_address,
 )
-from diavlos.macos_host import ASK_MACOS, said_macos
+from diavlos.host_fallbacks import ASK_MACOS, said_macos
 from diavlos.transport import Transport
 
 from .docker_errors import daemon_errors

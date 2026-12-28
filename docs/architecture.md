@@ -213,7 +213,7 @@ See [Ending a session](sessions.md#ending-a-session).
 
 Diavlos identifies a process by the ID of the boot, its start time, and its POSIX session. Linux
 gives these in `/proc`. On macOS, no program prints the session, or a precise start time. The programs
-in `macos_host.py` therefore make the system calls with the Perl that macOS includes. These rules
+in `host_fallbacks.py` therefore make the system calls with the Perl that macOS includes. These rules
 apply:
 
 - The commands test for `/proc` first, so the commands for Linux are the same on every Linux host.
@@ -473,7 +473,7 @@ or of the lock.
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |
-| `macos_host.py` | Perl programs that stand in for `/proc`, `timeout`, and `findmnt` on a macOS session host. See [macOS hosts](#macos-hosts). |
+| `host_fallbacks.py` | Commands that stand in for `/proc`, `timeout`, and `findmnt` on a session host without them, such as macOS. The shell chooses on the host. See [macOS hosts](#macos-hosts). |
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
 | `private_directory.py` | Creates a private directory under a fixed `/tmp` root on the session host. Refuses a root that another user could control. Used for the session root and everything made in it. |
 | `session_root.py` | `SessionRoot`: the private root of a session, its record field, and the names of the subdirectories that each backend keeps in it. |

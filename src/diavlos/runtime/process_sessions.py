@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple, cast
 
 from diavlos.exceptions import SessionSetupError
-from diavlos.macos_host import HAS_PROC, seen_now_command, still_running_command
+from diavlos.host_fallbacks import HAS_PROC, seen_now_command, still_running_command
 from diavlos.transport import Transport
 
 logger = logging.getLogger(__name__)

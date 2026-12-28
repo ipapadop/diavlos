@@ -16,7 +16,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError, SessionStateError
-from diavlos.macos_host import HAS_PROC, timeout_fallback
+from diavlos.host_fallbacks import HAS_PROC, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry

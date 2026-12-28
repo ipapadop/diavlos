@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The commands for a macOS host. The tests of the sessions and jobs run them on macOS."""
+"""The commands for a host without the programs of Linux.
+
+The tests of the sessions and jobs run them on macOS.
+"""
 
 import shlex
 import shutil
@@ -10,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from diavlos import macos_host
+from diavlos import host_fallbacks
 from diavlos.exceptions import TransportError
 from diavlos.runtime.process_sessions import ProcessSessions
 from diavlos.runtime.tmux import TmuxRuntime
@@ -18,7 +21,7 @@ from diavlos.transport import LocalTransport
 from tests.unit.fakes import SHELLS
 
 needs_perl = pytest.mark.skipif(
-    not Path(macos_host.PERL).exists(), reason=f"{macos_host.PERL} missing"
+    not Path(host_fallbacks.PERL).exists(), reason=f"{host_fallbacks.PERL} missing"
 )
 
 
@@ -40,7 +43,7 @@ def test_timeout_fallback(tmp_path: Path, shell: str, command: str, status: int)
         (tmp_path / name).symlink_to(str(shutil.which(name)))
 
     done = subprocess.run(
-        [str(shutil.which(shell)), "-c", macos_host.timeout_fallback("timeout") + command],
+        [str(shutil.which(shell)), "-c", host_fallbacks.timeout_fallback("timeout") + command],
         check=False,
         capture_output=True,
         env={"PATH": str(tmp_path)},
@@ -61,7 +64,7 @@ def test_perl_settings_of_the_user(tmp_path: Path, shell: str) -> None:
     command = """timeout 5 sh -c 'echo "$PERL5LIB $PERL5OPT ${PERL_UNICODE-unset}"'"""
 
     done = subprocess.run(
-        [str(shutil.which(shell)), "-c", macos_host.timeout_fallback("timeout") + command],
+        [str(shutil.which(shell)), "-c", host_fallbacks.timeout_fallback("timeout") + command],
         check=True,
         capture_output=True,
         env={"PATH": str(tmp_path), "PERL5LIB": str(tmp_path), "PERL5OPT": "-MNo::Such -w"},
@@ -73,8 +76,8 @@ def test_perl_settings_of_the_user(tmp_path: Path, shell: str) -> None:
 
 @needs_perl
 def test_timeout_fallback_passes_signals_on() -> None:
-    program = macos_host._perl(
-        macos_host._TIMEOUT, "30", "sh", "-c", shlex.quote("echo; exec sleep 30")
+    program = host_fallbacks._perl(
+        host_fallbacks._TIMEOUT, "30", "sh", "-c", shlex.quote("echo; exec sleep 30")
     )
     with subprocess.Popen(shlex.split(program), stdout=subprocess.PIPE) as process:
         assert process.stdout is not None
@@ -89,7 +92,7 @@ def test_installed_timeout_is_used(tmp_path: Path) -> None:
     (tmp_path / "timeout").chmod(0o700)
 
     done = subprocess.run(
-        ["/bin/sh", "-c", macos_host.timeout_fallback("timeout") + "timeout 1 true"],
+        ["/bin/sh", "-c", host_fallbacks.timeout_fallback("timeout") + "timeout 1 true"],
         check=False,
         env={"PATH": str(tmp_path)},
     )
@@ -98,7 +101,7 @@ def test_installed_timeout_is_used(tmp_path: Path) -> None:
 
 
 def test_configured_timeout_has_no_fallback() -> None:
-    assert macos_host.timeout_fallback("/opt/bin/timeout") == ""
+    assert host_fallbacks.timeout_fallback("/opt/bin/timeout") == ""
 
 
 @needs_perl
@@ -106,12 +109,12 @@ def test_configured_timeout_has_no_fallback() -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        macos_host.record_process_command("$$"),
-        macos_host.match_process_command("$$"),
-        macos_host.process_table_command("2", "2"),
-        macos_host.seen_now_command(),
-        macos_host.still_running_command("boot", 1, "2"),
-        macos_host.kill_sessions_command("2", 0, 0),
+        host_fallbacks.record_process_command("$$"),
+        host_fallbacks.match_process_command("$$"),
+        host_fallbacks.process_table_command("2", "2"),
+        host_fallbacks.seen_now_command(),
+        host_fallbacks.still_running_command("boot", 1, "2"),
+        host_fallbacks.kill_sessions_command("2", 0, 0),
     ],
 )
 def test_other_systems_are_refused(command: str) -> None:
@@ -126,7 +129,7 @@ def test_other_systems_are_refused(command: str) -> None:
 @pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS")
 async def test_failing_perl_ends_no_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """A host that can't list its processes must not read as "no process is left"."""
-    monkeypatch.setattr(macos_host, "PERL", "/usr/bin/false")
+    monkeypatch.setattr(host_fallbacks, "PERL", "/usr/bin/false")
 
     with pytest.raises(TransportError):
         await TmuxRuntime.kill_process_sessions(LocalTransport(), [2**22 + 1], 0)
@@ -138,7 +141,7 @@ def test_lookup_finds_its_own_ancestors() -> None:
     script = f"echo $$; {command}; :"  # the last command keeps the shell from becoming the lookup
 
     done = subprocess.run(
-        ["sh", "-c", macos_host.timeout_fallback("timeout") + script, "diavlos-test-ancestor"],
+        ["sh", "-c", host_fallbacks.timeout_fallback("timeout") + script, "diavlos-test-ancestor"],
         check=True,
         capture_output=True,
         text=True,
@@ -156,7 +159,7 @@ def test_job_of_another_user() -> None:
     """A root shell in the session can start one, and it must not look ended."""
     lines = {
         subprocess.run(
-            ["sh", "-c", macos_host.match_process_command("1")],
+            ["sh", "-c", host_fallbacks.match_process_command("1")],
             check=True,
             capture_output=True,
             text=True,
@@ -171,10 +174,12 @@ def test_job_of_another_user() -> None:
 
 @needs_macos
 def test_start_of_another_user_is_unreadable() -> None:
-    program = macos_host._PROCESSES + "print defined start(1) ? 'read' : 'unread', defined born(1);"
+    program = (
+        host_fallbacks._PROCESSES + "print defined start(1) ? 'read' : 'unread', defined born(1);"
+    )
 
     done = subprocess.run(
-        ["sh", "-c", macos_host._perl(program)], check=True, capture_output=True, text=True
+        ["sh", "-c", host_fallbacks._perl(program)], check=True, capture_output=True, text=True
     )
 
     assert done.stdout == "unread1"
@@ -189,7 +194,9 @@ async def test_unreadable_start_is_not_another_session(monkeypatch: pytest.Monke
             assert await recorded.still_running(LocalTransport(), "pgrep") == [process.pid]
 
             unreadable = "{ no warnings; *start = sub { return undef } }\n"
-            monkeypatch.setattr(macos_host, "_PROCESSES", macos_host._PROCESSES + unreadable)
+            monkeypatch.setattr(
+                host_fallbacks, "_PROCESSES", host_fallbacks._PROCESSES + unreadable
+            )
             with pytest.raises(TransportError, match="recorded one"):
                 await recorded.still_running(LocalTransport(), "pgrep")
         finally:
@@ -199,7 +206,7 @@ async def test_unreadable_start_is_not_another_session(monkeypatch: pytest.Monke
 @needs_macos
 def test_mount_sources(tmp_path: Path) -> None:
     def sources(path: str) -> subprocess.CompletedProcess[str]:
-        command = macos_host.mount_sources_command(path)
+        command = host_fallbacks.mount_sources_command(path)
         return subprocess.run(
             ["/bin/sh", "-c", command], check=False, capture_output=True, text=True
         )

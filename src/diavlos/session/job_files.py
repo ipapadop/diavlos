@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from diavlos.macos_host import (
+from diavlos.host_fallbacks import (
     HAS_PROC,
     match_process_command,
     now_command,
@@ -109,7 +109,7 @@ members, the host gives its ID to no new process.
 
 A process is the recorded one only if it started at the same time after the same boot, because a
 host reuses process IDs. The fields of `/proc/<pid>/stat` are counted after the last `)`, since
-the program name before it can hold spaces. `macos_host` prints the same fields.
+the program name before it can hold spaces. `host_fallbacks` prints the same fields.
 """
 
 

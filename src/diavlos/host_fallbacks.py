@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Commands for a macOS session host, which has no `/proc`, `timeout`, `findmnt`, or `pgrep -s`.
+"""Commands for a session host without what Linux has: `/proc`, `timeout`, `findmnt`, `pgrep -s`.
+
+This module only renders text, so it can be imported on every system. The caller can be another
+machine than the session host, so Python can't tell which commands the host needs. Each command
+is rendered without knowing the host, and the shell chooses on the host: one with a readable
+`/proc` never runs the programs that replace it. Only `timeout_fallback` is for any host without
+the program. The other replacements are for macOS.
 
 `ps` on macOS doesn't report the session of a process, and reports its start only by a clock that
 can be changed. The programs here therefore ask the kernel, through the Perl that macOS includes.
 They fail if the kernel doesn't answer, so that a process is never taken for another one or for
 one that has ended. The table of mounts is read in the same way, because the text that `mount`
 prints is ambiguous.
-
-Every command is rendered without knowing the host, so the shell chooses on the host: a host with a
-readable `/proc` never runs these programs.
 """
 
 import shlex

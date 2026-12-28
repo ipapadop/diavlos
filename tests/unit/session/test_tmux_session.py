@@ -20,7 +20,7 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.forward import ForwardSpec, ResolvedForward
-from diavlos.macos_host import timeout_fallback
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus, TmuxNewSessionCommand

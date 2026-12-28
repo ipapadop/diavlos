@@ -9,7 +9,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError
-from diavlos.macos_host import timeout_fallback
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState

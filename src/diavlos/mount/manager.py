@@ -18,7 +18,7 @@ from diavlos.exceptions import (
     MountRecoveryError,
     MountSetupError,
 )
-from diavlos.macos_host import ASK_MACOS, said_macos
+from diavlos.host_fallbacks import ASK_MACOS, said_macos
 from diavlos.mount.directories import DirectoryState, MountDirectories
 from diavlos.mount.models import (
     MountHealth,

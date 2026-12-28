@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from typing import ClassVar
 
 from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
-from diavlos.macos_host import timeout_fallback
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.private_directory import private_root_command
 from diavlos.session_root import session_root_path
 from diavlos.transport import Transport

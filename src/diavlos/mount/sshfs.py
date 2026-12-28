@@ -14,7 +14,7 @@ from diavlos.exceptions import (
     MountSetupError,
     TransportError,
 )
-from diavlos.macos_host import (
+from diavlos.host_fallbacks import (
     ASK_MACOS,
     IS_MACOS,
     mount_sources_command,
@@ -37,7 +37,7 @@ class SSHFSProvider(MountProvider):
     destination, override its variable.
 
     A macOS destination needs only sshfs, from FUSE-T. The programs of macOS, which are the ones in
-    `macos_host` and `/sbin/umount`, take the place of `findmnt` and the unmount programs there.
+    `host_fallbacks` and `/sbin/umount`, take the place of `findmnt` and the unmount programs there.
 
     Attributes:
         executable: The sshfs program.

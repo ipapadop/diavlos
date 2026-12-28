@@ -21,7 +21,8 @@ OWN_GROUP = "timeout 60" if shutil.which("timeout") else "perl -e 'setpgrp; exec
 """Shell words that run a command in a process group of its own. macOS has no `timeout`."""
 
 linux_commands = pytest.mark.skipif(
-    sys.platform == "darwin", reason="a macOS host runs the programs of diavlos.macos_host instead"
+    sys.platform == "darwin",
+    reason="a macOS host runs the programs of diavlos.host_fallbacks instead",
 )
 """Marks a test of the commands that read `/proc`, filter what `pgrep` finds, or manage mounts."""
 

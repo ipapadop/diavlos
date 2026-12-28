@@ -21,7 +21,7 @@ from diavlos.exceptions import (
     RegistryDataError,
     TransportError,
 )
-from diavlos.macos_host import ASK_MACOS
+from diavlos.host_fallbacks import ASK_MACOS
 from diavlos.mount import MountHealth, MountManager, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.directories import DirectoryState
 from diavlos.mount.provider import MountProvider

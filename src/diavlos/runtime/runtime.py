@@ -16,7 +16,7 @@ from typing import Any, ClassVar
 from diavlos.concurrency import SETTLE_SECONDS
 from diavlos.exceptions import SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
-from diavlos.macos_host import HAS_PROC, IS_MACOS, kill_sessions_command, timeout_fallback
+from diavlos.host_fallbacks import HAS_PROC, IS_MACOS, kill_sessions_command, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource

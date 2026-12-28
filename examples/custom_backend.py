@@ -23,7 +23,7 @@ from diavlos import (
     SessionSetupError,
     register_session,
 )
-from diavlos.macos_host import timeout_fallback
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import OwnedResource, SessionResourceData
