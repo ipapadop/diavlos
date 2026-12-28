@@ -4,7 +4,8 @@
 This module only renders text, so it can be imported on every system. The caller can be another
 machine than the session host, so Python can't tell which commands the host needs. The shell tests
 on the host for what a command needs, such as `/proc` or `findmnt`, and runs the replacement only
-without it. Use `IS_MACOS` only where the replacement itself works on no other system.
+without it. The functions render that test too, so that no caller can leave it out. Use `IS_MACOS`
+only where the replacement itself works on no other system.
 
 `ps` on macOS doesn't report the session of a process, and reports its start only by a clock that
 can be changed. The programs here therefore ask the kernel, through the Perl that macOS includes.
@@ -156,7 +157,7 @@ _MOUNT_SOURCES = r"""
 use strict; use warnings; use File::Basename; use POSIX (); use Unicode::Normalize;
 $SIG{ALRM} = "DEFAULT"; alarm 10;
 sub fail { print STDERR "diavlos: @_\n"; exit 2 }  # 1 is for a path without a mount
-$^O eq "darwin" or fail("this host is not macOS");
+$^O eq "darwin" or fail("this host has no findmnt and is not macOS");
 my $size = 2168; my $path = shift;
 # The mount point itself isn't looked at, because its file system can hang.
 my @parent = stat(dirname($path));
@@ -246,12 +247,17 @@ def timeout_fallback(executable: str) -> str:
         return ""
     settings = (f'${{{name}+"{name}=${name}"}}' for name in _PERL_VARIABLES)
     function = _perl(_TIMEOUT, *settings, '"$@"')
-    return f"command -v timeout >/dev/null 2>&1 || timeout() {{ {function}; }}; "
+    return f"{has_program(executable)} || timeout() {{ {function}; }}; "
 
 
-def _proc_or(with_proc: str, program: str) -> str:
-    """Render running shell text on a host with `/proc`, and a Perl program on another one."""
-    return f"if {HAS_PROC}; then {with_proc}; else {program}; fi"
+def proc_or(with_proc: str, without: str) -> str:
+    """Render running one shell text on a host with `/proc`, and another one on a host without it.
+
+    Args:
+        with_proc: The shell text for a host with `/proc`, without a separator at its end.
+        without: The shell text for another host, in the same form.
+    """
+    return f"if {HAS_PROC}; then {with_proc}; else {without}; fi"
 
 
 def record_process_command(pid: str, *, with_proc: str) -> str:
@@ -267,38 +273,58 @@ def record_process_command(pid: str, *, with_proc: str) -> str:
     Returns:
         The shell command, which fails if the process can't be identified.
     """
-    return _proc_or(with_proc, _perl(_PROCESSES + _RECORD, pid))
+    return proc_or(with_proc, _perl(_PROCESSES + _RECORD, pid))
 
 
-def match_process_command(pid: str) -> str:
-    """Render printing the boot of the host, a space, and a process as `record_process_command`.
+def match_process_command(pid: str, boot: str, stat: str, *, with_proc: str) -> str:
+    """Render setting variables to the boot of the host and to a process.
+
+    The process has the format of `record_process_command`, and is empty if it has ended.
 
     Args:
         pid: Shell text for the process ID.
+        boot: The name of the shell variable for the boot.
+        stat: The name of the shell variable for the process.
+        with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
-        The shell command. It prints only the boot and the space if the process has ended, and fails
-        if a process that still runs can't be identified.
+        The shell command, which exits the shell if a process that still runs can't be identified.
     """
-    return _perl(_PROCESSES + _MATCH, pid)
+    program = _perl(_PROCESSES + _MATCH, pid)
+    return _proc_or_set(stat, program, with_proc, f"; {boot}=${{{stat}%% *}} {stat}=${{{stat}#* }}")
 
 
-def process_table_command(group: str, session: str) -> str:
-    """Render printing ` <process>:<parent>:<group>` for each process that hasn't ended.
+def process_table_command(group: str, session: str, table: str, *, with_proc: str) -> str:
+    """Render setting a variable to ` <process>:<parent>:<group>` for each process that runs.
 
     Args:
         group: Shell text for a process group. Its members in another session are left out.
         session: Shell text for the session of that group.
+        table: The name of the shell variable.
+        with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
-        The shell command.
+        The shell command, which exits the shell if the processes can't be listed.
     """
-    return _perl(_PROCESSES + _TABLE, group, session)
+    return _proc_or_set(table, _perl(_PROCESSES + _TABLE, group, session), with_proc)
 
 
-def now_command() -> str:
-    """Render printing the time in hundredths of a second, by a clock that is never set."""
-    return _perl(_NOW)
+def now_command(now: str, *, with_proc: str) -> str:
+    """Render setting a variable to the time in hundredths of a second, by a clock never set.
+
+    Args:
+        now: The name of the shell variable.
+        with_proc: The shell text that does the same on a host with `/proc`.
+
+    Returns:
+        The shell command, which exits the shell if the clock can't be read.
+    """
+    return _proc_or_set(now, _perl(_NOW), with_proc)
+
+
+def _proc_or_set(variable: str, program: str, with_proc: str, then: str = "") -> str:
+    """Render `proc_or`, where a Perl program sets a variable or exits the shell."""
+    return proc_or(with_proc, f"{variable}=$({program}) || exit 1{then}")
 
 
 def seen_now_command(*, with_proc: str) -> str:
@@ -307,7 +333,7 @@ def seen_now_command(*, with_proc: str) -> str:
     Args:
         with_proc: The shell text that does the same on a host with `/proc`.
     """
-    return _proc_or(with_proc, _perl(_PROCESSES + _SEEN_NOW))
+    return proc_or(with_proc, _perl(_PROCESSES + _SEEN_NOW))
 
 
 def still_running_command(boot_id: str, seen_at: int, session_ids: str, *, with_proc: str) -> str:
@@ -325,7 +351,7 @@ def still_running_command(boot_id: str, seen_at: int, session_ids: str, *, with_
         other users could tell whether a session is the same one.
     """
     program = _perl(_PROCESSES + _STILL_RUNNING, shlex.quote(boot_id), str(seen_at), session_ids)
-    return _proc_or(with_proc, program)
+    return proc_or(with_proc, program)
 
 
 def kill_sessions_command(
@@ -343,7 +369,7 @@ def kill_sessions_command(
         The shell command, which fails if a process survives.
     """
     program = _perl(_PROCESSES + _KILL_SESSIONS, str(stop_seconds), str(kill_seconds), session_ids)
-    return _proc_or(with_proc, program)
+    return proc_or(with_proc, program)
 
 
 def mount_sources_command(path: str, *, findmnt: str) -> str:

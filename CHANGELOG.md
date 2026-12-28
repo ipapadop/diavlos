@@ -19,6 +19,8 @@ All notable changes to this project are documented in this file. The format is b
 - A Docker daemon that runs containers in a virtual machine, on any system, is recognized by its
   kernel. Creation with SSHFS mounts, and a forward that is added later, then fail with a clear error.
 - A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.
+- A Docker host without `ss` can have reverse forwards if it has `netstat`.
+- SSH control sockets are in `/tmp` if the path of the temporary directory is too long for them.
 
 ### Fixed
 

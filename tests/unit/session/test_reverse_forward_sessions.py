@@ -25,13 +25,7 @@ from tests.unit.forward.fakes import MasterRunner
 
 GATEWAY = "172.17.0.1"
 
-
-@pytest.fixture(autouse=True)
-def shared_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Have the mocked Docker daemon run containers on the kernel of its host."""
-    answer = AsyncMock(return_value=False)
-    monkeypatch.setattr("diavlos.runtime.docker.runs_in_virtual_machine", answer)
-    monkeypatch.setattr("diavlos.runtime.docker_network.runs_in_virtual_machine", answer)
+pytestmark = pytest.mark.usefixtures("shared_kernel")
 
 
 @pytest.fixture
@@ -385,6 +379,21 @@ async def test_rebuild_moves_to_new_gateway(
 
     assert session.reverse_forwards[0].remote_host == "172.18.0.1"
     assert runner.matching("-R 172.18.0.1:40621:127.0.0.1:1883")
+
+
+async def test_reconcile_in_virtual_machine(runner: MasterRunner, shared_kernel: AsyncMock) -> None:
+    """The recorded name stays right, so the Docker host isn't asked again."""
+    shared_kernel.return_value = True
+    session = _active_docker("user@host", _listening("127.0.0.1"), _docker_attrs())
+    await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883)])
+    shared_kernel.reset_mock()
+    session.docker_client.reset_mock()
+
+    await session.reconcile_reverse_forwards()
+
+    assert session.reverse_forwards[0].remote_host == "host.docker.internal"
+    shared_kernel.assert_not_called()
+    session.docker_client.containers.get.assert_not_called()
 
 
 async def test_interrupted_creation_cleanup(

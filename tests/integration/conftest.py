@@ -188,9 +188,17 @@ async def sshfs_environment(local_transport: LocalTransport) -> SSHFSEnvironment
 
 
 @pytest.fixture(scope="session")
-def docker_gateway(ssh_host: str, ssh_docker_client: docker.DockerClient) -> str:
+def docker_in_virtual_machine(ssh_host: str, ssh_docker_client: docker.DockerClient) -> bool:
+    """Return whether the containers of the Docker host run in a virtual machine."""
+    return support.runs_in_virtual_machine(ssh_docker_client, ssh_host)
+
+
+@pytest.fixture(scope="session")
+def docker_gateway(
+    ssh_host: str, ssh_docker_client: docker.DockerClient, *, docker_in_virtual_machine: bool
+) -> str:
     """Return the Docker host's default gateway, skipping unless sshd can listen on it alone."""
-    if support.on_macos(ssh_host):
+    if docker_in_virtual_machine:
         return DOCKER_HOST_NAME
     gateway = str(ssh_docker_client.networks.get("bridge").attrs["IPAM"]["Config"][0]["Gateway"])
     support.probe_gateway_ports(ssh_host, gateway, "docker reverse forward integration")

@@ -12,9 +12,9 @@ Diavlos requires Python 3.11 or newer. The caller and the session host can each 
 | Feature | Linux | macOS |
 |---|---|---|
 | tmux and dtach sessions, jobs, SSH, and forwards | Yes | Yes |
-| Docker sessions | Yes | With limits, and not in the regular tests. See [Docker on macOS](#docker-on-macos) |
+| Docker sessions | Yes, with limits if Docker [runs containers in a virtual machine](#docker-in-a-virtual-machine) | With the same limits, and not in the regular tests |
 | SSHFS mounts for tmux and dtach sessions, by session host | Yes | Yes, with FUSE-T |
-| SSHFS mounts for Docker sessions, by session host | Yes | No |
+| SSHFS mounts for Docker sessions, by session host | Yes, unless Docker runs containers in a virtual machine | No |
 
 Windows is not supported, because the transports and sessions run POSIX tools such as `ssh`, `tmux`,
 and `dtach`.
@@ -54,8 +54,7 @@ end.
 macOS includes every program that the table names, except these:
 
 - `tmux` and `dtach`. Install them, for example with Homebrew.
-- `timeout`. Diavlos uses `/usr/bin/perl` in its place, unless you set `timeout_executable`.
-- `ss` and `findmnt`. Diavlos uses `netstat` and `/usr/bin/perl` in their place.
+- `timeout`, `ss`, and `findmnt`. Diavlos has [replacements](configuration.md#common-utilities).
 - `sshfs`. Install [FUSE-T](sshfs-mounts.md#macos-session-hosts).
 
 A command over SSH does not read the login profile, which is where Homebrew extends `PATH`. If
@@ -64,10 +63,10 @@ Diavlos does not find `tmux` or `dtach`, do one of these on the session host or 
 - Extend `PATH` in `~/.zshenv`, or in `~/.bashrc` if the login shell is bash.
 - Set the [path of the program](configuration.md#executables), such as `/opt/homebrew/bin/tmux`.
 
-### Docker on macOS
+### Docker in a virtual machine
 
-Docker on macOS runs containers in a Linux virtual machine. The regular tests do not cover it,
-because the arm64 runners of GitHub cannot start one. The Docker integration tests that need no
+Docker on macOS runs containers in a Linux virtual machine. The regular tests [do not cover
+it](integration-testing.md). The Docker integration tests that need no
 SSHFS ran separately, with Python 3.12 and Colima on macOS 15 (Intel): 24 passed, and one that does not
 apply to macOS was skipped.
 

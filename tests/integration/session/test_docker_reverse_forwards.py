@@ -2,6 +2,7 @@
 """Tests that a real container reaches a caller's service through its gateway."""
 
 import contextlib
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
@@ -60,12 +61,11 @@ async def _read_from_container(session: DockerSession, forward: ResolvedReverseF
 
 async def _listeners(transport: SSHTransport, port: int | None) -> set[str]:
     """Return the addresses the Docker host listens on at a port."""
-    if support.on_macos(transport.host):
-        output = await transport.run("netstat -an -p tcp | grep LISTEN")
-        found = (line.split()[3].rpartition(".") for line in output.splitlines())
-        return {f"{address}:{number}" for address, _, number in found if number == str(port)}
-    output = await transport.run(f"ss -ltnH 'sport = :{port}'")
-    return {line.split()[3] for line in output.splitlines()}
+    output = await transport.run("if command -v ss >/dev/null; then ss -ltn; else netstat -an; fi")
+    rows = (line.split() for line in output.splitlines())
+    # macOS puts a dot before the port.
+    found = (re.fullmatch(r"(.*)[.:](\d+)", row[3]) for row in rows if "LISTEN" in row)
+    return {f"{match[1]}:{port}" for match in found if match and match[2] == str(port)}
 
 
 async def test_container_reaches_caller(
@@ -130,10 +130,12 @@ async def test_follows_network_change(
     ssh_docker_client: docker.DockerClient,
     docker_gateway: str,
     caller_service: tuple[int, str],
+    *,
+    docker_in_virtual_machine: bool,
 ) -> None:
     """The old tunnel still looks healthy after the move, but the container has a new gateway."""
-    if support.on_macos(ssh_transport.host):
-        pytest.skip("a container on macOS reaches its host by the same name on every network")
+    if docker_in_virtual_machine:
+        pytest.skip("a container in a virtual machine has one name for its host on every network")
     local_port, token = caller_service
     session = await create_session([ReverseForwardSpec(local_port=local_port)])
     before = session.reverse_forwards[0]

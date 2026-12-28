@@ -28,6 +28,7 @@ from diavlos.forward import (
     ReverseForwardManager,
     ReverseForwardSpec,
 )
+from diavlos.forward.models import DOCKER_HOST_NAME
 from diavlos.mount import MountHealth, MountManager, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.private_directory import private_directory_command
 from diavlos.registry import SessionRegistry
@@ -509,7 +510,11 @@ class DockerSession(Session):
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():
-            if any(forward.tunnelled for forward in self.reverse_forwards):
+            # The name for a host of a virtual machine is the same for every network.
+            if any(
+                forward.tunnelled and forward.remote_host != DOCKER_HOST_NAME
+                for forward in self.reverse_forwards
+            ):
                 await self._reverse_forward_manager.redirect(await self._network.reverse_retarget())
             await super().reconcile_reverse_forwards()
 

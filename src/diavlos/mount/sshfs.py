@@ -15,12 +15,12 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.host_fallbacks import (
-    HAS_PROC,
     IS_MACOS,
     has_mount_sources,
     has_program,
     has_timeout,
     mount_sources_command,
+    proc_or,
     timeout_fallback,
 )
 from diavlos.transport import Transport
@@ -437,7 +437,7 @@ class SSHFSProvider(MountProvider):
         occupied = shlex.quote(f"diavlos: {mount.host_path} holds a mount or can't be inspected")
         # A mount that can't be found again couldn't be released, so it is reported now.
         failure = shlex.quote(f"diavlos: the mount named {mount.tag} isn't at {mount.host_path}")
-        no_fusermount = " && ".join(f"! {has_program(name)}" for name in self.unmount_executables)
+        no_fusermount = " && ".join(f"! {has_program(name)}" for name in self._fuse_unmounters())
         return (
             f"if {no_fusermount}; then {self._source_query(mount.host_path)} >/dev/null; "
             f"if [ $? -ne 1 ]; then printf '%s\\n' {occupied} >&2; exit 1; fi; "
@@ -484,7 +484,7 @@ class SSHFSProvider(MountProvider):
             "stop_polls=0; while :; do "
             'case "$stop_polls" in 0|10) stop_signal=TERM;; [23]?) stop_signal=KILL;; '
             "40) break;; *) stop_signal=0;; esac; "
-            f"stop_left=$(if {HAS_PROC}; then {from_proc}; else {from_ps}; fi) || exit 1; "
+            f"stop_left=$({proc_or(from_proc, from_ps)}) || exit 1; "
             'if [ -z "$stop_left" ]; then exit 0; fi; '
             # zsh splits the output of a command, but not a variable.
             'for stop_process in $(echo "$stop_left"); do '
@@ -492,6 +492,17 @@ class SSHFSProvider(MountProvider):
             "sleep 0.1; stop_polls=$((stop_polls + 1)); done; "
             f"printf '%s\\n' {failure} >&2; exit 1"
         )
+
+    def _fuse_unmounters(self) -> tuple[str, ...]:
+        """Return the configured unmount programs.
+
+        Raises:
+            MountConfigurationError: If there is none.
+        """
+        if not self.unmount_executables:
+            msg = "No FUSE unmount program is configured"
+            raise MountConfigurationError(msg)
+        return self.unmount_executables
 
     def _unmount_command_line(self, mount_path: str, tag: str) -> str:
         """Render FUSE unmounting with the first configured program that is available.
@@ -512,12 +523,9 @@ class SSHFSProvider(MountProvider):
         """
         if self._unmount_command is not None:
             unmount = shlex.join([self._unmount_command, "-u", "--", mount_path])
-        elif not self.unmount_executables:
-            msg = "No FUSE unmount program is configured"
-            raise MountConfigurationError(msg)
         else:
             unmount = shlex.join([self._UMOUNT, "--", mount_path])
-            for command in reversed(self.unmount_executables):
+            for command in reversed(self._fuse_unmounters()):
                 primary = shlex.join([command, "-u", "--", mount_path])
                 unmount = f"if {has_program(command)}; then {primary}; else {unmount}; fi"
         message = shlex.quote(

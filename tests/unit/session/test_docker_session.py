@@ -58,13 +58,7 @@ from tests.unit.fakes import registry_mock
 from tests.unit.forward.fakes import MasterRunner
 from tests.unit.session.fakes import RecordingMountManager
 
-
-@pytest.fixture(autouse=True)
-def shared_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Have the mocked Docker daemon run containers on the kernel of its host."""
-    answer = AsyncMock(return_value=False)
-    monkeypatch.setattr("diavlos.runtime.docker.runs_in_virtual_machine", answer)
-    monkeypatch.setattr("diavlos.runtime.docker_network.runs_in_virtual_machine", answer)
+pytestmark = pytest.mark.usefixtures("shared_kernel")
 
 
 def test_session_init() -> None:
@@ -1227,6 +1221,29 @@ async def test_create_keeps_option_mounts(
     assert options.extra["mounts"] == [volume]
 
 
+@pytest.mark.parametrize(
+    "kwargs", [{"mounts": [MountSpec("/src", "/dst")]}, {"late_mount_root": "/mnt/late"}]
+)
+async def test_create_refuses_mounts_in_virtual_machine(
+    mounted_docker, shared_kernel: AsyncMock, kwargs: dict[str, Any]
+) -> None:
+    """A container there would find an empty directory in place of the files."""
+    client, registry = mounted_docker
+    shared_kernel.return_value = True
+
+    with pytest.raises(SessionSetupError, match="virtual machine"):
+        await DockerSession.create(
+            MagicMock(spec=Transport),
+            registry,
+            image="alpine:3.20",
+            mount_config=SSHFSConfig("caller"),
+            **kwargs,
+        )
+
+    assert "mount" not in registry.events
+    client.containers.run.assert_not_called()
+
+
 async def test_create_binds_late_directory(
     mounted_docker,
 ) -> None:
@@ -1355,7 +1372,6 @@ async def test_add_forwards(
     session.docker_client.containers.get.return_value = MagicMock(
         attrs={"NetworkSettings": {"Networks": {"default": {"IPAddress": "172.17.0.2"}}}}
     )
-    session.transport.run.return_value = ""  # not a Mac
 
     added = await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
 
@@ -1369,7 +1385,6 @@ async def test_add_forwards_needs_address() -> None:
     session.docker_client.containers.get.return_value = MagicMock(
         attrs={"NetworkSettings": {"Networks": {}}}
     )
-    session.transport.run.return_value = ""  # not a Mac
 
     with pytest.raises(ForwardSetupError, match="no network address"):
         await session.add_forwards([ForwardSpec(remote_port=80)])

@@ -111,7 +111,7 @@ Termination leaves it alone.
 #### Another local user can block forwards of the caller
 
 If `XDG_RUNTIME_DIR` is not set, SSH control sockets are in `diavlos-ssh-<user ID>` below the
-temporary directory, or below `/tmp` on a Mac. Another local user of the caller can make that
+temporary directory, or below `/tmp` if its path is too long, as on a Mac. Another local user of the caller can make that
 directory first. Diavlos does not use such a directory. It then cannot open forwards and reverse
 forwards to a remote session, and opens an SSH connection for each command. No other user can use a
 connection of yours. To prevent this, set `XDG_RUNTIME_DIR` to a directory that only you can access,

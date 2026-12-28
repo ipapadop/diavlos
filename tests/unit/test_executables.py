@@ -311,6 +311,17 @@ async def test_sshfs_unmount_falls_through(
     assert "then third -u -- /dst; else /sbin/umount -- /dst; fi" in rendered
 
 
+async def test_sshfs_mount_without_unmount_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mount that no program can release must not be made."""
+    monkeypatch.setattr(SSHFSProvider, "unmount_executables", ())
+    transport = MagicMock(spec=Transport)
+    provider = SSHFSProvider(transport, SSHFSConfig("caller"))
+
+    with pytest.raises(MountConfigurationError, match="No FUSE unmount program is configured"):
+        await provider.mount(ResolvedMount(MountSpec("/src", "/dst"), "/dst"))
+    transport.run.assert_not_called()
+
+
 async def test_sshfs_unmount_without_program(monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty configuration must be reported, not rendered as a broken snippet."""
     monkeypatch.setattr(SSHFSProvider, "unmount_executables", ())

@@ -595,7 +595,7 @@ def test_stop_ends_own_processes(tmp_path: Path, shell: str) -> None:
 @pytest.mark.parametrize("shell", SHELLS)
 def test_stop_without_proc(tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """A process that only names the tag, as in a path, isn't one that makes the mount."""
-    monkeypatch.setattr("diavlos.mount.sshfs.HAS_PROC", "false")
+    monkeypatch.setattr("diavlos.host_fallbacks.HAS_PROC", "false")
     ssh = shutil.copy(Path("/bin/sh").resolve(), tmp_path / "ssh")
     tag = ResolvedMount.new_tag()
     commands = [

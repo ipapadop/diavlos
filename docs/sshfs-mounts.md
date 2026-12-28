@@ -257,7 +257,8 @@ container does not bind that point.
 
 ## Docker sessions
 
-This section applies to Docker hosts that run Linux.
+This section applies if Docker does not [run containers in a virtual
+machine](requirements.md#docker-in-a-virtual-machine).
 
 A Docker session mounts each source on the session host and binds it into the container at the
 declared `target_path`, with the declared access mode:

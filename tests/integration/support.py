@@ -5,7 +5,6 @@ import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import suppress
@@ -107,11 +106,11 @@ def probe_gateway_ports(host: str, gateway: str, capability: str) -> None:
         pytest.skip(f"{capability} unavailable: sshd lacks `GatewayPorts clientspecified`")
 
 
-def on_macos(host: str) -> bool:
-    """Return whether a host runs macOS, where containers run in a virtual machine."""
-    command = ["ssh", "-o", "BatchMode=yes", host, "uname -s"]
-    done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=10)
-    return done.stdout.strip() == "Darwin"
+def runs_in_virtual_machine(client: docker.DockerClient, host: str) -> bool:
+    """Return whether Docker runs containers on another kernel than that of its host."""
+    command = ["ssh", "-o", "BatchMode=yes", host, "uname -r"]
+    done = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    return client.version()["KernelVersion"] not in done.stdout.splitlines()
 
 
 def close_master(control_path: str, host: str) -> None:
@@ -173,14 +172,15 @@ def sshfs_config(capability: str) -> SSHFSConfig:
     source_host = os.environ.get("DIAVLOS_TEST_SSHFS_SOURCE_HOST")
     if not source_host:
         pytest.skip(f"{capability} unavailable: DIAVLOS_TEST_SSHFS_SOURCE_HOST is not set")
+    # Without it, as with FUSE-T, every user can read a mount, and Diavlos wants that accepted.
+    has_fusermount = any(map(shutil.which, ("fusermount3", "fusermount")))
     try:
         return SSHFSConfig(
             source_host=source_host,
             port=int(os.environ.get("DIAVLOS_TEST_SSHFS_PORT", "22")),
             identity_file=os.environ.get("DIAVLOS_TEST_SSHFS_IDENTITY_FILE"),
             known_hosts_file=os.environ.get("DIAVLOS_TEST_SSHFS_KNOWN_HOSTS_FILE"),
-            # Every user of a Mac can read a mount, and Diavlos wants that accepted.
-            options=("allow_other",) if sys.platform == "darwin" else (),
+            options=() if has_fusermount else ("allow_other",),
         )
     except (MountConfigurationError, ValueError) as exc:
         pytest.skip(f"{capability} unavailable: invalid SSHFS environment: {exc}")

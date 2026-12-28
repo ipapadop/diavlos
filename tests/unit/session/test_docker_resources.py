@@ -116,7 +116,7 @@ async def test_reverse_forward_in_virtual_machine() -> None:
         ("*", pytest.raises(ForwardSetupError, match=r"listens on \*, not only on 127\.0\.0\.1")),
     ],
 )
-async def test_listener_without_ss(
+async def test_listener_without_ss_on_macos(
     address: str, expectation: contextlib.AbstractContextManager[object]
 ) -> None:
     forward = ResolvedReverseForward(
@@ -127,6 +127,24 @@ async def test_listener_without_ss(
 
     with expectation:
         await DockerRuntime.check_reverse_forward(transport, forward)
+
+
+@pytest.mark.parametrize("local", ["172.17.0.1:40621", "fd00::1:40621"])
+async def test_listener_without_ss_on_linux(local: str) -> None:
+    host = local.removesuffix(":40621")
+    forward = ResolvedReverseForward(
+        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host=host
+    )
+    transport = MagicMock(spec=Transport)
+    transport.run.return_value = (
+        "Active Internet connections (servers and established)\n"
+        "Proto Recv-Q Send-Q Local Address           Foreign Address         State\n"
+        f"tcp        0      0 {local}        0.0.0.0:*               LISTEN\n"
+        "tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN\n"
+        "unix  2      [ ACC ]     STREAM     LISTENING     12345    /run/x.40621\n"
+    )
+
+    await DockerRuntime.check_reverse_forward(transport, forward)
 
 
 @pytest.mark.parametrize(

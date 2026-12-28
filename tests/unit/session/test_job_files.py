@@ -281,6 +281,21 @@ def test_look_keeps_files_from_being_cleaned(paths: JobPaths, look: str) -> None
     assert all(file.stat().st_atime > 1000 and file.stat().st_mtime == 1000 for file in files)
 
 
+def test_listing_keeps_the_files_of_many_jobs(paths: JobPaths) -> None:
+    """They are kept in groups, because a command can't have any number of arguments."""
+    parent = Path(paths.directory.parent)
+    directories = [parent / f"{number:032x}" for number in range(3)]
+    for directory in directories:
+        directory.mkdir(parents=True)
+        for name in ("cmd", "run", *(f"other-{number}" for number in range(600))):
+            (directory / name).touch()
+            os.utime(directory / name, (1000, 1000))
+
+    assert len(_sh(list_command(paths.directory.parent)).splitlines()) == 3
+
+    assert all(file.stat().st_atime > 1000 for file in parent.glob("*/*"))
+
+
 def test_cleaned_job_is_absent(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
     """Only its recent output can be left, and then a cancellation must not claim success."""
     _start(session_shell, paths, "sleep 30")

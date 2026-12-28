@@ -16,7 +16,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError, SessionStateError
-from diavlos.host_fallbacks import HAS_PROC, timeout_fallback
+from diavlos.host_fallbacks import IS_MACOS, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
@@ -299,19 +299,17 @@ class DtachRuntime(Runtime):
         Returns:
             The session ID; empty if the dtach process is gone.
         """
-        bounded = (
-            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.pgrep_executable)}"
-        )
+        pgrep = cls._bounded(cls.pgrep_executable)
         processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
         output = await transport.run(
             f"{timeout_fallback(cls.timeout_executable)}"
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
             'if [ "$dtach_rc" -eq 1 ]; then exit 0; fi; '
             'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi; '
-            # On macOS, `pgrep` leaves out the shell that Diavlos itself runs in without `-a`.
-            f"dtach_all=; {HAS_PROC} || dtach_all=-a; "
-            f'for dtach_pid in $dtach_pids; do {bounded} $dtach_all -P "$dtach_pid"; dtach_rc=$?; '
+            # On macOS, `pgrep` leaves out the shell that Diavlos itself runs in without `-a`. On
+            # Linux, `-a` prints command lines.
+            f"dtach_all=; ! {IS_MACOS} || dtach_all=-a; "
+            f'for dtach_pid in $dtach_pids; do {pgrep} $dtach_all -P "$dtach_pid"; dtach_rc=$?; '
             'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
         )
         return [int(pid) for pid in output.split()]

@@ -16,7 +16,7 @@ from typing import Any, ClassVar
 from diavlos.concurrency import SETTLE_SECONDS
 from diavlos.exceptions import SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
-from diavlos.host_fallbacks import HAS_PROC, IS_MACOS, kill_sessions_command, timeout_fallback
+from diavlos.host_fallbacks import IS_MACOS, kill_sessions_command, proc_or, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
@@ -438,25 +438,38 @@ class Runtime(ABC):
             A command that exits 0 if a process matches, 1 if none does, and any other status if the
             lookup failed. It starts with `(`, so put a space after `$(`.
         """
-        pgrep = (
-            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.pgrep_executable)}"
-        )
+        pgrep = cls._bounded(cls.pgrep_executable)
         matching = f"-f -- {shlex.quote(pattern)}"
-        return (
-            f"( {timeout_fallback(cls.timeout_executable)}own_uid=$(id -u) || exit 125; "
-            # On Linux without `/proc`, a running process would look absent.
-            f"if ! {HAS_PROC}; then {IS_MACOS} || exit 125; "
+        # On Linux without `/proc`, a running process would look absent.
+        without_proc = (
+            f"{IS_MACOS} || exit 125; "
             # Without `-a`, it leaves out the processes that Diavlos itself runs in.
-            f'{pgrep} -a -U "$own_uid" {matching}; exit $?; fi; '
+            f'{pgrep} -a -U "$own_uid" {matching}'
+        )
+        with_proc = (
             f"own_found=$({pgrep} {matching}) || exit $?; "
             'printf "%s\\n" "$own_found" | { own_rc=1; while read -r own_pid; do '
             'if grep -qs "^Uid:[[:space:]]*${own_uid}[[:space:]]" "/proc/$own_pid/status"; '
             'then echo "$own_pid"; own_rc=0; '
             # A failed check of a process that still runs must not make it look absent.
             'elif [ "$?" -ne 1 ] && [ -e "/proc/$own_pid" ]; then exit 125; fi; done; '
-            'exit "$own_rc"; } )'
+            'exit "$own_rc"; }'
         )
+        return (
+            f"( {timeout_fallback(cls.timeout_executable)}own_uid=$(id -u) || exit 125; "
+            f"{proc_or(with_proc, without_proc)} )"
+        )
+
+    @classmethod
+    def _bounded(cls, *command: str) -> str:
+        """Render running a program within the time limit of a probe.
+
+        Put `timeout_fallback` before it in the same shell.
+
+        Args:
+            command: The program and its arguments. More shell text can follow the result.
+        """
+        return shlex.join([cls.timeout_executable, str(cls._runtime_timeout_seconds), *command])
 
     @classmethod
     def signal_command(cls, pattern: str, name: str) -> str:
@@ -472,13 +485,13 @@ class Runtime(ABC):
             Shell statements that exit the shell with an error if the lookup or a signal fails. That
             no process matches, or that one has exited meanwhile, isn't an error.
         """
+        gone = proc_or('[ ! -e "/proc/$signal_pid" ]', '! ps -p "$signal_pid" >/dev/null')
         return (
             f"signal_pids=$( {cls.own_processes_command(pattern)} ); signal_rc=$?; "
             'if [ "$signal_rc" -gt 1 ]; then exit "$signal_rc"; fi; '
             'printf "%s\\n" "$signal_pids" | while read -r signal_pid; do '
             f'[ -z "$signal_pid" ] || kill -s {name} "$signal_pid" || '
-            f'{{ if {HAS_PROC}; then [ ! -e "/proc/$signal_pid" ]; '
-            'else ! ps -p "$signal_pid" >/dev/null; fi; } || exit 1; done || exit $?'
+            f"{{ {gone}; }} || exit 1; done || exit $?"
         )
 
     @classmethod
@@ -539,7 +552,7 @@ class Runtime(ABC):
             return
         stop_seconds = cls._child_stop_seconds if stop_timeout is None else stop_timeout
         sessions = " ".join(map(str, session_ids))
-        bounded = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
+        bounded = cls._bounded()
         survived = shlex.quote(f"child processes in sessions {sessions} survived SIGKILL")
 
         # Elapsed time, not a count of polls, because each poll takes time of its own. It is

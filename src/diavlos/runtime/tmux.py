@@ -302,7 +302,7 @@ class TmuxRuntime(Runtime):
         owner = connection.owner
         present = shlex.quote(f"{cls._present_sentinel}\\n")
         absent = shlex.quote(f"{cls._absent_sentinel}\\n")
-        timeout = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
+        timeout = cls._bounded()
         command = (
             f"{timeout_fallback(cls.timeout_executable)}"
             f"if {cls._resolve_session(locator, prefix=timeout)}; then "

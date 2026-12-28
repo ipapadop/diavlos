@@ -82,8 +82,8 @@ DIAVLOS_TEST_SSHFS_SOURCE_PATH=/tmp/diavlos-source \
 uv run pytest --run-integration -m sshfs -rs
 ```
 
-Before a test runs, the fixture checks the session host for `sshfs` and, on Linux, for `timeout`,
-`findmnt`, `stat`, and `fusermount3` or `fusermount`. It then mounts and unmounts the source once.
+Before a test runs, the fixture checks the session host for the [programs that a mount
+needs](sshfs-mounts.md#requirements). It then mounts and unmounts the source once.
 If a program is missing or the mount fails, the test is skipped with that reason.
 
 The Docker case also probes an `allow_root` mount, which needs `user_allow_other` in

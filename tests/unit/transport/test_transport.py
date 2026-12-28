@@ -567,11 +567,10 @@ def test_ssh_private_control_directory(tmp_path, monkeypatch) -> None:
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
-def test_ssh_control_directory_on_macos(monkeypatch) -> None:
-    """A control socket under the temporary directory of a macOS user has too long a path."""
+def test_ssh_control_directory_with_long_path(monkeypatch) -> None:
+    """The temporary directory of a macOS user leaves too few characters for a socket."""
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setattr("tempfile.gettempdir", lambda: "/var/folders/xx/" + "y" * 30 + "/T")
-    monkeypatch.setattr("sys.platform", "darwin")
 
     control_path = SSHTransport(host="remote-host", address_family="inet").control_path
 

@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from diavlos.host_fallbacks import (
-    HAS_PROC,
     match_process_command,
     now_command,
     process_table_command,
@@ -42,8 +41,8 @@ _POLL_SECONDS = 0.1
 _KILL_SECONDS = 2
 """Seconds that the processes of a job get after `SIGKILL` to exit."""
 
-_KEEP_FILES = 'touch -ac -- "$job_dir"/* 2>/dev/null || :\n'
-"""Shell that keeps the host from deleting the files of a job.
+_KEEP_FILES = 'keep_files() { touch -ac -- "$@" 2>/dev/null || :; }\n'
+"""Shell function that keeps the host from deleting some files of a job.
 
 Hosts delete the files in `/tmp` that nobody used for some days: macOS after three. Only the access
 time changes, because `list_command` sorts by the other one.
@@ -53,13 +52,12 @@ _MAX_FILE_BYTES = 2**20
 """The largest size of a job file other than the output. A host accepts no longer command text."""
 
 _READ_FILES = " ".join(f'"$job_dir/{name}"' for name in ("cmd", "run", "pid", "rc", "cancel"))
-_OUTPUT_FILES = '"$job_dir/out" "$job_dir/err"'
 
 _JOB_IS_ABSENT = (
     '[ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ] || '
     '{ [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; } || '
-    f'[ -n "$(find {_READ_FILES} {_OUTPUT_FILES} -prune ! -type f 2>/dev/null; '
-    f'find {_READ_FILES} -prune -size +{_MAX_FILE_BYTES}c 2>/dev/null)" ]'
+    f'[ -n "$(find {_READ_FILES} "$job_dir/out" "$job_dir/err" -prune '
+    rf'\( ! -type f -o -size +{_MAX_FILE_BYTES}c ! -name out ! -name err \) 2>/dev/null)" ]'
 )
 """Shell that succeeds if `job_dir` can't be used as the directory of a job.
 
@@ -81,16 +79,16 @@ if [ -f "$job_dir/pid" ]; then
   set -- ${job_stat##*) }
   job_group=$3 job_session=$4 job_start=${20}
   now_boot= now_stat=
-  if """
-    + HAS_PROC
-    + r"""; then
-    read -r now_boot </proc/sys/kernel/random/boot_id
-    { read -r now_stat <"/proc/$job_pid/stat"; } 2>/dev/null
-  elif [ -n "$job_pid" ]; then
-    now_stat=$("""
-    + match_process_command('"$job_pid"')
-    + r""") || exit 1
-    now_boot=${now_stat%% *} now_stat=${now_stat#* }
+  if [ -n "$job_pid" ]; then
+"""
+    + match_process_command(
+        '"$job_pid"',
+        "now_boot",
+        "now_stat",
+        with_proc="read -r now_boot </proc/sys/kernel/random/boot_id; "
+        '{ read -r now_stat <"/proc/$job_pid/stat"; } 2>/dev/null',
+    )
+    + r"""
   fi
   if [ "$job_boot" = "$now_boot" ] && [ -n "$now_stat" ]; then
     set -- ${now_stat##*) }
@@ -329,19 +327,22 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
     """
     # Read from /proc, because an image can lack pgrep. A process that wasn't reaped has ended.
     # The groups 0 and 1 are never added, because `kill` takes -0 and -1 for other processes.
-    table = process_table_command('"$job_root"', '"$job_session"')
-    find_processes = (
-        "find_processes() {\n"
-        "  job_table=\n"
-        f"  if ! {HAS_PROC}; then\n"
-        f"    job_table=$({table}) || exit 1\n"
-        "  else for job_file in /proc/[0-9]*/stat; do\n"
+    table = process_table_command(
+        '"$job_root"',
+        '"$job_session"',
+        "job_table",
+        with_proc="for job_file in /proc/[0-9]*/stat; do\n"
         '    { read -r now_stat <"$job_file"; } 2>/dev/null || continue\n'
         "    set -- ${now_stat##*) }\n"
         "    case $1 in Z|X) continue ;; esac\n"
         '    [ "$3" != "$job_root" ] || [ "$4" = "$job_session" ] || continue\n'
         '    job_table="$job_table ${now_stat%% *}:$2:$3"\n'
-        "  done; fi\n"
+        "  done",
+    )
+    find_processes = (
+        "find_processes() {\n"
+        "  job_table=\n"
+        f"  {table}\n"
         "  job_found=' ' job_grew=1\n"
         '  while [ "$job_grew" = 1 ]; do\n'
         "    job_grew=0\n"
@@ -366,12 +367,13 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
     # Elapsed time, not a count of polls, because each poll reads every process of the host. It is
     # in hundredths of a second since the host booted, which no change of its clock moves. The
     # last look at the processes starts after the time has passed, however long a look takes.
+    read_now = now_command(
+        "job_now",
+        with_proc="read -r job_up job_rest </proc/uptime || exit 1; "
+        "job_now=$((${job_up%.*} * 100 + 1${job_up#*.} - 100))",
+    )
     end_processes = (
-        "read_now() {\n"
-        f"  if ! {HAS_PROC}; then job_now=$({now_command()}) || exit 1; return; fi\n"
-        "  read -r job_up job_rest </proc/uptime || exit 1\n"
-        "  job_now=$((${job_up%.*} * 100 + 1${job_up#*.} - 100))\n"
-        "}\n"
+        f"read_now() {{ {read_now}; }}\n"
         "end_processes() {\n"
         "  job_signalled=' ' job_end= job_late=0\n"
         "  while find_processes; do\n"
@@ -432,10 +434,14 @@ def list_command(parent: PurePosixPath) -> str:
     # The text is not quoted, which joins the lines that base64 wraps it into.
     return _posix(
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
-        "ls -tr -- */cmd 2>/dev/null | while IFS=/ read -r job_id job_rest; do\n"
-        f"  job_dir=./$job_id\n  if {_JOB_IS_ABSENT}; then continue; fi\n  {_KEEP_FILES}"
+        f"{_KEEP_FILES}"
+        "ls -tr -- */cmd 2>/dev/null | { while IFS=/ read -r job_id job_rest; do\n"
+        f"  job_dir=./$job_id\n  if {_JOB_IS_ABSENT}; then continue; fi\n"
         '  job_text=$(base64 <"$job_id/cmd") 2>/dev/null && echo "$job_id" $job_text\n'
-        "done\n"
+        # One process for many jobs, but a command can't have any number of arguments.
+        '  set -- "$@" "$job_dir"/*\n'
+        '  [ "$#" -lt 1000 ] || { keep_files "$@"; set --; }\n'
+        'done; keep_files "$@"; }\n'
         ":"
     )
 
@@ -456,7 +462,7 @@ def _owned_directory(paths: JobPaths) -> str:
         f"if {_JOB_IS_ABSENT}; then\n"
         f"  echo {ABSENT}; exit 0\n"
         "fi\n"
-        f"{_KEEP_FILES}"
+        f'{_KEEP_FILES}keep_files "$job_dir"/*\n'
     )
 
 

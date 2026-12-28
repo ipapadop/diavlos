@@ -3,7 +3,6 @@
 
 import contextlib
 import shlex
-import sys
 import uuid
 from pathlib import Path
 
@@ -283,13 +282,14 @@ async def test_existing_target_is_kept(
     diavlos: Diavlos,
     mounted_source: tuple[str, str],
 ) -> None:
-    """The volume of a Mac ignores case, and its mount table has the name of the directory."""
+    """On a volume that ignores case, the mount table has the name of the directory."""
     token = uuid.uuid4().hex
     directory = Path(_target(token))
     target = str(directory)
-    if sys.platform == "darwin":
-        target = str(directory.with_name(directory.name.upper()))
     directory.mkdir()
+    upper = directory.with_name(directory.name.upper())
+    if upper.exists():
+        target = str(upper)
     _cleanup(request, diavlos, sshfs_environment, target)
     name, contents = mounted_source
 
@@ -313,15 +313,15 @@ async def test_targets_that_differ_in_case(
     sshfs_environment: SSHFSEnvironment,
     diavlos: Diavlos,
 ) -> None:
-    """On a Mac they are one directory, where two mounts couldn't be told apart."""
+    """If the volume ignores case, two mounts there couldn't be told apart."""
     token = uuid.uuid4().hex
     directory = Path(_target(token))
     targets = [str(directory), str(directory.with_name(directory.name.upper()))]
     directory.mkdir()
+    refused = Path(targets[1]).exists()
     for target in targets:
         _cleanup(request, diavlos, sshfs_environment, target)
 
-    refused = sys.platform == "darwin"
     with pytest.raises(SessionSetupError) if refused else contextlib.nullcontext():
         session = await diavlos.create_session(
             SessionType.TMUX,

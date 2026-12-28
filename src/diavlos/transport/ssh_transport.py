@@ -4,7 +4,6 @@ import os
 import re
 import stat
 import subprocess
-import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,12 +18,21 @@ from .transport import Transport
 
 logger = logging.getLogger(__name__)
 
+_MAX_SOCKET_PATH = 103
+"""The longest path of a Unix socket on macOS, in bytes. Linux allows four more."""
+
+_SOCKET_NAME_LENGTH = 65
+"""The most bytes that follow the directory of a control socket.
+
+They are the separator, `rfwd-<handle>-<port>` with a UUID as the handle, and the 17 characters that
+ssh appends while it makes the socket. The name with `%C`, which stands for 40, is shorter."""
+
 
 def control_directory_name() -> str:
     """Return the name of this user's SSH control-socket directory.
 
-    The directory's parent is an absolute `XDG_RUNTIME_DIR`, `/tmp` on macOS, or the temporary
-    directory, so it depends on the environment. The name doesn't, so a process with another
+    The directory's parent is an absolute `XDG_RUNTIME_DIR`, the temporary directory, or `/tmp`,
+    so it depends on the environment. The name doesn't, so a process with another
     environment can still recognize a recorded control socket as one Diavlos made.
 
     Returns:
@@ -48,12 +56,12 @@ def control_directory() -> Path | None:
     # A relative or unnormalized base would name sockets a later process refuses to close.
     if runtime_dir and Path(runtime_dir).is_absolute():
         base = runtime_dir
-    elif sys.platform == "darwin":
-        # The path of a socket has at most 103 characters there, and the temporary directory of a
-        # user takes about 50 of them. The checks below make a shared parent safe.
-        base = "/tmp"
     else:
         base = tempfile.gettempdir()
+        longest = len(os.fsencode(Path(base, control_directory_name()))) + _SOCKET_NAME_LENGTH
+        if longest > _MAX_SOCKET_PATH:
+            # As on macOS. The checks below make a shared parent safe.
+            base = "/tmp"
     directory = Path(os.path.normpath(base)) / control_directory_name()
     return directory if make_private(directory) else None
 

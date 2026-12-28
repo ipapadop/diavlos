@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """How the ports of a Docker container are reached, at creation and while it runs."""
 
+import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -34,6 +35,8 @@ PUBLISHED_HOST = "127.0.0.1"
 
 A tunnel to any other address goes directly to the container's own address instead.
 """
+
+_SOCKET_ADDRESS = re.compile(r"(?P<host>.*)[.:](?P<port>[0-9]+)")
 
 
 @dataclass(frozen=True)
@@ -147,8 +150,8 @@ class ContainerNetwork:
         """
         if not forwards:
             return []
-        at_gateway = await self.reverse_retarget()
-        return [at_gateway(forward) for forward in forwards]
+        host = DOCKER_HOST_NAME if await self._in_virtual_machine() else await self.gateway()
+        return [replace(forward, remote_host=host) for forward in forwards]
 
     async def retarget(self) -> Callable[[ResolvedForward], ResolvedForward]:
         """Inspect the container once and return how to point its forwards at it now.
@@ -165,13 +168,13 @@ class ContainerNetwork:
         """Inspect the container once and return how to point its reverse forwards at it now.
 
         Returns:
-            A function that makes a reverse forward listen where the container reaches its host.
+            A function that makes a reverse forward listen on the gateway of the container.
 
         Raises:
             ForwardSetupError: If the container can't be inspected, or has no gateway that a reverse
                 forward can listen on.
         """
-        host = DOCKER_HOST_NAME if await self._in_virtual_machine() else await self.gateway()
+        host = await self.gateway()
         return lambda forward: replace(forward, remote_host=host)
 
     async def _in_virtual_machine(self) -> bool:
@@ -395,15 +398,13 @@ async def require_gateway_listener(
     """
     port = forward.remote_port
     listeners = shlex.join([ss_executable, "-ltnH", f"sport = :{port}"])
-    command = (
-        f"if {has_program(ss_executable)}; then {listeners}; else /usr/sbin/netstat -an -p tcp; fi"
-    )
+    command = f"if {has_program(ss_executable)}; then {listeners}; else netstat -an; fi"
     try:
         output = await transport.run(command)
     except TransportError as exc:
         msg = f"Could not list the Docker host's listeners on port {port}"
         raise ForwardSetupError(msg) from exc
-    addresses = _ss_listeners(output) | _netstat_listeners(output, port)
+    addresses = _listeners(output, port)
     if addresses == {forward.listen_host}:
         return
     listening = ", ".join(sorted(addresses)) or "no address"
@@ -415,32 +416,23 @@ async def require_gateway_listener(
     raise ForwardSetupError(msg)
 
 
-def _ss_listeners(output: str) -> set[str]:
-    """Return the addresses in the output of `ss` for one port.
+def _listeners(output: str, port: int | None) -> set[str]:
+    """Return the addresses that listen on a port, from the output of `ss` or `netstat`.
+
+    Both print the state `LISTEN` and have the local address in the fourth column, such as
+    `172.17.0.1:40621`, `[fd00::1]:40621`, `:::40621`, or on macOS `127.0.0.1.40621`.
 
     Args:
-        output: The output, without a header.
-    """
-    local_address = 3  # column after the state and the two queue lengths
-    # ss brackets an IPv6 address, as in `[fd00::1]:40621`.
-    return {
-        fields[local_address].rsplit(":", 1)[0].removeprefix("[").removesuffix("]")
-        for fields in (line.split() for line in output.splitlines())
-        if len(fields) > local_address and fields[0] == "LISTEN"
-    }
-
-
-def _netstat_listeners(output: str, port: int | None) -> set[str]:
-    """Return the addresses that listen on a port, from the output of `netstat` on macOS.
-
-    Args:
-        output: The output for all TCP sockets, with lines such as
-            `tcp4  0  0  127.0.0.1.40621  *.*  LISTEN`.
+        output: The output, which can have a header and other sockets.
         port: The port.
     """
-    sockets = (line.split() for line in output.splitlines() if line.startswith("tcp"))
-    listeners = (fields[3].rpartition(".") for fields in sockets if "LISTEN" in fields[5:])
-    return {address for address, _, number in listeners if number == str(port)}
+    sockets = (line.split() for line in output.splitlines())
+    found = (_SOCKET_ADDRESS.fullmatch(fields[3]) for fields in sockets if "LISTEN" in fields)
+    return {
+        address["host"].removeprefix("[").removesuffix("]")
+        for address in found
+        if address is not None and address["port"] == str(port)
+    }
 
 
 def _at_published_port(forward: ResolvedForward, attrs: dict[str, Any]) -> ResolvedForward:

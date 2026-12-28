@@ -21,7 +21,7 @@ DEFAULT_TARGET_HOST = "127.0.0.1"
 """Address a forward reaches its port at unless the caller names another."""
 
 DOCKER_HOST_NAME = "host.docker.internal"
-"""Name by which a container on a Mac, which runs in a virtual machine, reaches the Mac's loopback.
+"""Name by which a container in a virtual machine, as on a Mac, reaches the Docker host's loopback.
 
 A tunnel for it listens on that loopback."""
 
