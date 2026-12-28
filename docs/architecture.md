@@ -467,7 +467,7 @@ follows these rules:
 - It keeps its registry in a locked JSON file.
 - It reaches each session through a `Diavlos` object for the host of that session.
 - A command that changes the file holds the lock from the load to the last save. `exec`,
-  `attach`, and the commands for jobs release the lock before they run.
+  `attach`, the copies, and the commands for jobs release the lock before they run.
 - If another process holds the lock, the program tries again until it gets the lock, so that an
   interrupt ends the wait.
 - Each command runs in an `asyncio.run()` of its own.

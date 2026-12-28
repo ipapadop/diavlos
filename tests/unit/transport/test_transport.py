@@ -677,6 +677,23 @@ async def test_ssh_close_without_multiplexing(mock_run: MagicMock) -> None:
     mock_run.assert_not_called()
 
 
+@pytest.mark.parametrize("destination", ["a/sub/x", "a/x", "link/x"])
+@pytest.mark.parametrize("operation", ["push", "pull"])
+async def test_local_copy_into_itself(tmp_path: Path, operation: str, destination: str) -> None:
+    """Copying the output of the copy again would never end."""
+    (tmp_path / "a" / "sub").mkdir(parents=True)
+    (tmp_path / "link").symlink_to("a")
+    copy = getattr(LocalTransport(), operation)
+
+    with pytest.raises(TransportError, match="is inside"):
+        await copy(str(tmp_path / "a"), str(tmp_path / destination))
+
+    assert not (tmp_path / "a" / "x").exists()
+    assert not list((tmp_path / "a" / "sub").iterdir())
+    await copy(str(tmp_path / "a"), str(tmp_path / "ab"))
+    assert (tmp_path / "ab" / "sub").is_dir()
+
+
 async def test_cancelled_local_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A cancelled local copy stops after the file in progress."""
     source, destination = tmp_path / "source", tmp_path / "destination"

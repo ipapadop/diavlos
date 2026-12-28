@@ -26,11 +26,16 @@ from pathlib import Path
 from typing import Any
 
 from diavlos import (
+    BatchSyncError,
     Diavlos,
     DiavlosError,
+    ForwardCleanupError,
+    ForwardSetupError,
+    ForwardSpec,
     Job,
     LocalTransport,
     RegistryDataError,
+    ReverseForwardSpec,
     Session,
     SessionCleanupError,
     SessionExecutionError,
@@ -256,17 +261,65 @@ async def open_session(file: RegistryFile, handle_id: str) -> Session:
         SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
     """
     async with file.locked() as registry:
-        state = get_record(registry, handle_id)["state"]
-        if state != "active":
-            msg = (
-                f"Session {handle_id!r} is {state}; end it with: diavlos-cli terminate {handle_id}"
-            )
-            raise SessionStateError(msg)
-        session = await connect_to(registry, handle_id).get_session(handle_id)
+        return await rebuild_session(registry, handle_id)
+
+
+async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
+    """Rebuild a running session from a registry whose lock is held.
+
+    The session can change the registry for as long as the caller holds the lock.
+
+    Args:
+        registry: The locked registry.
+        handle_id: The handle of the session.
+
+    Returns:
+        The session. The caller closes it.
+
+    Raises:
+        SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
+    """
+    state = get_record(registry, handle_id)["state"]
+    if state != "active":
+        msg = f"Session {handle_id!r} is {state}; end it with: diavlos-cli terminate {handle_id}"
+        raise SessionStateError(msg)
+    session = await connect_to(registry, handle_id).get_session(handle_id)
     if session is None:
         msg = f"Session {handle_id!r} no longer runs"
         raise SessionStateError(msg)
     return session
+
+
+@asynccontextmanager
+async def locked_session(file: RegistryFile, handle_id: str) -> AsyncGenerator[Session]:
+    """Rebuild a running session, and hold the lock of the registry for as long as it is used.
+
+    A command that changes the forwards of a session needs the lock to its end, because each step
+    of the change is saved.
+
+    Args:
+        file: The registry file.
+        handle_id: The handle of the session.
+
+    Yields:
+        The session.
+
+    Raises:
+        SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
+    """
+    async with file.locked() as registry:
+        with await rebuild_session(registry, handle_id) as session:
+            yield session
+
+
+def lift_time_limit(session: Session) -> None:
+    """Let what a session runs next take longer than the calls that rebuilt it.
+
+    Args:
+        session: The session.
+    """
+    if isinstance(session.transport, SSHTransport):
+        session.transport.timeout = None
 
 
 async def probe(registry: SessionRegistry) -> dict[str, SessionStatus | Exception]:
@@ -308,7 +361,7 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     session_type = SessionType(args.type)
     options: dict[str, Any]
     if session_type is SessionType.DOCKER:
-        options = {"image": args.image, "name": args.name}
+        options = {"image": args.image, "name": args.name, "forwards": args.forward}
     else:
         workspace = args.workspace
         if args.host is None:
@@ -442,8 +495,7 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     command = command_line("exec", args.command)
     with await open_session(file, args.handle) as session:
-        if isinstance(session.transport, SSHTransport):
-            session.transport.timeout = None  # the command can take longer; see `--timeout`
+        lift_time_limit(session)  # `--timeout` limits the command
         result = await session.exec_cmd(command, timeout=args.timeout)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
@@ -616,6 +668,181 @@ async def remove_job(file: RegistryFile, args: argparse.Namespace) -> int:
     return 0
 
 
+async def push(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Copy a file or directory from this machine to a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        lift_time_limit(session)
+        await session.sync_local_to_remote(args.local, args.remote)
+    return 0
+
+
+async def push_manifest(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Copy the files that a JSON manifest lists from this machine to a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        lift_time_limit(session)
+        await session.sync_from_manifest(
+            args.manifest, args.base_path, max_workers=args.max_workers
+        )
+    return 0
+
+
+async def pull(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Copy a file or directory from a session to this machine.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        lift_time_limit(session)
+        await session.sync_remote_to_local(args.remote, args.local)
+    return 0
+
+
+def address(host: str, port: int | None) -> str:
+    """Join a host and a port, with an IPv6 address in brackets.
+
+    Args:
+        host: The host.
+        port: The port.
+
+    Returns:
+        The address.
+    """
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+async def forward(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Make a port of a session reachable on this machine, and print the local port.
+
+    The tunnel is a process of its own, so it stays open after this one exits.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    spec = ForwardSpec(
+        remote_port=args.remote_port, local_port=args.local_port, target_host=args.target_host
+    )
+    async with locked_session(file, args.handle) as session:
+        (added,) = await session.add_forwards([spec])
+    print(added.local_port)
+    return 0
+
+
+async def reverse_forward(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Make a port of this machine reachable from a session, and print the address to use there.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    spec = ReverseForwardSpec(
+        local_port=args.local_port, remote_port=args.remote_port, local_host=args.local_host
+    )
+    async with locked_session(file, args.handle) as session:
+        (added,) = await session.add_reverse_forwards([spec])
+    print(address(added.remote_host, added.remote_port))
+    return 0
+
+
+async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print each forward and reverse forward of a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        rows: list[dict[str, Any]] = [
+            {
+                "type": "forward",
+                "local_host": "127.0.0.1",
+                "local_port": item.local_port,
+                "remote_host": item.spec.target_host,
+                "remote_port": item.spec.remote_port,
+            }
+            for item in session.forwards
+        ] + [
+            {
+                "type": "reverse",
+                "local_host": item.spec.local_host,
+                "local_port": item.local_port,
+                "remote_host": item.remote_host,
+                "remote_port": item.remote_port,
+            }
+            for item in session.reverse_forwards
+        ]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    layout = "{:<7}  {:<21}  {}"
+    print(layout.format("TYPE", "LOCAL", "REMOTE"))
+    for row in rows:
+        local = address(row["local_host"], row["local_port"])
+        remote = address(row["remote_host"], row["remote_port"])
+        print(layout.format(row["type"], local, remote))
+    return 0
+
+
+async def remove_forward(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Close a forward of a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    async with locked_session(file, args.handle) as session:
+        await session.remove_forward(args.local_port)
+    return 0
+
+
+async def remove_reverse_forward(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Close a reverse forward of a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    async with locked_session(file, args.handle) as session:
+        await session.remove_reverse_forward(args.local_port)
+    return 0
+
+
 async def attach(file: RegistryFile, args: argparse.Namespace) -> int:
     """Attach the terminal to a session.
 
@@ -707,21 +934,37 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
 
 
 def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
-    """Print an error, with each resource that a failed cleanup left behind.
+    """Print an error, with the details that its message leaves out.
+
+    These are the reason that a forward failed, each failed copy, and each resource that a failed
+    cleanup left behind.
 
     Args:
         error: The error.
         subject: The subject of the error.
     """
     print(f"{subject}: {printable_lines(str(error))}", file=sys.stderr)
+    setup = error.__cause__ if isinstance(error, SessionSetupError) else error
+    if isinstance(setup, ForwardSetupError) and setup.__cause__ is not None:
+        reason = str(setup.__cause__)
+        if reason not in str(error):
+            print(f"  reason: {printable_lines(reason)}", file=sys.stderr)
+    if isinstance(error, BatchSyncError):
+        for failed in error.errors:
+            source, destination = map(printable, failed.mapping)
+            print(
+                f"  not copied: {source} to {destination}: {printable_lines(str(failed.error))}",
+                file=sys.stderr,
+            )
     cleanup = error.cleanup_error if isinstance(error, SessionSetupError) else error
-    if isinstance(cleanup, SessionCleanupError):
+    if isinstance(cleanup, (ForwardCleanupError, SessionCleanupError)):
         for failure in cleanup.failures:
             print(
                 f"  not released: {failure.resource_type} {failure.locator}: "
                 f"{printable_lines(str(failure.error))}",
                 file=sys.stderr,
             )
+    if isinstance(cleanup, SessionCleanupError):
         print(f"  to retry: diavlos-cli terminate {cleanup.handle_id}", file=sys.stderr)
 
 
@@ -794,6 +1037,145 @@ def add_job_commands(
     command.set_defaults(run=remove_job)
 
 
+def add_copy_commands(
+    add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
+) -> None:
+    """Add the commands that copy files to and from a session.
+
+    Args:
+        add_parser: The function that adds a command.
+        handle: The parser of the handle, which each command takes first.
+    """
+    summary = "copy a file or directory to a session"
+    command = add_parser(
+        "push", parents=[handle], help=summary, description=f"{summary.capitalize()}."
+    )
+    command.set_defaults(run=push)
+    command.add_argument("local", help="path on this machine")
+    command.add_argument("remote", help="path in the session; use an absolute path")
+    command = add_parser(
+        "push-manifest",
+        parents=[handle],
+        help="copy the files that a JSON manifest lists to a session",
+        description="Copy the files that a JSON manifest lists to a session. The manifest is a "
+        "list of objects, each with a src and a dest string.",
+    )
+    command.set_defaults(run=push_manifest)
+    command.add_argument("manifest", help="path of the manifest on this machine")
+    command.add_argument(
+        "--base-path",
+        metavar="DIR",
+        help="directory of each relative src; the default is that of the manifest",
+    )
+    command.add_argument(
+        "--max-workers",
+        type=int,
+        metavar="N",
+        help="most copies to run at once; 1 copies in the order of the manifest",
+    )
+    summary = "copy a file or directory from a session"
+    command = add_parser(
+        "pull",
+        parents=[handle],
+        help=summary,
+        description=f"{summary.capitalize()}. It follows symlinks, so a session that runs "
+        "untrusted code can make it copy any file that you can read on the session host.",
+    )
+    command.set_defaults(run=pull)
+    command.add_argument("remote", help="path in the session; use an absolute path")
+    command.add_argument("local", help="path on this machine")
+
+
+def forward_argument(value: str) -> ForwardSpec:
+    """Parse a forward that is declared at creation.
+
+    Args:
+        value: The port of the container, after the local port and a colon if one is named.
+
+    Returns:
+        The forward.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value doesn't name usable ports.
+    """
+    local, colon, remote = value.rpartition(":")
+    try:
+        return ForwardSpec(remote_port=int(remote), local_port=int(local) if colon else None)
+    except (DiavlosError, ValueError) as exc:
+        msg = f"{value!r} is not [LOCAL_PORT:]PORT with ports from 1 to 65535"
+        raise argparse.ArgumentTypeError(msg) from exc
+
+
+def add_forward_commands(
+    add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
+) -> None:
+    """Add the commands that manage the forwards of a session.
+
+    Args:
+        add_parser: The function that adds a command.
+        handle: The parser of the handle, which each command takes first.
+    """
+    summary = "make a port of a session reachable on this machine, and print the local port"
+    command = add_parser(
+        "forward",
+        parents=[handle],
+        help=summary,
+        description=f"{summary.capitalize()}. Every local user of this machine can connect "
+        "to it, and Diavlos adds no authentication.",
+    )
+    command.set_defaults(run=forward)
+    command.add_argument("remote_port", type=int, help="port to reach")
+    command.add_argument(
+        "--local-port",
+        type=int,
+        metavar="PORT",
+        help="port to listen on; the default is a free one",
+    )
+    command.add_argument(
+        "--target-host",
+        default="127.0.0.1",
+        metavar="ADDRESS",
+        help="address that the session host reaches the port at; the default is %(default)s",
+    )
+
+    summary = "make a port of this machine reachable from a session, and print its address there"
+    command = add_parser(
+        "reverse-forward",
+        parents=[handle],
+        help=summary,
+        description=f"{summary.capitalize()}. Every local user of the session host can "
+        "connect to it, and so can every container there if the session is a container. Diavlos "
+        "adds no authentication.",
+    )
+    command.set_defaults(run=reverse_forward)
+    command.add_argument("local_port", type=int, help="port to reach")
+    command.add_argument(
+        "--remote-port",
+        type=int,
+        metavar="PORT",
+        help="port to listen on; the default is a free one",
+    )
+    command.add_argument(
+        "--local-host",
+        default="127.0.0.1",
+        metavar="ADDRESS",
+        help="address that this machine reaches the port at; the default is %(default)s",
+    )
+
+    command = add_parser(
+        "forwards", parents=[handle], help="list the forwards and reverse forwards of a session"
+    )
+    command.set_defaults(run=list_forwards)
+    command.add_argument("--json", action="store_true", help="print JSON")
+
+    port = argparse.ArgumentParser(add_help=False, parents=[handle])
+    port.add_argument("local_port", type=int, help="its port on this machine")
+    command = add_parser("remove-forward", parents=[port], help="close a forward")
+    command.set_defaults(run=remove_forward)
+    command = add_parser("remove-reverse-forward", parents=[port], help="close a reverse forward")
+    command.set_defaults(run=remove_reverse_forward)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the parser, in which each command names the function that runs it.
 
@@ -833,6 +1215,16 @@ def build_parser() -> argparse.ArgumentParser:
     docker = types.add_parser("docker", parents=[host], help="a Docker container")
     docker.add_argument("image", help="image to run")
     docker.add_argument("--name", help="name of the container")
+    docker.add_argument(
+        "--forward",
+        action="append",
+        type=forward_argument,
+        default=[],
+        metavar="[LOCAL_PORT:]PORT",
+        help="make a port of the container reachable on this machine, for every local user, and "
+        "on the Docker host for its local users; the default local port is a free one, which the "
+        "command forwards lists; can be repeated",
+    )
 
     command = commands.add_parser("list", help="list the sessions with their status")
     command.set_defaults(run=list_sessions)
@@ -851,6 +1243,8 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
     add_command_line(command)
     add_job_commands(commands.add_parser, handle)
+    add_copy_commands(commands.add_parser, handle)
+    add_forward_commands(commands.add_parser, handle)
 
     command = commands.add_parser("terminate", parents=[handle], help="end a session in any state")
     command.add_argument(

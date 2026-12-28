@@ -8,6 +8,25 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `diavlos-cli push` and `pull`, which copy files and directories to and from a session. See
+  [File copies](docs/cli.md#file-copies).
+- `diavlos-cli forward`, `reverse-forward`, `forwards`, `remove-forward`, and
+  `remove-reverse-forward`, which manage the forwards of a session. A forward stays open after the
+  command exits. See [Port forwards](docs/cli.md#port-forwards).
+- `diavlos-cli create docker --forward`, which declares a port forward. A Docker session on the
+  local machine takes forwards only at creation.
+- `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
+  [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
+
+### Fixed
+
+- A local Docker session that declares several forwards of one container port now publishes all of
+  their local ports, not only the last.
+- A copy of a directory into itself, in a local tmux or dtach session, now fails with an error.
+  Before, it copied its own output again and again.
+
 ## [0.1.0] - 2026-12-26
 
 Initial public version.

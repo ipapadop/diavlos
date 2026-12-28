@@ -434,6 +434,11 @@ A Docker session stages each copy in its session root on the Docker host. `docke
 between the container and the staging directory. The transport moves it between the staging
 directory and the caller.
 
+Name the whole destination path, and choose one that does not exist yet. If you copy a directory
+onto a directory that exists, the result depends on the session. A local tmux or dtach session
+merges the contents of the two. Otherwise, the source usually becomes a subdirectory of the
+destination.
+
 ### Symlinks in a copy from a session
 
 **Caution:** If a session runs untrusted code, copy only paths that the session cannot write, or
