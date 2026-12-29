@@ -5,6 +5,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -163,8 +164,13 @@ async def test_tunnel_without_its_socket_is_closed(
     request: pytest.FixtureRequest,
     ssh_tmux_transport: SSHTransport,
     isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A cleanup of `/tmp` removes the socket of a tunnel in use, and the tunnel stays open."""
+    """A cleanup of `/tmp` or a logout removes the socket of a tunnel, which stays open."""
+    # Not `tmp_path`, which can be too long for a socket.
+    runtime_directory = Path(tempfile.mkdtemp())
+    request.addfinalizer(lambda: shutil.rmtree(runtime_directory, ignore_errors=True))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_directory))
     transport = ssh_tmux_transport
     session_name, workspace = support.tmux_names(request, transport)
     with socket.create_server(("127.0.0.1", 0)) as service:
@@ -182,13 +188,12 @@ async def test_tunnel_without_its_socket_is_closed(
         [forward], [reverse] = session.forwards, session.reverse_forwards
         listening = f"bash -c 'exec 3<>/dev/tcp/127.0.0.1/{reverse.remote_port}'"
 
-        Path(forward.control_path).unlink()
+        shutil.rmtree(runtime_directory)
         await session.reconcile_forwards()
         assert support.reachable(forward.local_port)
         assert Path(forward.control_path).is_socket()
 
-        for tunnel in (forward, reverse):
-            Path(tunnel.control_path).unlink()
+        Path(forward.control_path).unlink()
         assert support.reachable(forward.local_port)
         await transport.run(listening)
 

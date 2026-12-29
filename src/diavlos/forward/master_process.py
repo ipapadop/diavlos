@@ -82,9 +82,10 @@ def is_master(cmdline: bytes, control_path: str) -> bool:
         control_path: The control path.
     """
     options = os.fsencode("\0".join(["", *master_options(control_path), ""]))
-    # OpenSSH can replace the arguments of a master in the background with a title.
-    title = os.fsencode(f"ssh: {control_path} [mux]\0")
-    return options in cmdline or cmdline.startswith(title)
+    # OpenSSH can replace the arguments of a master in the background with a title. It starts with
+    # the name of the program.
+    title = os.fsencode(f": {control_path} [mux]")
+    return options in cmdline or cmdline.partition(b"\0")[0].endswith(title)
 
 
 def _find_masters(control_path: str) -> list[int]:

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from diavlos import ForwardSpec, ResolvedForward
-from diavlos.exceptions import ForwardCleanupError, TransportError
+from diavlos.exceptions import ForwardCleanupError, ForwardSetupError, TransportError
 from diavlos.forward import ForwardManager, master_process
 from diavlos.forward.master_process import end_masters
 from diavlos.registry.resources import ResourceState
@@ -45,8 +45,9 @@ def spawn() -> Generator[Spawn]:
 
 
 @pytest.fixture
-def path(tmp_path: Path) -> str:
+def path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """A control path that Diavlos would record, with nothing there."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     return str(tmp_path / control_directory_name() / "fwd-h-9001")
 
 
@@ -78,6 +79,7 @@ async def test_kills_a_stubborn_master(
         (b"ssh\0-M\0-S\0/c/fwd\0-f\0", True),
         # OpenSSH can give a master in the background this title.
         (b"ssh: /c/fwd [mux]\0\0\0", True),
+        (b"ssh-9: /c/fwd [mux]\0", True),
         (b"ssh: /c/fwd2 [mux]\0", False),
         (b"ssh\0-F\0/dev/null\0-S\0/c/fwd\0-O\0check\0", False),
         (b"sh\0-c\0ssh -M -S /c/fwd\0", False),
@@ -118,6 +120,38 @@ async def test_socket_that_vanished(spawn: Spawn, path: str, operation: str) -> 
 
     assert master.wait(timeout=5) == -signal.SIGTERM
     assert len(runner.matching(" -M ")) == (operation == "reconcile")
+
+
+async def test_restored_in_the_current_directory(
+    spawn: Spawn, path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A logout removes the whole directory of the socket, where ssh could bind no new one."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "new"))
+    manager = _owned_manager(path, MasterRunner())
+    master = spawn("-M", "-S", path)
+
+    [restored] = await manager.reconcile()
+
+    assert master.wait(timeout=5) == -signal.SIGTERM
+    directory = tmp_path / "new" / control_directory_name()
+    assert restored.control_path == str(directory / "fwd-h-9001")
+    assert directory.is_dir()
+    assert manager.items == [restored]
+
+
+async def test_tunnel_is_kept_without_a_directory(
+    spawn: Spawn, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tunnel that can't be started again must not be ended."""
+    monkeypatch.setattr("diavlos.forward.tunnel.control_directory", lambda: None)
+    manager = _owned_manager(path, MasterRunner())
+    master = spawn("-M", "-S", path)
+
+    with pytest.raises(ForwardSetupError, match="Could not restore"):
+        await manager.reconcile()
+
+    assert master.poll() is None
+    assert [forward.control_path for forward in manager.items] == [path]
 
 
 async def test_master_that_stays_is_recorded(path: str, monkeypatch: pytest.MonkeyPatch) -> None:

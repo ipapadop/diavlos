@@ -269,6 +269,17 @@ class ResolvedForward:
         """
         return bool(self.control_path)
 
+    def at_control_path(self, control_path: str) -> "ResolvedForward":
+        """Return the same forward with its control socket at another path.
+
+        Args:
+            control_path: The path to record.
+
+        Returns:
+            A copy with that path.
+        """
+        return replace(self, control_path=control_path)
+
     def in_state(self, state: ResourceState) -> "ResolvedForward":
         """Return the same forward recorded in another acquisition state.
 
@@ -453,6 +464,17 @@ class ResolvedReverseForward:
             `True` if the reverse forward owns a tunnel; `False` otherwise.
         """
         return bool(self.control_path)
+
+    def at_control_path(self, control_path: str) -> "ResolvedReverseForward":
+        """Return the same reverse forward with its control socket at another path.
+
+        Args:
+            control_path: The path to record.
+
+        Returns:
+            A copy with that path.
+        """
+        return replace(self, control_path=control_path)
 
     def in_state(self, state: ResourceState) -> "ResolvedReverseForward":
         """Return the same reverse forward recorded in another acquisition state.

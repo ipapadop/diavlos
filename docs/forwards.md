@@ -105,8 +105,9 @@ reports a declared Docker mount instead of making it again. See [SSHFS mounts](s
 A control socket can vanish while its tunnel is open. A logout can remove `XDG_RUNTIME_DIR`, and a
 cleanup of old files in `/tmp` does not recognize that `ssh` uses the socket. Diavlos then finds the
 `ssh` process by the socket path in its arguments and ends it, both to release the forward and to
-restore it. This needs `/proc`. On a system without it, Diavlos logs a warning, and you must check
-for such a process yourself.
+restore it. A restored forward gets its socket in the current directory for control sockets. If
+there is no such directory, the tunnel is left open and stays recorded. This needs `/proc`. On a
+system without it, Diavlos logs a warning, and you must check for such a process yourself.
 
 Diavlos releases forwards with the session. It reports a failure to close one in the same way as a
 failure to release a mount, and keeps the record for a retry.

@@ -81,6 +81,10 @@ class Tunnel(Protocol):
         """Whether the tunnel is carried by an SSH master of its own."""
         ...
 
+    def at_control_path(self, control_path: str) -> Self:
+        """Return the same tunnel with its control socket at another path."""
+        ...
+
     def in_state(self, state: ResourceState) -> Self:
         """Return the same tunnel recorded in another acquisition state."""
         ...
@@ -259,6 +263,11 @@ class TunnelManager(ABC, Generic[_T]):
                     if not tunnel.tunnelled or (healthy and not moved):
                         current[index] = target.in_state(ResourceState.OWNED)
                         continue
+                    # The recorded directory can be gone, or another user's by now. A tunnel that
+                    # has no other for its socket couldn't be started again, so it isn't closed.
+                    if (directory := self._control_directory()) is not None:
+                        path = self._control_path(directory, tunnel.local_port)
+                        target = target.at_control_path(path)
                     # Also if no master answered: one that hangs would keep the socket, and the new
                     # master would run without one, where nothing could close it.
                     await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
