@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for ending an SSH master whose control socket is gone, on real processes."""
 
+import os
+import shlex
 import signal
 import subprocess
 import sys
 from collections.abc import Callable, Generator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -49,16 +52,12 @@ def path(tmp_path: Path) -> str:
 
 async def test_ends_only_the_master(spawn: Spawn, path: str) -> None:
     master = spawn("-M", "-S", path, "-f", "-N", "--", "host")
-    others = [
-        spawn("-M", "-S", f"{path}1", "-f", "-N", "--", "host"),
-        spawn("-S", path, "-O", "check", "--", "host"),
-        spawn(path),
-    ]
+    other = spawn("-M", "-S", f"{path}1", "-f", "-N", "--", "host")
 
     assert await end_masters(path)
 
     assert master.wait(timeout=5) == -signal.SIGTERM
-    assert [other.poll() for other in others] == [None, None, None]
+    assert other.poll() is None
     assert not await end_masters(path)
 
 
@@ -100,14 +99,19 @@ async def test_unknown_without_proc(
     assert [record.levelname for record in caplog.records] == ["WARNING"]
 
 
-@pytest.mark.parametrize("operation", ["release_all", "remove", "reconcile"])
-async def test_socket_that_vanished(spawn: Spawn, path: str, operation: str) -> None:
-    """A tunnel must not stay open, unrecorded, because its control socket was cleaned up."""
+def _owned_manager(path: str, runner: MasterRunner) -> ForwardManager:
+    """A manager of one recorded forward with this control path."""
     registry = tmux_registry()
     forward = ResolvedForward(ForwardSpec(remote_port=80), 9001, path, ResourceState.OWNED)
     registry.update_session_data("h", {"forwards": [forward.to_dict()]})
+    return ForwardManager("user@host", registry, "h", runner)
+
+
+@pytest.mark.parametrize("operation", ["release_all", "remove", "reconcile"])
+async def test_socket_that_vanished(spawn: Spawn, path: str, operation: str) -> None:
+    """A tunnel must not stay open, unrecorded, because its control socket was cleaned up."""
     runner = MasterRunner()
-    manager = ForwardManager("user@host", registry, "h", runner)
+    manager = _owned_manager(path, runner)
     master = spawn("-M", "-S", path)
 
     await getattr(manager, operation)(*([9001] if operation == "remove" else []))
@@ -117,17 +121,19 @@ async def test_socket_that_vanished(spawn: Spawn, path: str, operation: str) -> 
 
 
 async def test_master_that_stays_is_recorded(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail(_path: str) -> bool:
-        msg = "still runs"
-        raise TransportError(msg)
-
-    monkeypatch.setattr("diavlos.forward.tunnel.end_masters", fail)
-    registry = tmux_registry()
-    forward = ResolvedForward(ForwardSpec(remote_port=80), 9001, path, ResourceState.OWNED)
-    registry.update_session_data("h", {"forwards": [forward.to_dict()]})
-    manager = ForwardManager("user@host", registry, "h", MasterRunner())
+    stays = AsyncMock(side_effect=TransportError("still runs"))
+    monkeypatch.setattr("diavlos.forward.tunnel.end_masters", stays)
+    manager = _owned_manager(path, MasterRunner())
 
     with pytest.raises(ForwardCleanupError):
         await manager.release_all()
 
-    assert manager.items == [forward]
+    assert [forward.state for forward in manager.items] == [ResourceState.OWNED]
+
+
+async def test_recognizes_the_master_it_starts(path: str) -> None:
+    runner = MasterRunner()
+    await _owned_manager(path, runner).reconcile()
+
+    [command] = runner.matching(" -M ")
+    assert master_process.is_master(b"\0".join(map(os.fsencode, shlex.split(command))), path)

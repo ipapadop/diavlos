@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ending the SSH master of a tunnel whose control socket is gone.
 
-The file of a control socket can vanish while its master runs: a logout can remove
-`XDG_RUNTIME_DIR`, and a cleanup of `/tmp` can remove a socket in use, because ssh binds it under
-another name first. The tunnel then stays open, and ssh can't close it any more. Its master is still
-known by its arguments, which hold the control path, and that path holds the handle of the session.
+The file of a control socket can vanish while its master runs. For example, ssh binds the socket
+under another name first, so a cleanup of `/tmp` doesn't see that it is in use. The tunnel then
+stays open, and ssh can't close it any more. Its master is still known by the control path in its
+arguments.
 """
 
 import asyncio
 import logging
 import os
 import signal
-from contextlib import suppress
+from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 from diavlos.concurrency import call_in_thread
@@ -47,18 +48,30 @@ async def end_masters(control_path: str) -> bool:
             control_path,
         )
         return False
-    found = False
+    masters = await call_in_thread(partial(_find_masters, control_path))
+    if not masters:
+        return False
+    loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGKILL):
-        if not await call_in_thread(lambda number=number: _signal_masters(control_path, number)):
-            return found
-        found = True
-        deadline = asyncio.get_running_loop().time() + EXIT_SECONDS
-        while asyncio.get_running_loop().time() < deadline:
+        _signal(masters, control_path, number)
+        deadline = loop.time() + EXIT_SECONDS
+        while masters and loop.time() < deadline:
             await asyncio.sleep(_POLL_SECONDS)
-            if not await call_in_thread(lambda: _masters(control_path)):
-                return found
+            # Each is recognized again, because another process can get the ID of one that ended.
+            masters = [pid for pid in masters if _is_running(pid, control_path)]
+        if not masters:
+            return True
     msg = f"The SSH master of {control_path!r} doesn't end"
     raise TransportError(msg)
+
+
+def master_options(control_path: str) -> tuple[str, ...]:
+    """Return the ssh options that start a master, by which `is_master` recognizes it.
+
+    Args:
+        control_path: The control path of the master.
+    """
+    return ("-M", "-S", control_path)
 
 
 def is_master(cmdline: bytes, control_path: str) -> bool:
@@ -68,15 +81,13 @@ def is_master(cmdline: bytes, control_path: str) -> bool:
         cmdline: The arguments, each ended by a null byte. They are empty for a process that ended.
         control_path: The control path.
     """
-    arguments = cmdline.split(b"\0")
-    path = os.fsencode(control_path)
+    options = os.fsencode("\0".join(["", *master_options(control_path), ""]))
     # OpenSSH can replace the arguments of a master in the background with a title.
-    return arguments[0] == b"ssh: " + path + b" [mux]" or any(
-        arguments[index : index + 3] == [b"-M", b"-S", path] for index in range(len(arguments))
-    )
+    title = os.fsencode(f"ssh: {control_path} [mux]\0")
+    return options in cmdline or cmdline.startswith(title)
 
 
-def _masters(control_path: str) -> list[int]:
+def _find_masters(control_path: str) -> list[int]:
     """Find the running masters of a control path.
 
     Args:
@@ -85,45 +96,42 @@ def _masters(control_path: str) -> list[int]:
     Returns:
         The process IDs of those that belong to this user.
     """
-    found: list[int] = []
-    for process in PROC.iterdir():
-        if not process.name.isdecimal():
-            continue
-        # A process can end while it is read, and another user's can be hidden.
-        with suppress(OSError):
-            if is_master((process / "cmdline").read_bytes(), control_path) and _is_own(process):
-                found.append(int(process.name))
-    return found
+    pids = (int(entry.name) for entry in PROC.iterdir() if entry.name.isdecimal())
+    return [pid for pid in pids if _is_running(pid, control_path)]
 
 
-def _is_own(process: Path) -> bool:
-    """Return whether a process runs as this user, since any user can copy its arguments.
+def _is_running(pid: int, control_path: str) -> bool:
+    """Return whether a process is a master of a control path that belongs to this user.
 
     Args:
-        process: The directory of the process. Its owner isn't always the user of the process.
+        pid: The process ID.
+        control_path: The control path.
     """
-    status = (process / "status").read_text(encoding="utf-8", errors="replace")
-    return any(
-        line.startswith("Uid:") and int(line.split()[1]) == os.getuid()
-        for line in status.splitlines()
-    )
+    process = PROC / str(pid)
+    try:
+        # Any user can copy the arguments. The owner of the directory isn't always the user of
+        # the process, so the status is read.
+        return (
+            is_master((process / "cmdline").read_bytes(), control_path)
+            and f"\nUid:\t{os.getuid()}\t".encode() in (process / "status").read_bytes()
+        )
+    except OSError:
+        # It ended meanwhile, or it is hidden, as another user's can be.
+        return False
 
 
-def _signal_masters(control_path: str, number: signal.Signals) -> bool:
-    """Send a signal to each master of a control path.
+def _signal(pids: Sequence[int], control_path: str, number: signal.Signals) -> None:
+    """Send a signal to the masters of a control path.
 
     Args:
+        pids: The process IDs. One that has ended is skipped.
         control_path: The control path.
         number: The signal.
-
-    Returns:
-        `True` if one ran; `False` otherwise.
 
     Raises:
         TransportError: If one can't be signalled.
     """
-    masters = _masters(control_path)
-    for pid in masters:
+    for pid in pids:
         try:
             os.kill(pid, number)
         except ProcessLookupError:
@@ -131,4 +139,3 @@ def _signal_masters(control_path: str, number: signal.Signals) -> bool:
         except OSError as exc:
             msg = f"The SSH master of {control_path!r} can't be signalled"
             raise TransportError(msg) from exc
-    return bool(masters)

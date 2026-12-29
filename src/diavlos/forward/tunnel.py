@@ -32,7 +32,7 @@ from diavlos.exceptions import (
     ForwardSetupError,
     TransportError,
 )
-from diavlos.forward.master_process import end_masters
+from diavlos.forward.master_process import end_masters, master_options
 from diavlos.forward.models import ForwardHealth
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
@@ -642,8 +642,7 @@ class TunnelManager(ABC, Generic[_T]):
                 # Without its socket, nothing could close the master any more.
                 msg = f"The SSH master at {path!r} still runs, but ssh can't check it"
                 raise TransportError(msg)
-            # Nothing listens there, so there is no master to ask. One that lost its socket still
-            # carries the tunnel, though.
+            # Nothing listens there, but a master that lost its socket may still run.
             if await end_masters(path):
                 logger.info(
                     "Session %r: ended the SSH master of the %s of local port %d, whose control "
@@ -738,9 +737,7 @@ class TunnelManager(ABC, Generic[_T]):
                 # doesn't carry over here: repoint SSHTransport by assignment.
                 SSHTransport.executable,
                 [
-                    "-M",
-                    "-S",
-                    tunnel.control_path,
+                    *master_options(tunnel.control_path),
                     "-f",
                     "-N",
                     "-o",

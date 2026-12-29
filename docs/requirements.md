@@ -18,7 +18,7 @@ programs of the features that use it.
 
 | Feature | Caller | Session host |
 |---|---|---|
-| `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`) | `sshd` with the SFTP subsystem |
+| `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`). Linux `/proc`, to close a forward [whose control socket is gone](forwards.md#tunnels-rebuilds-and-release) | `sshd` with the SFTP subsystem |
 | Jobs | | `base64`, `find`, and Linux `/proc`. For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
 | tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
 | dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and Linux `/proc` |
