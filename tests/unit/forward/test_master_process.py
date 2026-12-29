@@ -4,6 +4,7 @@
 import os
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 from collections.abc import Callable, Generator
@@ -120,6 +121,21 @@ async def test_socket_that_vanished(spawn: Spawn, path: str, operation: str) -> 
 
     assert master.wait(timeout=5) == -signal.SIGTERM
     assert len(runner.matching(" -M ")) == (operation == "reconcile")
+
+
+async def test_replaced_master_is_closed_too(spawn: Spawn, path: str) -> None:
+    """Version 0.1.0 could start a second master at the path of one that lost its socket."""
+    directory = Path(path).parent
+    directory.mkdir(mode=0o700)
+    runner = MasterRunner(live=[path])
+    replaced = spawn("-M", "-S", path)
+
+    with socket.socket(socket.AF_UNIX) as control:
+        control.bind(path)
+        await _owned_manager(path, runner).release_all()
+
+    assert replaced.wait(timeout=5) == -signal.SIGTERM
+    assert len(runner.matching("-O exit")) == 1
 
 
 async def test_tunnel_is_kept_without_a_directory(spawn: Spawn, path: str) -> None:

@@ -217,6 +217,13 @@ async def test_tunnel_without_its_socket_is_closed(
         Path(forward.control_path).unlink()
         assert support.reachable(forward.local_port)
         await transport.run(listening)
+        # Version 0.1.0 could start another master at the path of one that lost its socket.
+        options = ["-o", "ControlPersist=yes", "-o", "BatchMode=yes"]
+        subprocess.run(
+            ["ssh", "-M", "-S", reverse.control_path, "-f", "-N", *options, transport.host],
+            check=True,
+            stderr=subprocess.DEVNULL,
+        )
 
         await session.terminate()
 

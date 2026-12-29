@@ -263,8 +263,7 @@ class TunnelManager(ABC, Generic[_T]):
                         continue
                     # First: without the directory, no master could start, so the tunnel stays open.
                     # If ssh can't connect again, the tunnel is lost. The old master can't stay
-                    # until the new one runs: a crash would leave two for one control path, and a
-                    # release closes only the one that answers.
+                    # until the new one runs, because it removes the new socket when it ends.
                     self._require_private_directory(tunnel)
                     # Also if no master answered: one that hangs would keep the socket, and the new
                     # master would run without one, where ssh couldn't close it.
@@ -649,7 +648,7 @@ class TunnelManager(ABC, Generic[_T]):
 
         The control socket is on the caller's machine, where this process runs, so it is
         inspected and removed directly rather than through `runner`. A master that runs without
-        its socket is found by its arguments and ended by a signal.
+        its socket is found by its arguments and ended by a signal, also if another one answers.
 
         Args:
             tunnel: The tunnel to close.
@@ -685,6 +684,8 @@ class TunnelManager(ABC, Generic[_T]):
                 Path(path).unlink(missing_ok=True)  # noqa: ASYNC240
             return
         await self._run_ssh(self._control_command(tunnel, "exit"))
+        # An earlier master can have lost this path to the one that answered.
+        await end_masters(path)
 
     def _still_runs(self, tunnel: _T, health: ForwardHealth) -> bool:
         """Return whether a tunnel's master runs, although ssh may have failed to check it.
