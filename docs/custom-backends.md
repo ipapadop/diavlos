@@ -79,7 +79,8 @@ added while the session runs, as the Docker backend does. It must override these
 
 The Docker backend also overrides these methods:
 
-- In the runtime: `connect_forwards()`, `connect_reverse_forwards()`, and `check_reverse_forward()`.
+- In the runtime: `check_staged_mounts()`, `connect_forwards()`, `connect_reverse_forwards()`, and
+  `check_reverse_forward()`.
 - In the session: `_bind_late_reverse_forwards()` and `_require_removable_forward()`.
 
 This page does not cover these methods. Before you set either variable, read `DockerRuntime` and
@@ -286,8 +287,8 @@ concurrency](architecture.md#locking-and-concurrency).
 
 - `terminate()` stops the `tail` process. The shell then exits after the command that it runs. The
   example does not kill a command that continues to run.
-- The example needs `sh`, `tail`, `mkfifo`, `pgrep`, `timeout`, and Linux `/proc` on the session
-  host.
+- The example needs `sh`, `tail`, `mkfifo`, and `pgrep` on the session host, and `timeout` and
+  `/proc` on Linux.
 
 ## Related pages
 

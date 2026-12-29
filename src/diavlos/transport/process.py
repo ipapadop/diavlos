@@ -6,12 +6,16 @@ import io
 import os
 import signal
 import subprocess
+import sys
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
 from diavlos.concurrency import settled
+
+if sys.platform == "darwin":
+    import ctypes
 
 HANGUP_SECONDS = 1.0
 
@@ -164,7 +168,7 @@ def _kill_session(leader: int) -> None:
     """Kill every process in a session, also those that moved to a group of their own.
 
     `timeout` does that with the command it runs, and so does a shell with job control.
-    Without Linux `/proc`, only the group of the leader is killed.
+    On a system other than Linux and macOS, only the group of the leader is killed.
 
     Args:
         leader: The process ID of the child that leads the session.
@@ -173,23 +177,44 @@ def _kill_session(leader: int) -> None:
         PermissionError: If no process in the group of the leader may be signalled.
     """
     killed: set[int] = set()
+    refused: set[int] = set()
     # Again until none is new, because a process can start another one before it is killed.
     while found := _session_members(leader) - killed:
         for pid in found:
-            with suppress(ProcessLookupError, PermissionError):
+            try:
                 os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                refused.add(pid)
         killed |= found
-    with suppress(ProcessLookupError):
+    try:
         os.killpg(leader, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS reports this too for a group in which every process has ended but isn't reaped.
+        if sys.platform != "darwin" or leader in refused:
+            raise
 
 
 def _session_members(leader: int) -> set[int]:
-    """Return the IDs of the processes in a session, or none without Linux `/proc`.
+    """Return the IDs of the processes in a session, or none if the system can't list them.
 
     Args:
         leader: The process ID of the child that leads the session.
     """
     members: set[int] = set()
+    if sys.platform == "darwin":
+        library = ctypes.CDLL(None)
+        # Room for processes that start between the two calls.
+        pids = (ctypes.c_int * (library.proc_listallpids(None, 0) + 256))()
+        library.proc_listallpids(pids, ctypes.sizeof(pids))
+        for pid in pids:  # zero where unused, also if the call failed
+            with suppress(OSError):
+                if pid > 0 and os.getsid(pid) == leader:
+                    members.add(pid)
+        return members
     for stat in Path("/proc").glob("[0-9]*/stat"):
         with suppress(OSError):
             # The session is the fourth field after the name, which can hold parentheses.

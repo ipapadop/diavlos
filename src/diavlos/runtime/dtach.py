@@ -16,6 +16,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError, SessionStateError
+from diavlos.host_fallbacks import IS_MACOS, catches_interrupt_command, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
@@ -338,13 +339,14 @@ class DtachRuntime(Runtime):
         Returns:
             The session ID; empty if the dtach process is gone.
         """
-        bounded = cls._bounded_pgrep()
         processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
         output = await transport.run(
+            f"{timeout_fallback(cls.timeout_executable)}"
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
             'if [ "$dtach_rc" -eq 1 ]; then exit 0; fi; '
             'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi; '
-            f'for dtach_pid in $dtach_pids; do {bounded} -P "$dtach_pid"; dtach_rc=$?; '
+            f"{cls._define_children()}"
+            'for dtach_pid in $dtach_pids; do dtach_children "$dtach_pid"; dtach_rc=$?; '
             'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
         )
         return [int(pid) for pid in output.split()]
@@ -365,18 +367,17 @@ class DtachRuntime(Runtime):
         Raises:
             TransportError: If the processes can't be inspected.
         """
-        bounded = cls._bounded_pgrep()
+        # Bit 1 is SIGINT.
+        from_proc = 'grep -qs "^SigCgt:.*[2367abef]$" "/proc/$shell/status"'
+        catches = catches_interrupt_command('"$shell"', with_proc=from_proc)
         for leader in await cls._find_process_sessions(data, transport):
             script = (
-                f"for shell in $({bounded} -P {leader}); do\n"
-                "  caught=\n"
-                "  while read -r name value; do\n"
-                '    [ "$name" != SigCgt: ] || caught=$value\n'
-                '  done <"/proc/$shell/status"\n'
-                "  case $caught in *[2367abef]) ;; *) continue ;; esac\n"  # bit 1 is SIGINT
+                f"{timeout_fallback(cls.timeout_executable)}{cls._define_children()}\n"
+                f"for shell in $(dtach_children {leader}); do\n"
+                f"  {{ {catches}; }} || continue\n"
                 "  found=$shell next=$shell\n"
                 '  while [ -n "$next" ]; do\n'
-                f'    next=$({bounded} -P "$(echo $next | tr " " ,)")\n'
+                '    next=$(dtach_children "$(echo $next | tr " " ,)")\n'
                 '    found="$found $next"\n'
                 "  done\n"
                 '  for pid in $found; do kill -s INT "$pid" 2>/dev/null; done\n'
@@ -384,6 +385,21 @@ class DtachRuntime(Runtime):
                 ":"
             )
             await transport.run(f"sh -c {shlex.quote(script)}")
+
+    @classmethod
+    def _define_children(cls) -> str:
+        """Render defining `dtach_children`, which prints the children of some processes.
+
+        Its argument is their IDs, separated by commas. Put `timeout_fallback` before it in the same
+        shell.
+        """
+        pgrep = cls._bounded(cls.pgrep_executable)
+        # On macOS, `pgrep` leaves out the shell that Diavlos itself runs in without `-a`. On
+        # Linux, `-a` prints command lines.
+        return (
+            f"dtach_all=; ! {IS_MACOS} || dtach_all=-a; "
+            f'dtach_children() {{ {pgrep} $dtach_all -P "$1"; }}; '
+        )
 
     @classmethod
     async def release(
@@ -518,7 +534,11 @@ class DtachRuntime(Runtime):
                 ]
             )
             grace = [
-                f"{shlex.quote(cls.timeout_executable)} {stop_timeout} sh -c {shlex.quote(wait)}",
+                (
+                    f"{timeout_fallback(cls.timeout_executable)}"
+                    f"{shlex.quote(cls.timeout_executable)} {stop_timeout} "
+                    f"sh -c {shlex.quote(wait)}"
+                ),
                 'dtach_rc=$?; if [ "$dtach_rc" -eq 0 ]; then exit 0; fi',
                 'if [ "$dtach_rc" -ne 124 ]; then exit "$dtach_rc"; fi',
             ]

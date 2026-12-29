@@ -18,6 +18,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from diavlos.host_fallbacks import (
+    match_process_command,
+    now_command,
+    process_table_command,
+    record_process_command,
+)
 from diavlos.private_directory import owned_root_command
 from diavlos.session.spool import (
     SpoolPaths,
@@ -31,14 +37,43 @@ REFUSED = "refused"
 """What a cancel command prints if it can't signal the job without the session's shell."""
 
 ABSENT = "absent"
-"""What a probe or cancel command prints first if the files of the job no longer exist."""
+"""What a probe or cancel command prints first if the files of the job are gone or unusable."""
 
 _POLL_SECONDS = 0.1
 
 _KILL_SECONDS = 2
 """Seconds that the processes of a job get after `SIGKILL` to exit."""
 
-_MATCH_PROCESS = r"""
+_KEEP_FILES = 'keep_files() { touch -ac -- "$@" 2>/dev/null || :; }\n'
+"""Shell function that keeps the host from deleting some files of a job.
+
+Hosts delete the files in `/tmp` that nobody used for some days: macOS after three. Only the access
+time changes, because `list_command` sorts by the other one.
+"""
+
+_MAX_FILE_BYTES = 2**20
+"""The largest size of a job file other than the output. A host accepts no longer command text."""
+
+_READ_FILES = " ".join(f'"$job_dir/{name}"' for name in ("cmd", "run", "pid", "rc", "cancel"))
+
+_JOB_IS_ABSENT = (
+    '[ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ] || '
+    '{ [ ! -e "$job_dir/run" ] && [ ! -e "$job_dir/pid" ] && [ ! -s "$job_dir/rc" ]; } || '
+    f'[ -n "$(find {_READ_FILES} "$job_dir/out" "$job_dir/err" -prune '
+    rf'\( ! -type f -o -size +{_MAX_FILE_BYTES}c ! -name out ! -name err \) 2>/dev/null)" ]'
+)
+"""Shell that succeeds if `job_dir` can't be used as the directory of a job.
+
+If `/tmp` was cleaned, another user can make the directory again. Its files could then name any
+process of this user to signal. The cleaning can also leave only the recent output of a job that
+still runs. Without `run` and `pid`, such a job would look as if it never started.
+
+Code in the session can change the files. A look at a FIFO would never end, and a very large file
+would fill the memory of the caller.
+"""
+
+_MATCH_PROCESS = (
+    r"""
 job_state=pending
 if [ -f "$job_dir/pid" ]; then
   job_state=gone
@@ -46,9 +81,19 @@ if [ -f "$job_dir/pid" ]; then
   job_pid=${job_stat%% *}
   set -- ${job_stat##*) }
   job_group=$3 job_session=$4 job_start=${20}
-  read -r now_boot </proc/sys/kernel/random/boot_id
-  if [ "$job_boot" = "$now_boot" ] && { read -r now_stat <"/proc/$job_pid/stat"; } 2>/dev/null
-  then
+  now_boot= now_stat=
+  if [ -n "$job_pid" ]; then
+"""
+    + match_process_command(
+        '"$job_pid"',
+        "now_boot",
+        "now_stat",
+        with_proc="read -r now_boot </proc/sys/kernel/random/boot_id; "
+        '{ read -r now_stat <"/proc/$job_pid/stat"; } 2>/dev/null',
+    )
+    + r"""
+  fi
+  if [ "$job_boot" = "$now_boot" ] && [ -n "$now_stat" ]; then
     set -- ${now_stat##*) }
     if [ "${20}" != "$job_start" ]; then job_group=
     else case $1 in Z|X) ;; *) job_state=alive ;; esac
@@ -57,6 +102,7 @@ if [ -f "$job_dir/pid" ]; then
   [ "$job_boot" = "$now_boot" ] || job_group=
 fi
 """
+)
 """Shell that sets `job_state` to `pending`, `alive`, or `gone`, and names the recorded process.
 
 `job_group` is empty if the group of the recorded process can't exist any more. While a group has
@@ -64,7 +110,7 @@ members, the host gives its ID to no new process.
 
 A process is the recorded one only if it started at the same time after the same boot, because a
 host reuses process IDs. The fields of `/proc/<pid>/stat` are counted after the last `)`, since
-the program name before it can hold spaces.
+the program name before it can hold spaces. `host_fallbacks` prints the same fields.
 """
 
 
@@ -160,11 +206,14 @@ def _runner(paths: JobPaths, script: str) -> str:
     process, exit_code = shlex.quote(paths.process), shlex.quote(paths.exit_code)
     process_part = shlex.quote(paths.partial_process)
     exit_code_part = shlex.quote(paths.partial_exit_code)
+    record = record_process_command(
+        '"$job_pid"',
+        with_proc='\\cat "/proc/$job_pid/stat" /proc/sys/kernel/random/boot_id',
+    )
     return (
         "set +e\n"
         "job_pid=$(exec sh -c 'echo \"$PPID\"')\n"
-        f'\\cat "/proc/$job_pid/stat" /proc/sys/kernel/random/boot_id >| {process_part}; '
-        "job_recorded=$?\n"
+        f"{record} >| {process_part}; job_recorded=$?\n"
         f'\\mv -f -- {process_part} {process} && [ "$job_recorded" = 0 ] || exit\n'
         f"[ ! -e {shlex.quote(paths.cancel)} ] || exit\n"
         f"( . {shlex.quote(script)} ) </dev/null "
@@ -258,7 +307,7 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
 
     If the shell gave the job no group of its own, the group is the one that the session's shell
     runs in. The command then prints `REFUSED` and leaves the job as it was. If the files of the
-    job no longer exist, it prints `ABSENT`.
+    job are gone or unusable, it prints `ABSENT`.
 
     Args:
         paths: The files of the job.
@@ -269,16 +318,22 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
     """
     # Read from /proc, because an image can lack pgrep. A process that wasn't reaped has ended.
     # The groups 0 and 1 are never added, because `kill` takes -0 and -1 for other processes.
-    find_processes = (
-        "find_processes() {\n"
-        "  job_table=\n"
-        "  for job_file in /proc/[0-9]*/stat; do\n"
+    table = process_table_command(
+        '"$job_root"',
+        '"$job_session"',
+        "job_table",
+        with_proc="for job_file in /proc/[0-9]*/stat; do\n"
         '    { read -r now_stat <"$job_file"; } 2>/dev/null || continue\n'
         "    set -- ${now_stat##*) }\n"
         "    case $1 in Z|X) continue ;; esac\n"
         '    [ "$3" != "$job_root" ] || [ "$4" = "$job_session" ] || continue\n'
         '    job_table="$job_table ${now_stat%% *}:$2:$3"\n'
-        "  done\n"
+        "  done",
+    )
+    find_processes = (
+        "find_processes() {\n"
+        "  job_table=\n"
+        f"  {table}\n"
         "  job_found=' ' job_grew=1\n"
         '  while [ "$job_grew" = 1 ]; do\n'
         "    job_grew=0\n"
@@ -303,11 +358,13 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
     # Elapsed time, not a count of polls, because each poll reads every process of the host. It is
     # in hundredths of a second since the host booted, which no change of its clock moves. The
     # last look at the processes starts after the time has passed, however long a look takes.
+    read_now = now_command(
+        "job_now",
+        with_proc="read -r job_up job_rest </proc/uptime || exit 1; "
+        "job_now=$((${job_up%.*} * 100 + 1${job_up#*.} - 100))",
+    )
     end_processes = (
-        "read_now() {\n"
-        "  read -r job_up job_rest </proc/uptime || exit 1\n"
-        "  job_now=$((${job_up%.*} * 100 + 1${job_up#*.} - 100))\n"
-        "}\n"
+        f"read_now() {{ {read_now}; }}\n"
         "end_processes() {\n"
         "  job_signalled=' ' job_end= job_late=0\n"
         "  while find_processes; do\n"
@@ -356,7 +413,7 @@ def list_command(parent: PurePosixPath) -> str:
     """Render the command that prints the jobs in a directory, oldest first.
 
     It prints a line for each job: its ID, and its command text as base64, which can hold spaces. A
-    job that is removed at the same time is left out.
+    job that is removed at the same time is left out, as is one that `find_command` calls `ABSENT`.
 
     Args:
         parent: The directory that holds the directory of each job.
@@ -368,19 +425,22 @@ def list_command(parent: PurePosixPath) -> str:
     # The text is not quoted, which joins the lines that base64 wraps it into.
     return posix_command(
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
-        "ls -tr -- */cmd 2>/dev/null | while IFS=/ read -r job_id job_rest; do\n"
-        '  [ -O "$job_id" ] && [ ! -L "$job_id" ] || continue\n'
+        f"{_KEEP_FILES}"
+        "ls -tr -- */cmd 2>/dev/null | { while IFS=/ read -r job_id job_rest; do\n"
+        f"  job_dir=./$job_id\n  if {_JOB_IS_ABSENT}; then continue; fi\n"
         '  job_text=$(base64 <"$job_id/cmd") 2>/dev/null && echo "$job_id" $job_text\n'
-        "done\n"
+        # One process for many jobs, but a command can't have any number of arguments.
+        '  set -- "$@" "$job_dir"/*\n'
+        '  [ "$#" -lt 1000 ] || { keep_files "$@"; set --; }\n'
+        'done; keep_files "$@"; }\n'
         ":"
     )
 
 
 def _owned_directory(paths: JobPaths) -> str:
-    """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it isn't the user's own.
+    """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it can't be used.
 
-    If `/tmp` was cleaned, another user can make the directory again. Its files could then name
-    any process of this user to signal.
+    The files of a job that is found are kept from the cleaning of `/tmp`.
 
     Args:
         paths: The files of the job.
@@ -390,7 +450,8 @@ def _owned_directory(paths: JobPaths) -> str:
     """
     return (
         f"job_dir={shlex.quote(str(paths.directory))}\n"
-        'if [ ! -d "$job_dir" ] || [ -L "$job_dir" ] || [ ! -O "$job_dir" ]; then\n'
+        f"if {_JOB_IS_ABSENT}; then\n"
         f"  echo {ABSENT}; exit 0\n"
         "fi\n"
+        f'{_KEEP_FILES}keep_files "$job_dir"/*\n'
     )

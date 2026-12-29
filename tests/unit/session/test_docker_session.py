@@ -15,7 +15,7 @@ from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import docker
 import pytest
@@ -53,9 +53,12 @@ from diavlos.runtime.docker_late_mounts import LateMountRoot
 from diavlos.runtime.docker_network import ContainerNetwork, published_ports
 from diavlos.transport import LocalTransport, SSHTransport, Transport
 from diavlos.transport.releasing import release_time_limit
+from tests.processes import SETSID
 from tests.unit.fakes import registry_mock
 from tests.unit.forward.fakes import MasterRunner
 from tests.unit.session.fakes import RecordingMountManager, exec_client
+
+pytestmark = pytest.mark.usefixtures("shared_kernel")
 
 
 def test_session_init() -> None:
@@ -129,7 +132,8 @@ async def test_run_cmd_failure() -> None:
 async def test_terminate() -> None:
     """Test that terminate stops the container and clears the registry."""
     mock_docker = MagicMock()
-    mock_container = MagicMock()
+    mock_container = _named_container("diavlos", {"diavlos.handle": "test-handle"})
+    mock_container.id = "12345"
     mock_docker.containers.get.return_value = mock_container
     registry = SessionRegistry()
     registry.set_session(
@@ -683,7 +687,8 @@ async def test_terminate_order(mounted_docker) -> None:
     client, registry = mounted_docker
     session = await _create_mounted(registry)
     registry.events.clear()
-    container = MagicMock()
+    container = _named_container("diavlos-new-handle", {"diavlos.handle": "new-handle"})
+    container.id = "container-id"
     client.containers.get.return_value = container
 
     await session.terminate()
@@ -1220,6 +1225,29 @@ async def test_create_keeps_option_mounts(
     assert options.extra["mounts"] == [volume]
 
 
+@pytest.mark.parametrize(
+    "kwargs", [{"mounts": [MountSpec("/src", "/dst")]}, {"late_mount_root": "/mnt/late"}]
+)
+async def test_create_refuses_mounts_in_virtual_machine(
+    mounted_docker, shared_kernel: AsyncMock, kwargs: dict[str, Any]
+) -> None:
+    """A container there would find an empty directory in place of the files."""
+    client, registry = mounted_docker
+    shared_kernel.return_value = True
+
+    with pytest.raises(SessionSetupError, match="virtual machine"):
+        await DockerSession.create(
+            MagicMock(spec=Transport),
+            registry,
+            image="alpine:3.20",
+            mount_config=SSHFSConfig("caller"),
+            **kwargs,
+        )
+
+    assert "mount" not in registry.events
+    client.containers.run.assert_not_called()
+
+
 async def test_create_binds_late_directory(
     mounted_docker,
 ) -> None:
@@ -1410,7 +1438,7 @@ def _tunnelled(connect_host: str, connect_port: int) -> ResolvedForward:
     return ResolvedForward(
         ForwardSpec(remote_port=80),
         9001,
-        f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001",
+        f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001",
         ResourceState.OWNED,
         connect_host=connect_host,
         connect_port=connect_port,
@@ -1441,7 +1469,7 @@ async def test_reconcile_moves_changed_tunnel(
     moved: tuple[str, int],
 ) -> None:
     """A restarted container can come back elsewhere, while its old tunnel looks healthy."""
-    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data("h", {"forwards": [_tunnelled(*recorded).to_dict()]})
@@ -1467,7 +1495,7 @@ async def test_reconcile_keeps_unmoved_tunnel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reconcile leaves a tunnel whose target did not move."""
-    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data(
@@ -1540,7 +1568,7 @@ async def test_reconcile_stopped_container(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A stopped container still exists, but publishes no port and has no address."""
-    runner = MasterRunner(live=[f"/ctl/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
+    runner = MasterRunner(live=[f"/run/diavlos-ssh-{os.getuid()}/fwd-h-9001"])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", lambda: runner)
     session = _active_docker()
     session.registry.update_session_data(
@@ -1645,11 +1673,37 @@ async def test_cleanup_spares_unproven_container(
             "diavlos.runtime.docker",
             logging.WARNING,
             (
-                "Leaving container 'diavlos-h' in place: its name or owner label does not match "
+                "Leaving container 'diavlos-h' in place: its ID, name, or label does not match "
                 "session 'h'"
             ),
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("actual_id", "labels", "removed"),
+    [
+        ("recorded", {"diavlos.handle": "h"}, True),
+        ("recorded", {}, False),
+        ("recorded", {"diavlos.handle": "other"}, False),
+        ("recorded-prefix", {"diavlos.handle": "h"}, False),
+    ],
+    ids=["own", "unlabelled", "another-handle", "id-prefix-match"],
+)
+async def test_release_by_id_needs_proof(
+    actual_id: str, labels: dict[str, str], *, removed: bool
+) -> None:
+    """A changed record must not name a container that the session didn't create."""
+    container = _named_container("renamed", labels)
+    container.id = actual_id
+    client = MagicMock()
+    client.containers.get.return_value = container
+    registry = SessionRegistry()
+    data = _creating_record(registry, "diavlos-h")["data"] | {"container_id": "recorded"}
+
+    await DockerRuntime.release(MagicMock(), registry, "h", data, client)
+
+    assert container.remove.called is removed
 
 
 @pytest.mark.usefixtures("permissive_umask")
@@ -1783,7 +1837,7 @@ async def test_staging_failure_log(caplog: pytest.LogCaptureFixture) -> None:
             lambda client: DockerRuntime.probe(client, "c"), SessionSetupError, id="probe"
         ),
         pytest.param(
-            lambda client: ContainerNetwork(client, "c", None).retarget(),
+            lambda client: ContainerNetwork(client, "c", None, MagicMock()).retarget(),
             ForwardSetupError,
             id="retarget",
         ),
@@ -1870,7 +1924,12 @@ async def _create_plain(
     """Create a local Docker session over a mocked client, and return both."""
     client = MagicMock()
     container = MagicMock(id="container-id")
-    client.containers.run.return_value = container
+
+    def run(*_args: Any, labels: dict[str, str], **_kwargs: Any) -> MagicMock:
+        container.attrs = {"Config": {"Labels": labels}}
+        return container
+
+    client.containers.run.side_effect = run
     client.containers.get.return_value = container
     monkeypatch.setattr("diavlos.runtime.docker.docker.from_env", lambda: client)
     session = await DockerSession.create(
@@ -1981,7 +2040,7 @@ async def test_cancelled_copy_leaves_no_data(
 ) -> None:
     """The command runs on at the host without its ssh, and `docker cp` makes what is missing."""
     programs = {
-        "ssh": 'for command; do :; done\nsetsid sh -c "$command" & wait $!',
+        "ssh": f'for command; do :; done\n{SETSID} sh -c "$command" & wait $!',
         # One process, as the real one is: a child could outlive it and make the directory again.
         "docker": f'exec {sys.executable} -c {shlex.quote(_ENDLESS_COPY)} "$3"',
     }

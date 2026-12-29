@@ -22,10 +22,11 @@ from diavlos.session_root import session_root_path
 from diavlos.transport import LocalTransport
 from examples import custom_backend as example_custom_backend
 from examples.custom_backend import SESSION_TYPE, FifoShellRuntime, FifoShellSession
+from tests.processes import linux_commands
 
 pytestmark = pytest.mark.skipif(
-    any(shutil.which(tool) is None for tool in ("sh", "tail", "mkfifo", "pgrep", "timeout")),
-    reason="the FIFO shell backend needs sh, tail, mkfifo, pgrep, and timeout",
+    any(shutil.which(tool) is None for tool in ("sh", "tail", "mkfifo", "pgrep")),
+    reason="the FIFO shell backend needs sh, tail, mkfifo, and pgrep",
 )
 
 
@@ -94,6 +95,7 @@ async def test_reconcile_vanished_runtime(diavlos: Diavlos, local_session_root: 
     assert not Path(session_root_path(session.handle_id)).exists()
 
 
+@linux_commands
 async def test_other_user_process(
     diavlos: Diavlos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

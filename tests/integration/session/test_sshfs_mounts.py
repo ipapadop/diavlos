@@ -14,6 +14,7 @@ from diavlos.exceptions import (
     MountRecoveryError,
     SessionCleanupError,
     SessionExecutionError,
+    SessionSetupError,
     SessionStateError,
 )
 from diavlos.mount import MountAccess, MountManager, MountSpec, ResolvedMount
@@ -247,6 +248,96 @@ async def test_leftover_mount_keeps_root(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
+async def test_failed_mount_leaves_nothing(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    local_tmux_transport: object,
+    sshfs_environment: SSHFSEnvironment,
+    diavlos: Diavlos,
+) -> None:
+    """On macOS, an sshfs that can't mount doesn't exit, and neither does the server it started."""
+    monkeypatch.setattr(SSHFSProvider, "connect_timeout_seconds", 5)
+    token = uuid.uuid4().hex
+    target = _target(token)
+    _cleanup(request, diavlos, sshfs_environment, target)
+
+    with pytest.raises(SessionSetupError):
+        await diavlos.create_session(
+            SessionType.TMUX,
+            session_name=f"diavlos-{token}",
+            workspace="/tmp",
+            mounts=[MountSpec(f"{sshfs_environment.source_path}/{token}", target)],
+            mount_config=sshfs_environment.config,
+        )
+
+    assert not Path(target).exists()
+    assert target not in await sshfs_environment.transport.run("ps -axww -o command=")
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+async def test_existing_target_is_kept(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: object,
+    sshfs_environment: SSHFSEnvironment,
+    diavlos: Diavlos,
+    mounted_source: tuple[str, str],
+) -> None:
+    """On a volume that ignores case, the mount table has the name of the directory."""
+    token = uuid.uuid4().hex
+    directory = Path(_target(token))
+    target = str(directory)
+    directory.mkdir()
+    upper = directory.with_name(directory.name.upper())
+    if upper.exists():
+        target = str(upper)
+    _cleanup(request, diavlos, sshfs_environment, target)
+    name, contents = mounted_source
+
+    session = await diavlos.create_session(
+        SessionType.TMUX,
+        session_name=f"diavlos-{token}",
+        workspace="/tmp",
+        mounts=[MountSpec(sshfs_environment.source_path, target)],
+        mount_config=sshfs_environment.config,
+    )
+
+    assert (directory / name).read_text() == contents
+    await session.reconcile_mounts()
+    await session.terminate()
+    assert list(directory.iterdir()) == []
+
+
+async def test_targets_that_differ_in_case(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: object,
+    sshfs_environment: SSHFSEnvironment,
+    diavlos: Diavlos,
+) -> None:
+    """If the volume ignores case, two mounts there couldn't be told apart."""
+    token = uuid.uuid4().hex
+    directory = Path(_target(token))
+    targets = [str(directory), str(directory.with_name(directory.name.upper()))]
+    directory.mkdir()
+    refused = Path(targets[1]).exists()
+    for target in targets:
+        _cleanup(request, diavlos, sshfs_environment, target)
+
+    with pytest.raises(SessionSetupError) if refused else contextlib.nullcontext():
+        session = await diavlos.create_session(
+            SessionType.TMUX,
+            session_name=f"diavlos-{token}",
+            workspace="/tmp",
+            mounts=[MountSpec(sshfs_environment.source_path, target) for target in targets],
+            mount_config=sshfs_environment.config,
+        )
+        await session.terminate()
+
+    for target in targets:
+        assert not await support.mount_is_present(sshfs_environment.transport, target)
+    assert list(directory.iterdir()) == []
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
 async def test_staged_mount_point(
     request: pytest.FixtureRequest,
     local_tmux_transport: object,
@@ -280,7 +371,7 @@ async def test_staged_mount_point(
     for mount in mounts:
         assert mount.host_path == f"{root}/mounts/{mount.tag}"
         source = await sshfs_environment.transport.run(
-            f"findmnt -rn -o SOURCE --mountpoint {shlex.quote(mount.host_path)}"
+            SSHFSProvider(sshfs_environment.transport)._source_query(mount.host_path)
         )
         assert source.strip() == mount.tag
         path = shlex.quote(f"{mount.host_path}/{name}")
@@ -537,6 +628,7 @@ async def test_cleanup_interrupted_mount(
     ).strip() != "0"
 
 
+@pytest.mark.docker
 async def test_add_to_running_container(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,
@@ -576,6 +668,7 @@ async def test_add_to_running_container(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
+@pytest.mark.docker
 async def test_access_mode_survives_restart(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,
@@ -610,6 +703,7 @@ async def test_access_mode_survives_restart(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
+@pytest.mark.docker
 async def test_late_directory_is_read_only(
     request: pytest.FixtureRequest,
     sshfs_environment: SSHFSEnvironment,

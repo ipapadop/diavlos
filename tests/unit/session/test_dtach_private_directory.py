@@ -38,6 +38,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session_root import SESSION_ROOT_FIELD, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
+from tests.processes import linux_commands
 from tests.unit.fakes import SHELLS
 
 ROOT = "/tmp/diavlos-session"
@@ -451,6 +452,7 @@ class ShellTransport(LocalTransport):
         return await super().run(shlex.join([self.shell, "-c", self._resolve(command)]))
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop", "matched_by_another_user")
 async def test_kill_ignores_other_users(tmp_path: Path, shell: str) -> None:
@@ -465,6 +467,7 @@ async def test_kill_ignores_other_users(tmp_path: Path, shell: str) -> None:
         assert await DtachRuntime.probe(transport, socket) is RuntimeStatus.ABSENT
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("fast_stop", "matched_by_another_user")
 def test_kill_signals_own_processes(tmp_path: Path, shell: str) -> None:
@@ -481,6 +484,7 @@ def test_kill_signals_own_processes(tmp_path: Path, shell: str) -> None:
         assert signaled.read_text().splitlines() == [f"TERM {process.pid}", f"KILL {process.pid}"]
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 async def test_probe_needs_process_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
@@ -497,6 +501,7 @@ async def test_probe_needs_process_owner(
         await DtachRuntime.probe(ShellTransport(shell), socket)
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.usefixtures("matched_by_another_user")
 async def test_children_of_other_users(shell: str) -> None:

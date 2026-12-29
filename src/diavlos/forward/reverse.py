@@ -181,7 +181,7 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
         requested = tunnel.remote_port if tunnel.remote_port is not None else 0
         spec = tunnel.spec
         binding = (
-            f"{binding_address(tunnel.remote_host)}:{requested}:"
+            f"{binding_address(tunnel.listen_host)}:{requested}:"
             f"{binding_address(spec.local_host)}:{spec.local_port}"
         )
         # Asked for port 0, the master prints the port the session's host chose.
@@ -207,7 +207,7 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
         Returns:
             The listening address.
         """
-        return tunnel.remote_host
+        return tunnel.listen_host
 
     def _start_failure(self, tunnel: ResolvedReverseForward) -> str:
         """Describe a reverse forward that couldn't be established.

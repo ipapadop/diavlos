@@ -29,6 +29,7 @@ from diavlos.forward import (
     ReverseForwardManager,
     ReverseForwardSpec,
 )
+from diavlos.forward.models import DOCKER_HOST_NAME
 from diavlos.mount import MountHealth, MountManager, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.private_directory import private_directory_command
 from diavlos.registry import SessionRegistry
@@ -517,7 +518,11 @@ class DockerSession(Session):
             The function, or `None` if no reverse forward has a tunnel. It raises if the container
             can't be inspected or has no gateway, so that the tunnels are still checked.
         """
-        if not any(forward.tunnelled for forward in self.reverse_forwards):
+        # The name for a host of a virtual machine is the same for every network.
+        if not any(
+            forward.tunnelled and forward.remote_host != DOCKER_HOST_NAME
+            for forward in self.reverse_forwards
+        ):
             return None
         try:
             return await self._network.reverse_retarget()
@@ -603,7 +608,7 @@ class DockerSession(Session):
     @property
     def _network(self) -> ContainerNetwork:
         """The network of this session's container."""
-        return ContainerNetwork(self.docker_client, self.container_id, self.host)
+        return ContainerNetwork(self.docker_client, self.container_id, self.host, self.transport)
 
     @property
     def _late_mounts(self) -> LateMountRoot:

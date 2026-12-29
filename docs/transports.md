@@ -110,9 +110,11 @@ master uses the connection of that master.
 `close()` cannot find a master if a `Match` block in your ssh_config sets the host name, port,
 user, or jump host by remote command or session type. That master ends after its 60 seconds.
 
-Control sockets are in a directory that only the user can access. It is under `XDG_RUNTIME_DIR`,
-or under the system temporary directory if that variable is unset or not an absolute path. If no
-such private directory is available, the transport turns multiplexing off.
+Control sockets are in a directory that only the user can access. It is under `XDG_RUNTIME_DIR`, or
+under the system temporary directory if that variable is unset or not an absolute path. If the path
+of that directory is too long for a socket, as on macOS, it is under `/tmp`. If
+no such private directory is available, the transport turns multiplexing off. A host can delete the
+directory from `/tmp`, so Diavlos checks it before each use, and makes it again if it is gone.
 
 To opt out, pass `SSHTransport(host, multiplex=False)`. Commands and transfers then also ignore a
 `ControlMaster` and `ControlPath` that your ssh_config sets. Interactive attaches ignore them only

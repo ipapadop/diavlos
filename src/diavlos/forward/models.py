@@ -9,10 +9,21 @@ from enum import StrEnum
 from typing import cast
 
 from diavlos.exceptions import ForwardConfigurationError
-from diavlos.registry.resources import ResourceState, require_fields
+from diavlos.registry.resources import (
+    ResourceState,
+    optional_string_field,
+    require_fields,
+    state_field,
+    string_field,
+)
 
 DEFAULT_TARGET_HOST = "127.0.0.1"
 """Address a forward reaches its port at unless the caller names another."""
+
+DOCKER_HOST_NAME = "host.docker.internal"
+"""Name by which a container in a virtual machine, as on a Mac, reaches the Docker host's loopback.
+
+A tunnel for it listens on that loopback."""
 
 _HOST = re.compile(r"(?!-)[^\s/\[\]\x00-\x1f\x7f-\x9f]+")
 
@@ -127,19 +138,8 @@ def _recorded_tunnel(data: Mapping[str, object]) -> tuple[str, ResourceState]:
     Raises:
         ForwardConfigurationError: If either field is malformed.
     """
-    control_path = data["control_path"]
-    state = data["state"]
-    if not isinstance(control_path, str):
-        msg = "control_path must be a string"
-        raise ForwardConfigurationError(msg)
-    if not isinstance(state, str):
-        msg = "state must be a string"
-        raise ForwardConfigurationError(msg)
-    try:
-        return control_path, ResourceState(state)
-    except ValueError as exc:
-        msg = f"state must be a valid resource state: {state!r}"
-        raise ForwardConfigurationError(msg) from exc
+    control_path = string_field(data, "control_path", ForwardConfigurationError)
+    return control_path, state_field(data, ForwardConfigurationError)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -198,14 +198,10 @@ class ForwardSpec:
         fields = ("remote_port", "local_port", "target_host")
         require_fields(data, fields, "forward", ForwardConfigurationError)
         local_port = data["local_port"]
-        target_host = data["target_host"]
-        if not isinstance(target_host, str):
-            msg = "target_host must be a string"
-            raise ForwardConfigurationError(msg)
         return cls(
             remote_port=_validate_port("remote_port", data["remote_port"]),
             local_port=None if local_port is None else _validate_port("local_port", local_port),
-            target_host=target_host,
+            target_host=string_field(data, "target_host", ForwardConfigurationError),
         )
 
 
@@ -312,17 +308,13 @@ class ResolvedForward:
         require_fields(data, fields, "resolved forward", ForwardConfigurationError)
         spec_data = _recorded_spec(data, "forward")
         control_path, resource_state = _recorded_tunnel(data)
-        connect_host = data["connect_host"]
-        if connect_host is not None and not isinstance(connect_host, str):
-            msg = "connect_host must be a string or null"
-            raise ForwardConfigurationError(msg)
         connect_port = data["connect_port"]
         return cls(
             spec=ForwardSpec.from_dict(spec_data),
             local_port=_validate_port("local_port", data["local_port"]),
             control_path=control_path,
             state=resource_state,
-            connect_host=connect_host,
+            connect_host=optional_string_field(data, "connect_host", ForwardConfigurationError),
             connect_port=(
                 None if connect_port is None else _validate_port("connect_port", connect_port)
             ),
@@ -385,14 +377,10 @@ class ReverseForwardSpec:
         fields = ("local_port", "remote_port", "local_host")
         require_fields(data, fields, "reverse forward", ForwardConfigurationError)
         remote_port = data["remote_port"]
-        local_host = data["local_host"]
-        if not isinstance(local_host, str):
-            msg = "local_host must be a string"
-            raise ForwardConfigurationError(msg)
         return cls(
             local_port=_validate_port("local_port", data["local_port"]),
             remote_port=None if remote_port is None else _validate_port("remote_port", remote_port),
-            local_host=local_host,
+            local_host=string_field(data, "local_host", ForwardConfigurationError),
         )
 
 
@@ -403,7 +391,7 @@ class ResolvedReverseForward:
     A session on the local machine reaches the caller's ports already, so it owns no tunnel,
     its `control_path` is empty, and it reaches the port at the spec's own address. A
     session on a remote host owns one SSH master per reverse forward, named by that path,
-    which opens `remote_host:remote_port` on the session's host.
+    which opens `listen_host:remote_port` on the session's host.
 
     Attributes:
         spec: The specification that the caller asked for.
@@ -411,8 +399,8 @@ class ResolvedReverseForward:
             session's host has chosen one.
         control_path: The control socket of the SSH master carrying it, empty when none.
         state: How far acquisition of the reverse forward got.
-        remote_host: The address the session reaches the caller's port at, which the tunnel listens
-            on.
+        remote_host: The address the session reaches the caller's port at. The tunnel listens on it,
+            unless it is `DOCKER_HOST_NAME`.
     """
 
     spec: ReverseForwardSpec
@@ -433,8 +421,17 @@ class ResolvedReverseForward:
         _validate_host("remote_host", self.remote_host)
         if self.tunnelled:
             # Only a tunnel listens; a local session's address is the caller's own.
-            validate_listen_address(self.remote_host)
+            validate_listen_address(self.listen_host)
         object.__setattr__(self, "state", ResourceState(self.state))
+
+    @property
+    def listen_host(self) -> str:
+        """The address the tunnel listens on, on the session's host.
+
+        Returns:
+            The loopback address for `DOCKER_HOST_NAME`, and otherwise `remote_host`.
+        """
+        return DEFAULT_TARGET_HOST if self.remote_host == DOCKER_HOST_NAME else self.remote_host
 
     @property
     def local_port(self) -> int:
@@ -497,14 +494,10 @@ class ResolvedReverseForward:
         spec_data = _recorded_spec(data, "reverse forward")
         control_path, resource_state = _recorded_tunnel(data)
         remote_port = data["remote_port"]
-        remote_host = data["remote_host"]
-        if not isinstance(remote_host, str):
-            msg = "remote_host must be a string"
-            raise ForwardConfigurationError(msg)
         return cls(
             spec=ReverseForwardSpec.from_dict(spec_data),
             remote_port=None if remote_port is None else _validate_port("remote_port", remote_port),
             control_path=control_path,
             state=resource_state,
-            remote_host=remote_host,
+            remote_host=string_field(data, "remote_host", ForwardConfigurationError),
         )

@@ -10,6 +10,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- macOS, for the caller and for the session host: tmux and dtach sessions, jobs, SSH, forwards, and
+  SSHFS mounts with FUSE-T, which need `allow_other`. Docker on macOS has limits and is not in the
+  regular tests. See [Requirements](docs/requirements.md#supported-platforms).
 - `diavlos-cli push` and `pull`, which copy files and directories to and from a session. See
   [File copies](docs/cli.md#file-copies).
 - `diavlos-cli forward`, `reverse-forward`, `forwards`, `remove-forward`, and
@@ -34,8 +37,26 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
+### Changed
+
+- A Docker daemon that runs containers in a virtual machine, on any system, is recognized by its
+  kernel. Creation with SSHFS mounts, and a forward that is added later, then fail with a clear error.
+- A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.
+- A Docker host without `ss` can have reverse forwards if it has `netstat`.
+- SSH control sockets are in `/tmp` if the path of the temporary directory is too long for them.
+
 ### Fixed
 
+- A look at a job keeps the host from deleting its files from `/tmp`. If they are deleted, `cancel()`
+  raises `SessionExecutionError`. Before, it could report success for a job that kept running.
+- An `SSHTransport` makes its directory for control sockets again if the host deleted it. Before,
+  each later command failed. A recorded forward does the same when it is restored.
+- `SSHTransport.close()` and forwards do not use a control socket whose directory is not private any
+  more. Before, another user who made a deleted directory again could make `close()` wait forever. A
+  directory of another user also no longer blocks the cleanup of a session.
+- Code in a session can no longer make `list_jobs()` and the calls of a job wait forever, or return
+  very much data, by replacing a file of a job with a FIFO or a large file.
+- Cleanup removes a container by its recorded ID only if the container has the label of the session.
 - A forward that cannot be restored no longer blocks its session. `get_session()` logs a warning
   instead of raising `ForwardSetupError`, restores the other forwards, and lets you remove the broken
   one. See [Tunnels, rebuilds, and release](docs/forwards.md#tunnels-rebuilds-and-release).

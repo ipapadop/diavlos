@@ -178,6 +178,8 @@ async def test_mounts_example_mounts_and_unmounts(
 ) -> None:
     config = sshfs_environment.config
     options = support.connection_options(config)
+    if "allow_other" in config.options:
+        options += ["--allow-other"]
 
     await run_example(
         monkeypatch,

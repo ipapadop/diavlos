@@ -5,13 +5,14 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from diavlos import ForwardSpec
 from diavlos.exceptions import ForwardSetupError, TransportError
-from diavlos.forward import ForwardManager
+from diavlos.forward import ForwardHealth, ForwardManager
 from diavlos.registry import SessionRegistry
 from diavlos.session import Session, SessionFactory, TmuxSession
 from diavlos.session_type import SessionType
@@ -49,7 +50,7 @@ async def test_forwarded_port_is_reachable(
     assert forward.spec.remote_port == remote_port
     assert forward.tunnelled is True
 
-    await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
+    await session.run_cmd(support.http_server(remote_port))
     await waiting.wait_until(
         lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
@@ -92,7 +93,7 @@ async def test_dead_tunnel_is_restored(
     )
     assert isinstance(session, TmuxSession)
     forward = session.forwards[0]
-    await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
+    await session.run_cmd(support.http_server(remote_port))
     await waiting.wait_until(
         lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
@@ -115,6 +116,27 @@ async def test_dead_tunnel_is_restored(
         timeout=15.0,
     )
     await rebuilt.terminate()
+
+
+async def test_tunnel_is_restored_without_its_directory(
+    ssh_tmux_transport: SSHTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart of the caller can delete the directory of the control sockets."""
+    # The path of `tmp_path` is too long for a socket.
+    with tempfile.TemporaryDirectory(dir="/tmp") as runtime_dir:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime_dir)
+        manager = ForwardManager(ssh_tmux_transport.host, tmux_registry(), "h")
+        [forward] = await manager.start(
+            manager.resolve([ForwardSpec(remote_port=support.free_port())])
+        )
+        support.close_master(forward.control_path, ssh_tmux_transport.host)
+        shutil.rmtree(Path(forward.control_path).parent)
+
+        restored = await manager.reconcile()
+        try:
+            assert await manager.health_all(restored) == [ForwardHealth.HEALTHY]
+        finally:
+            await manager.release_all()
 
 
 async def test_taken_port_does_not_block_session(
@@ -203,8 +225,8 @@ async def test_concurrent_connections(
     )
     assert isinstance(session, TmuxSession)
     forward = session.forwards[0]
-    # http.server handles each connection on its own thread, so held connections do not queue.
-    await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
+    # The server handles each connection on its own thread, so held connections do not queue.
+    await session.run_cmd(support.http_server(remote_port))
     await waiting.wait_until(
         lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",
@@ -260,7 +282,7 @@ async def test_add_remove_while_running(
         workspace=workspace,
     )
     assert isinstance(session, TmuxSession)
-    await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
+    await session.run_cmd(support.http_server(remote_port))
 
     forward = (await session.add_forwards([ForwardSpec(remote_port=remote_port)]))[0]
     await waiting.wait_until(
@@ -301,7 +323,7 @@ async def test_ignores_ssh_config_forwards(
     assert isinstance(session, TmuxSession)
     support.add_finalizer(request, session.terminate)
     forward = session.forwards[0]
-    await session.run_cmd(f"python3 -m http.server {remote_port} --bind 127.0.0.1")
+    await session.run_cmd(support.http_server(remote_port))
     await waiting.wait_until(
         lambda: f"served-{session_name}" in support.fetch(forward.local_port),
         description="the forwarded port answering",

@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 import posixpath
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from diavlos.exceptions import SessionExecutionError
-
-_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 PARTIAL_OUTPUT_BYTES = 64 * 1024
 """Longest end of each output stream that a timed-out command reports."""
@@ -28,7 +25,7 @@ def validate_command_scope(cwd: str | None, env: Mapping[str, str] | None) -> No
         msg = f"cwd must be an absolute path: {cwd!r}"
         raise ValueError(msg)
     for name in env or ():
-        if not _VARIABLE_NAME.fullmatch(name):
+        if not (name.isascii() and name.isidentifier()):
             msg = f"env has an invalid variable name: {name!r}"
             raise ValueError(msg)
 

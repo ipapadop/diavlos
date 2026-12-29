@@ -10,14 +10,21 @@ from typing import Any
 import docker
 
 from diavlos.concurrency import call_in_thread
-from diavlos.exceptions import ForwardConfigurationError, ForwardSetupError, TransportError
+from diavlos.exceptions import (
+    DiavlosError,
+    ForwardConfigurationError,
+    ForwardSetupError,
+    TransportError,
+)
 from diavlos.forward.models import (
     DEFAULT_TARGET_HOST,
+    DOCKER_HOST_NAME,
     ForwardSpec,
     ResolvedForward,
     ResolvedReverseForward,
     validate_listen_address,
 )
+from diavlos.host_fallbacks import has_program
 from diavlos.transport import Transport
 
 from .docker_errors import daemon_errors
@@ -37,15 +44,21 @@ class ContainerNetwork:
     container runs reaches the container's own address, because a running container can't
     publish another port.
 
+    Docker can run containers in a virtual machine, as it does on macOS. Their addresses and
+    gateways are then not on the Docker host, and a container reaches the loopback of the host by
+    the name `DOCKER_HOST_NAME`.
+
     Attributes:
         client: The Docker SDK client.
         container_id: The container to inspect.
         host: The host string, such as `user@address`, or `None` for the local daemon.
+        transport: The transport reaching the Docker host.
     """
 
     client: docker.DockerClient
     container_id: str
     host: str | None
+    transport: Transport
 
     async def gateway(self) -> str:
         """Return the gateway address of the container's first network that has one.
@@ -100,11 +113,19 @@ class ContainerNetwork:
         Raises:
             ForwardConfigurationError: If a forward names a `target_host`.
             ForwardSetupError: If the container is local, since no tunnel runs to it, or it can't be
-                inspected or has no address on a network.
+                inspected, has no address on a network, or runs in a virtual machine.
         """
         validate_forward_targets([forward.spec for forward in forwards])
         if self.host is None:
             msg = "A local Docker session's forwards must be declared when it is created"
+            raise ForwardSetupError(msg)
+        # Even with a route to that address, another machine can have it, as over a VPN.
+        if forwards and await self._in_virtual_machine():
+            msg = (
+                "Docker runs containers in a virtual machine, whose addresses its host can't "
+                "reach, so a forward can't be added to a running one; declare it when the session "
+                "is created"
+            )
             raise ForwardSetupError(msg)
         attrs = await self._inspect()
         return [_at_container_address(forward, attrs) for forward in forwards]
@@ -126,8 +147,8 @@ class ContainerNetwork:
         """
         if not forwards:
             return []
-        at_gateway = await self.reverse_retarget()
-        return [at_gateway(forward) for forward in forwards]
+        host = DOCKER_HOST_NAME if await self._in_virtual_machine() else await self.gateway()
+        return [replace(forward, remote_host=host) for forward in forwards]
 
     async def retarget(self) -> Callable[[ResolvedForward], ResolvedForward]:
         """Inspect the container once and return how to point its forwards at it now.
@@ -144,14 +165,22 @@ class ContainerNetwork:
         """Inspect the container once and return how to point its reverse forwards at it now.
 
         Returns:
-            A function that makes a reverse forward listen on the container's gateway.
+            A function that makes a reverse forward listen on the gateway of the container.
 
         Raises:
             ForwardSetupError: If the container can't be inspected, or has no gateway that a reverse
                 forward can listen on.
         """
-        gateway = await self.gateway()
-        return lambda forward: replace(forward, remote_host=gateway)
+        host = await self.gateway()
+        return lambda forward: replace(forward, remote_host=host)
+
+    async def _in_virtual_machine(self) -> bool:
+        """Return whether the container runs in a virtual machine of the Docker host.
+
+        Raises:
+            ForwardSetupError: If the daemon or its host can't be asked.
+        """
+        return await runs_in_virtual_machine(self.client, self.transport, ForwardSetupError)
 
     async def _inspect(self) -> dict[str, Any]:
         """Inspect the container, whose published ports and addresses change on restart.
@@ -169,6 +198,36 @@ class ContainerNetwork:
                 return self.client.containers.get(self.container_id).attrs
 
         return await call_in_thread(inspect)
+
+
+async def runs_in_virtual_machine(
+    client: docker.DockerClient, transport: Transport, error: type[DiavlosError]
+) -> bool:
+    """Return whether a Docker daemon runs containers on another kernel than that of its host.
+
+    Docker does that on macOS, and Docker Desktop also on Linux. The containers then don't see what
+    is mounted on the host, and their network isn't on the host.
+
+    Args:
+        client: The Docker SDK client.
+        transport: The transport reaching the Docker host.
+        error: The exception type to raise.
+
+    Raises:
+        DiavlosError: If the daemon or its host can't be asked; an instance of `error`.
+    """
+
+    def kernel() -> object:
+        with daemon_errors(error, "Could not inspect the Docker daemon"):
+            return client.version().get("KernelVersion")
+
+    try:
+        output = await transport.run("uname -r")
+    except TransportError as exc:
+        msg = "Could not inspect the Docker host"
+        raise error(msg) from exc
+    # The startup files of the shell can print other lines.
+    return await call_in_thread(kernel) not in output.splitlines()
 
 
 def bind_declared(forwards: Sequence[ResolvedForward], *, local: bool) -> list[ResolvedForward]:
@@ -320,13 +379,14 @@ def published_ports(
 async def require_gateway_listener(
     transport: Transport, forward: ResolvedReverseForward, *, ss_executable: str
 ) -> None:
-    """Confirm a reverse forward listens on the container's gateway, and only there.
+    """Confirm a reverse forward listens where the container reaches its host, and only there.
 
     sshd can ignore the requested address and still report success. Under
     `GatewayPorts no`, it binds a remote forward to loopback, which the container can't
     reach. Under `GatewayPorts yes`, it binds the forward to every interface, which exposes
     a port of the caller's machine to the Docker host's whole network. This function
-    therefore checks the Docker host's listeners.
+    therefore checks the Docker host's listeners. On a host without `ss`, such as a Mac, `netstat`
+    lists them.
 
     Args:
         transport: The transport reaching the Docker host.
@@ -338,28 +398,43 @@ async def require_gateway_listener(
             gateway alone.
     """
     port = forward.remote_port
-    command = shlex.join([ss_executable, "-ltnH", f"sport = :{port}"])
+    listeners = shlex.join([ss_executable, "-ltnH", f"sport = :{port}"])
+    command = f"if {has_program(ss_executable)}; then {listeners}; else netstat -an; fi"
     try:
         output = await transport.run(command)
     except TransportError as exc:
         msg = f"Could not list the Docker host's listeners on port {port}"
         raise ForwardSetupError(msg) from exc
-    local_address = 3  # column after the state and the two queue lengths
-    # ss brackets an IPv6 address, as in `[fd00::1]:40621`.
-    addresses = {
-        fields[local_address].rsplit(":", 1)[0].removeprefix("[").removesuffix("]")
-        for fields in (line.split() for line in output.splitlines())
-        if len(fields) > local_address
-    }
-    if addresses == {forward.remote_host}:
+    addresses = _listeners(output, port)
+    if addresses == {forward.listen_host}:
         return
     listening = ", ".join(sorted(addresses)) or "no address"
     msg = (
-        f"Remote port {port} listens on {listening}, not only on {forward.remote_host} where "
+        f"Remote port {port} listens on {listening}, not only on {forward.listen_host} where "
         "the container reaches its host; set `GatewayPorts clientspecified` in the Docker "
         "host's sshd_config"
     )
     raise ForwardSetupError(msg)
+
+
+def _listeners(output: str, port: int | None) -> set[str]:
+    """Return the addresses that listen on a port, from the output of `ss` or `netstat`.
+
+    Both print the state `LISTEN` and have the local address in the fourth column, such as
+    `172.17.0.1:40621`, `[fd00::1]:40621`, `:::40621`, or on macOS `127.0.0.1.40621`.
+
+    Args:
+        output: The output, which can have a header and other sockets.
+        port: The port.
+    """
+    sockets = (line.split() for line in output.splitlines())
+    addresses = (fields[3] for fields in sockets if "LISTEN" in fields)
+    endings = (f":{port}", f".{port}")
+    return {
+        address[: -len(endings[0])].removeprefix("[").removesuffix("]")
+        for address in addresses
+        if address.endswith(endings)
+    }
 
 
 def _at_published_port(forward: ResolvedForward, attrs: dict[str, Any]) -> ResolvedForward:

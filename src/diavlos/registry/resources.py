@@ -140,6 +140,71 @@ def parse_records(
     return members
 
 
+def string_field(data: Mapping[str, object], field: str, error_type: type[DiavlosError]) -> str:
+    """Return a field of a serialized value that must hold a string.
+
+    Args:
+        data: The serialized value, which has the field.
+        field: The name of the field.
+        error_type: The exception to raise.
+
+    Returns:
+        The string.
+
+    Raises:
+        DiavlosError: If the field holds anything else; an instance of `error_type`.
+    """
+    value = data[field]
+    if not isinstance(value, str):
+        msg = f"{field} must be a string"
+        raise error_type(msg)
+    return value
+
+
+def optional_string_field(
+    data: Mapping[str, object], field: str, error_type: type[DiavlosError]
+) -> str | None:
+    """Return a field of a serialized value that must hold a string or null.
+
+    Args:
+        data: The serialized value, which has the field.
+        field: The name of the field.
+        error_type: The exception to raise.
+
+    Returns:
+        The string, or `None` for null.
+
+    Raises:
+        DiavlosError: If the field holds anything else; an instance of `error_type`.
+    """
+    value = data[field]
+    if value is not None and not isinstance(value, str):
+        msg = f"{field} must be a string or null"
+        raise error_type(msg)
+    return value
+
+
+def state_field(data: Mapping[str, object], error_type: type[DiavlosError]) -> ResourceState:
+    """Return the acquisition state of a serialized resource, from its field `state`.
+
+    Args:
+        data: The serialized resource, which has the field.
+        error_type: The exception to raise.
+
+    Returns:
+        The state.
+
+    Raises:
+        DiavlosError: If the field holds no such state; an instance of `error_type`.
+    """
+    state = string_field(data, "state", error_type)
+    try:
+        return ResourceState(state)
+    except ValueError as exc:
+        msg = f"state must be a valid resource state: {state!r}"
+        raise error_type(msg) from exc
+
+
 def require_fields(
     data: Mapping[str, object],
     fields: Iterable[str],

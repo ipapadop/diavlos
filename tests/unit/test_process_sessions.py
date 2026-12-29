@@ -22,6 +22,7 @@ from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
+from tests.processes import linux_commands
 from tests.waiting import wait_until
 
 _TMUX_DATA = {
@@ -56,6 +57,7 @@ def stubborn() -> Generator[subprocess.Popen[str]]:
     process.wait()
 
 
+@linux_commands
 async def test_sigkill_survivor_is_reported(
     monkeypatch: pytest.MonkeyPatch, stubborn: subprocess.Popen[str]
 ) -> None:
@@ -84,6 +86,7 @@ async def test_sigkill_after_stop_timeout(
     assert stubborn.wait(5) == -signal.SIGKILL
 
 
+@linux_commands
 async def test_failing_signal_program(monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing `pkill` must not read as "no process is left"."""
     monkeypatch.setattr(TmuxRuntime, "pkill_executable", "/nonexistent/pkill")
@@ -233,6 +236,7 @@ async def test_recorded_session_while_running(
     await wait_until(ended, description="the recorded session to end")
 
 
+@linux_commands
 async def test_missing_proc_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

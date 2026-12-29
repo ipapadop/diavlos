@@ -265,6 +265,11 @@ What happens to the commands depends on the session:
 In tmux, the terminal drops everything that waits for the shell. If another task or process sends a
 command at that same moment, the terminal can drop it too. Give such a command a `timeout`.
 
+If the shell of a tmux session is a bash older than 4.0, such as `/bin/bash` on macOS, an interrupt
+stops only the program that is running. The shell then goes on with the rest of the command, unless
+the program ran in a loop. To avoid this, give the command a `cwd` or `env`, so that it runs in a
+subshell, which ends as a whole.
+
 If you create a dtach session with a `shell` other than bash, an interrupt leaves only the function
 or sourced script that is running. The caller of that function in your command then goes on. To
 avoid this, give the command a `cwd` or `env`, so that it runs in a subshell, which ends as a whole.
@@ -368,6 +373,12 @@ job. Its input is empty.
 - If the disk of the session is full when a job ends, the exit code is lost, and the job is `LOST`.
   You can still read its output and remove it. A job that starts on a full disk does not run, and is
   `LOST` too.
+- The files of a job are in `/tmp`, where the host can delete files that nobody used for some days:
+  macOS after three, and systemd after ten by default. Each call of `status()`, `wait()`,
+  `stream()`, `get_job()`, or `list_jobs()` counts as use, so look at a long job at least every two
+  days. If the files are gone, the job keeps running, but its methods raise `SessionExecutionError`,
+  and `get_job()` and `list_jobs()` do not find it. The same applies if a program in the session
+  replaced a file of the job, for example with a FIFO.
 - If a tmux or dtach session ends without `terminate()`, a job can keep running, but no session is
   left to read it.
 - If the shell of the session cannot give a job a process group of its own, `cancel()` raises
@@ -585,7 +596,8 @@ There are two exceptions:
 - After `kill_children=False`, a retry by handle leaves the processes running too.
 
 If the processes cannot be killed, every retry fails. This occurs, for example, if the host has no
-`pkill` or no Linux `/proc`. To give up the processes, do one of these:
+`pkill` or no [process information](requirements.md#process-information). To give up the processes,
+do one of these:
 
 - Pass `kill_children=False` to `terminate_session()` or `cleanup_session()`.
 - Pass `--keep-children` to [`diavlos-cli terminate`](cli.md#commands).

@@ -57,6 +57,13 @@ Code that runs as the session user can change the files and the shell that repor
 output. It can therefore report success for a command that failed or never ran. If you do not trust
 that code, do not rely on a result from its session. Check the result from outside the session.
 
+#### A session can make a call wait or return much output
+
+A call to a session ends when the session answers, and its output has no size limit. Code that runs
+as the session user can delay the answer, for example if it changes the programs of a container.
+Diavlos ignores a job whose files were replaced, but code can still replace a file between the check
+and its use. If you do not trust that code, limit each call with `asyncio.timeout()`.
+
 #### Forwards accept every connection that reaches them
 
 Diavlos adds no authentication to a forward or a reverse forward. These users and containers can
@@ -101,6 +108,15 @@ runs.
 Diavlos refuses such a root. `exec_cmd()`, copies, and new mounts fail and do not write into it.
 Termination leaves it alone.
 
+#### Another local user can block forwards of the caller
+
+If `XDG_RUNTIME_DIR` is not set, SSH control sockets are in `diavlos-ssh-<user ID>` below the
+temporary directory, or below `/tmp` if its path is too long, as on a Mac. Another local user of the caller can make that
+directory first. Diavlos does not use such a directory. It then cannot open forwards and reverse
+forwards to a remote session, and opens an SSH connection for each command. No other user can use a
+connection of yours. To prevent this, set `XDG_RUNTIME_DIR` to a directory that only you can access,
+with a short path.
+
 #### A tmux tag does not prove who set it
 
 A tmux session carries its handle in the user option `@diavlos-handle`. Diavlos acts only on a
@@ -123,7 +139,8 @@ only which mount Diavlos made. Two risks follow:
   unmount the mount of another user.
 - **A mount between the check and the unmount.** The check and the unmount are two programs in one
   shell command. A mount placed at the path between them is unmounted instead. fusermount unmounts
-  only a FUSE mount of the session user.
+  only a FUSE mount of the session user. On a Mac, `umount` has no such limit: it unmounts any mount
+  that the session user can unmount, and for root that is every mount.
 
 The risk depends on the mount point:
 
@@ -134,6 +151,14 @@ The risk depends on the mount point:
 | Late mount of a Docker session | Yes | Its point is `<session root>/mounts/late/<target name>`. The container sees the mount by that name, and a later mount at the same target reuses the point. Only a process of the session user can place a mount there. The container cannot, because it sees the directory that holds the point read-only, unless its options let it mount file systems, as `privileged` does. |
 
 See [Mount identity](docs/sshfs-mounts.md#mount-identity).
+
+#### Every user of a Mac can read an SSHFS mount there
+
+FUSE-T serves a mount on macOS over NFS on the loopback and does not check the user. Every local
+user of the Mac can read the files of the caller through the mount, and write to them if it is
+read-write. This includes files that only their owner can read. Diavlos refuses such a mount unless
+the configuration accepts it with `allow_other`. See [macOS session
+hosts](docs/sshfs-mounts.md#macos-session-hosts).
 
 #### An interactive attach applies the caller's ssh_config
 

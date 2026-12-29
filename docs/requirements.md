@@ -7,8 +7,17 @@ versions that the tests ran with.
 
 ## Supported platforms
 
-Diavlos requires Python 3.11 or newer and runs on Linux. macOS is untested. Windows is not
-supported, because the transports and sessions run POSIX tools such as `ssh`, `tmux`, and `dtach`.
+Diavlos requires Python 3.11 or newer. The caller and the session host can each run Linux or macOS:
+
+| Feature | Linux | macOS |
+|---|---|---|
+| tmux and dtach sessions, jobs, SSH, and forwards | Yes | Yes |
+| Docker sessions | Yes, with limits if Docker [runs containers in a virtual machine](#docker-in-a-virtual-machine) | With the same limits, and not in the regular tests |
+| SSHFS mounts for tmux and dtach sessions, by session host | Yes | Yes, with FUSE-T |
+| SSHFS mounts for Docker sessions, by session host | Yes, unless Docker runs containers in a virtual machine | No |
+
+Windows is not supported, because the transports and sessions run POSIX tools such as `ssh`, `tmux`,
+and `dtach`.
 
 ## Required programs
 
@@ -19,15 +28,56 @@ programs of the features that use it.
 | Feature | Caller | Session host |
 |---|---|---|
 | `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`) | `sshd` with the SFTP subsystem |
-| Jobs | | `base64`, `find`, and Linux `/proc`. For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
-| tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and Linux `/proc` |
-| dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and Linux `/proc` |
+| Jobs | | `base64`, `find`, and [process information](#process-information). For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
+| tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
+| dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and [process information](#process-information) |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
-| Reverse forwards into Docker sessions | | `ss`, and `GatewayPorts clientspecified` in the configuration of `sshd` |
+| Reverse forwards into Docker sessions | | `ss` or `netstat`. Also `GatewayPorts clientspecified` in the configuration of `sshd`, unless Docker [runs containers in a virtual machine](forwards.md#reverse-forwards-of-a-remote-docker-session) |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |
 
 If a program is not on `PATH`, set its path as [Executables](configuration.md#executables)
 describes.
+
+### Process information
+
+Diavlos identifies a process by its start time and its POSIX session, so that it never signals
+another process that has the same ID. It reads them from `/proc`, and on macOS, which has none, with
+`/usr/bin/perl`. On a host that offers neither, the command of a job does not run, and Diavlos reports an
+error instead of killing the processes that a session leaves.
+
+On macOS, only root can read the start of another user's process by the clock that never changes. If
+only such processes are left of a session, as from `sudo`, a retry of its cleanup fails until they
+end.
+
+### macOS session hosts
+
+macOS includes every program that the table names, except these:
+
+- `tmux` and `dtach`. Install them, for example with Homebrew.
+- `timeout`, `ss`, and `findmnt`. Diavlos has [replacements](configuration.md#common-utilities).
+- `sshfs`. Install [FUSE-T](sshfs-mounts.md#macos-session-hosts).
+
+A command over SSH does not read the login profile, which is where Homebrew extends `PATH`. If
+Diavlos does not find `tmux` or `dtach`, do one of these on the session host or in your program:
+
+- Extend `PATH` in `~/.zshenv`, or in `~/.bashrc` if the login shell is bash.
+- Set the [path of the program](configuration.md#executables), such as `/opt/homebrew/bin/tmux`.
+
+### Docker in a virtual machine
+
+Docker on macOS runs containers in a Linux virtual machine. The regular tests [do not cover
+it](integration-testing.md). The Docker integration tests that need no
+SSHFS ran separately, with Python 3.12 and Colima on macOS 15 (Intel): 24 passed, and one that does not
+apply to macOS was skipped.
+
+These limits apply to every Docker host that runs containers in a virtual machine. Diavlos recognizes
+one by comparing the kernel that Docker reports with the kernel of the host. Docker Desktop on Linux
+is probably one too, but was not tested.
+
+- Declare each forward when you create the session, because you cannot [add one
+  later](forwards.md#docker-sessions).
+- A Docker session cannot have [SSHFS mounts](sshfs-mounts.md#macos-session-hosts).
+- A reverse forward has [another address](forwards.md#reverse-forwards-of-a-remote-docker-session).
 
 ### Remote Docker hosts
 
@@ -40,12 +90,18 @@ python -m pip install "diavlos[docker-ssh]"
 
 ## What has been tested
 
-Except where a result names another system, the results in this section are from one machine. A
+Except where a result names another system, the results in this section are from one Linux machine. A
 version that is not in the tables can work, but no test ran with it.
 
 ### Test suites
 
 - The unit suite passed on Linux with Python 3.11.15, 3.12.14, 3.13.15, and 3.14.4.
+- On macOS 26 (arm64), the unit suite passed with Python 3.11 and 3.14, and the integration tests
+  that do not need Docker passed with Python 3.12. These ran on a GitHub-hosted runner, with OpenSSH
+  10.5p1, tmux 3.8a, dtach 0.9, and FUSE-T 1.2.9. The unit tests of Linux commands skip themselves
+  there.
+- On macOS 15 (Intel), the unit suite and the integration tests that need neither Docker nor SSHFS
+  passed once with Python 3.12.
 - The integration suite passed, with no test skipped, with Python 3.14.4 on Ubuntu 26.04 (Linux
   7.0). This suite uses real sessions, daemons, and network connections. The SSH host was
   `localhost` in each test.
@@ -105,13 +161,19 @@ The unit suite tests manifest sync and `reconcile()`. The integration suite runs
 
 - An SSH host on another physical machine, over a real network.
 - An OpenSSH server older than 9.6.
-- macOS.
+- macOS outside the hosted runners of GitHub, such as on a personal Mac.
+- Docker sessions with Docker Desktop, or with macOS on arm64.
+- SSHFS mounts of the directories of a macOS caller onto Linux. The tests on macOS mount from macOS
+  onto macOS.
+- SSHFS mounts with macFUSE, or on macOS with an Intel processor.
+- Versions of macOS older than 15.
 
 ### Continuous integration
 
 The workflows in [`.github/workflows/`](../.github/workflows/) run the unit suite on Python 3.11 to
-3.14. They run the integration tests, with SSH and SSHFS, on Python 3.12. In these tests, the runner
-is also the remote host.
+3.14 on Linux, and on Python 3.14 on macOS. They run the integration tests on Python 3.12:
+all of them on Linux, and those that do not need Docker on macOS. In these tests, the
+runner is also the remote host.
 
 ## Related pages
 

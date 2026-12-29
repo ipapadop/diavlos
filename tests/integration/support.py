@@ -23,7 +23,7 @@ from diavlos.exceptions import (
     SessionExecutionError,
     SessionTimeoutError,
 )
-from diavlos.mount import MountSpec, ResolvedMount, SSHFSConfig
+from diavlos.mount import MountHealth, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.sshfs import SSHFSProvider
 from diavlos.session import Session
 from diavlos.transport import Transport
@@ -60,15 +60,18 @@ def connection_options(config: SSHFSConfig) -> list[str]:
     return options
 
 
-async def check_interrupt(session: Session, workspace: str, *, unwinds: bool = True) -> None:
+async def check_interrupt(
+    session: Session, workspace: str, *, unwinds: bool = True, stops_lists: bool = True
+) -> None:
     """Check that `interrupt()` stops only the command that keeps a shell busy.
 
     `unwinds` is whether the shell can also leave the callers of the function that it is in.
+    `stops_lists` is whether the shell itself, not only a subshell, leaves out the rest of a list.
     """
     after, begun, finish = (f"{workspace}/{name}" for name in ("after", "begun", "finish"))
     job = await session.start_job(f"until [ -e {finish} ]; do sleep 0.1; done; echo survived")
     # With a directory of its own, the command runs in a subshell.
-    for scope in ({}, {"cwd": "/tmp"}):
+    for scope in ({}, {"cwd": "/tmp"}) if stops_lists else ({"cwd": "/tmp"},):
         with pytest.raises(SessionTimeoutError) as raised:
             await session.exec_cmd(
                 f"echo out; echo err >&2; sleep 60; echo x > {after}", timeout=1, **scope
@@ -191,6 +194,13 @@ def probe_gateway_ports(host: str, gateway: str, capability: str) -> None:
         pytest.skip(f"{capability} unavailable: sshd lacks `GatewayPorts clientspecified`")
 
 
+def runs_in_virtual_machine(client: docker.DockerClient, host: str) -> bool:
+    """Return whether Docker runs containers on another kernel than that of its host."""
+    command = ["ssh", "-o", "BatchMode=yes", host, "uname -r"]
+    done = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    return client.version()["KernelVersion"] not in done.stdout.splitlines()
+
+
 def close_master(control_path: str, host: str) -> None:
     """Stop a tunnel's SSH master behind the session's back."""
     subprocess.run(
@@ -250,12 +260,15 @@ def sshfs_config(capability: str) -> SSHFSConfig:
     source_host = os.environ.get("DIAVLOS_TEST_SSHFS_SOURCE_HOST")
     if not source_host:
         pytest.skip(f"{capability} unavailable: DIAVLOS_TEST_SSHFS_SOURCE_HOST is not set")
+    # Without it, as with FUSE-T, every user can read a mount, and Diavlos wants that accepted.
+    has_fusermount = any(map(shutil.which, ("fusermount3", "fusermount")))
     try:
         return SSHFSConfig(
             source_host=source_host,
             port=int(os.environ.get("DIAVLOS_TEST_SSHFS_PORT", "22")),
             identity_file=os.environ.get("DIAVLOS_TEST_SSHFS_IDENTITY_FILE"),
             known_hosts_file=os.environ.get("DIAVLOS_TEST_SSHFS_KNOWN_HOSTS_FILE"),
+            options=() if has_fusermount else ("allow_other",),
         )
     except (MountConfigurationError, ValueError) as exc:
         pytest.skip(f"{capability} unavailable: invalid SSHFS environment: {exc}")
@@ -345,9 +358,7 @@ async def unmount(
     """Unmount a path through the provider, which handles the fusermount fallback."""
     if tag is None:
         sources = (
-            await transport.run(
-                f"findmnt -rn -o SOURCE --mountpoint {shlex.quote(mount_path)} || true"
-            )
+            await transport.run(f"{SSHFSProvider(transport)._source_query(mount_path)} || true")
         ).splitlines()
         if not sources:
             return
@@ -357,12 +368,21 @@ async def unmount(
 
 async def mount_is_present(transport: Transport, mount_path: str) -> bool:
     """Return whether the destination still lists a mount at a path."""
-    provider_output = (
-        await transport.run(
-            f'findmnt -rn --mountpoint {shlex.quote(mount_path)} >/dev/null 2>&1; printf "%s" "$?"'
-        )
-    ).strip()
-    return provider_output == "0"
+    return await SSHFSProvider(transport).health(mount_path) is not MountHealth.ABSENT
+
+
+def http_server(port: int) -> str:
+    """Render serving the current directory over HTTP, with a thread for each connection.
+
+    `python3 -m http.server` first looks up the name of its address, which can take longer on macOS
+    than a test waits.
+    """
+    script = (
+        "import http.server as h, socketserver as s; "
+        "s.ThreadingTCPServer.allow_reuse_address = True; "
+        f's.ThreadingTCPServer(("127.0.0.1", {port}), h.SimpleHTTPRequestHandler).serve_forever()'
+    )
+    return f"python3 -c {shlex.quote(script)}"
 
 
 def fetch(port: int) -> str:

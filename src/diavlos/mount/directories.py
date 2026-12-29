@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import ClassVar
 
 from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.private_directory import private_root_command
 from diavlos.session_root import session_root_path
 from diavlos.transport import Transport
@@ -58,6 +59,7 @@ class MountDirectories:
             TransportError: If the inspection fails or exceeds its time limit.
         """
         command = (
+            f"{timeout_fallback('timeout')}"
             f"timeout {self._PROBE_TIMEOUT_SECONDS} sh -c {shlex.quote(self._state_command(path))}"
         )
         output = (await self.transport.run(command)).strip()

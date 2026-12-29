@@ -31,7 +31,7 @@ These examples need no other host and no input.
 | [`files.py`](files.py) | File copies in both directions, a manifest, and the failures of a manifest | `tmux` |
 | [`parallel.py`](parallel.py) | Several sessions at the same time | `tmux` |
 | [`container.py`](container.py) | The environment, directory, user, and limits of a container | A Docker daemon and the `docker` CLI |
-| [`custom_backend.py`](custom_backend.py) | A session type of your own | `pgrep`, `timeout`, and Linux `/proc` |
+| [`custom_backend.py`](custom_backend.py) | A session type of your own | `pgrep`, and `timeout` on Linux |
 
 Run `registry.py` two times:
 

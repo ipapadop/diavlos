@@ -22,7 +22,7 @@ uvx pre-commit install
 
 ## Checks
 
-Every change must pass these checks. The `quality` workflow runs them too:
+Every change must pass these checks. The `linux` workflow runs them too:
 
 ```shell
 uv run ruff check .
