@@ -511,6 +511,7 @@ or of the lock.
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |
 | `host_fallbacks.py` | Commands that stand in for `/proc`, `timeout`, and `findmnt` on a session host without them, such as macOS. The shell chooses on the host. See [macOS hosts](#macos-hosts). |
+| `local_processes.py` | The process IDs and process arguments of the machine that runs Diavlos, on Linux and macOS. |
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
 | `private_directory.py` | Creates a private directory under a fixed `/tmp` root on the session host. Refuses a root that another user could control. Used for the session root and everything made in it. |
 | `session_root.py` | `SessionRoot`: the private root of a session, its record field, and the names of the subdirectories that each backend keeps in it. |

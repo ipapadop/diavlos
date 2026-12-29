@@ -9,22 +9,10 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
-from pathlib import Path
 from typing import Any, cast
 
 from diavlos.concurrency import settled
-
-if sys.platform == "darwin":
-    import ctypes
-
-    def macos_process_ids() -> list[int]:
-        """Return the ID of every process, or none if the system can't list them."""
-        library = ctypes.CDLL(None)
-        # Room for processes that start between the two calls.
-        pids = (ctypes.c_int * (library.proc_listallpids(None, 0) + 256))()
-        library.proc_listallpids(pids, ctypes.sizeof(pids))
-        return [pid for pid in pids if pid > 0]  # zero where unused, also if the call failed
-
+from diavlos.local_processes import process_ids
 
 HANGUP_SECONDS = 1.0
 
@@ -214,17 +202,10 @@ def _session_members(leader: int) -> set[int]:
         leader: The process ID of the child that leads the session.
     """
     members: set[int] = set()
-    if sys.platform == "darwin":
-        for pid in macos_process_ids():
-            with suppress(OSError):
-                if os.getsid(pid) == leader:
-                    members.add(pid)
-        return members
-    for stat in Path("/proc").glob("[0-9]*/stat"):
+    for pid in process_ids():
         with suppress(OSError):
-            # The session is the fourth field after the name, which can hold parentheses.
-            if int(stat.read_bytes().rpartition(b")")[2].split()[3]) == leader:
-                members.add(int(stat.parent.name))
+            if os.getsid(pid) == leader:
+                members.add(pid)
     return members
 
 

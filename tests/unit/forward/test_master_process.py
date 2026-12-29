@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from diavlos import ForwardSpec, ResolvedForward
+from diavlos import ForwardSpec, ResolvedForward, local_processes
 from diavlos.exceptions import ForwardCleanupError, ForwardSetupError, TransportError
 from diavlos.forward import ForwardManager, master_process
 from diavlos.forward.master_process import end_masters
@@ -94,7 +94,7 @@ async def test_unknown_without_proc(
     path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     """Without `/proc`, a master that still runs can't be told from one that is gone."""
-    monkeypatch.setattr(master_process, "PROC", tmp_path / "none")
+    monkeypatch.setattr(local_processes, "PROC", tmp_path / "none")
 
     assert not await end_masters(path)
 
