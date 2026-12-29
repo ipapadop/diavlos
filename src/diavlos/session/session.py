@@ -47,9 +47,6 @@ from diavlos.transport.releasing import releasing
 
 logger = logging.getLogger(__name__)
 
-INTERRUPT_TIMEOUT_SECONDS = 10.0
-"""Default seconds that an interrupted shell has to become free."""
-
 JOB_LAUNCH_GRACE_SECONDS = SETTLE_SECONDS
 """Seconds that a cancelled `start_job()` still waits for the session to take the job.
 
@@ -73,6 +70,9 @@ class Session(ABC):
 
     DEFAULT_CAPTURE_LINES: ClassVar[int] = 200
     """Trailing lines `capture_output()` returns when the caller names no limit."""
+
+    DEFAULT_INTERRUPT_TIMEOUT: ClassVar[float] = 10
+    """Seconds that `interrupt()` gives the shell when the caller names no limit."""
 
     registry_schema: ClassVar[type]
     runtime_class: ClassVar[type[Runtime]]
@@ -310,7 +310,7 @@ class Session(ABC):
     async def interrupt(
         self,
         *,
-        timeout: float = INTERRUPT_TIMEOUT_SECONDS,  # noqa: ARG002
+        timeout: float = DEFAULT_INTERRUPT_TIMEOUT,  # noqa: ARG002
     ) -> None:
         """Stop the command that keeps the session's shell busy, as Ctrl+C does.
 

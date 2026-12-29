@@ -25,12 +25,10 @@ from diavlos.exceptions import (
 )
 from diavlos.private_directory import private_directory_command
 from diavlos.session.spool import (
-    PARTIAL_OUTPUT_BYTES,
-    drop_command,
-    partial_text,
+    drop_commands,
     run_spooled,
     spool_root,
-    unreported_command,
+    unreported_commands,
 )
 from diavlos.transport import LocalTransport, Transport
 
@@ -246,28 +244,8 @@ async def test_timeout_keeps_spool() -> None:
     assert (raised.value.stdout, raised.value.stderr) == ("", "")
 
 
-@pytest.mark.parametrize(
-    ("output", "expected"),
-    [
-        (b"short \xc3\xa9", "short é"),
-        # Only a full read can start in the middle of a character.
-        (b"\x82\xac" + b"x" * PARTIAL_OUTPUT_BYTES, "x" * PARTIAL_OUTPUT_BYTES),
-        (b"\x82\xac" + b"x" * (PARTIAL_OUTPUT_BYTES - 2), "x" * (PARTIAL_OUTPUT_BYTES - 2)),
-        (b"\xff\xfe", "\ufffd\ufffd"),
-    ],
-    ids=["whole", "longer", "cut-character", "binary"],
-)
-def test_partial_text(output: bytes, expected: str) -> None:
-    assert partial_text(output) == expected
-
-
-async def test_timeout_reports_partial_output(tmp_path: Path, monkeypatch) -> None:
+async def test_timeout_reports_partial_output(local_session_root: Path) -> None:
     """What a real shell wrote before the timeout is on the error, but not in its message."""
-    monkeypatch.setattr("diavlos.session.spool.spool_root", lambda _handle: tmp_path / "exec")
-    monkeypatch.setattr(
-        "diavlos.session.spool.private_directory_command",
-        lambda path, **_options: f"mkdir -p {path}",
-    )
     processes: list[subprocess.Popen[bytes]] = []
 
     async def send(line: str) -> None:
@@ -299,27 +277,26 @@ async def test_dropped_command_is_reported() -> None:
         await run_spooled(transport, transport.send, handle_id="handle", command="queued")
 
 
-async def test_drop_keeps_a_result(tmp_path: Path, monkeypatch) -> None:
+async def test_drop_keeps_a_result(local_session_root: Path) -> None:
     """Only the listed commands that never reported are marked."""
-    monkeypatch.setattr("diavlos.session.spool.spool_root", lambda _handle: tmp_path)
+    spool = Path(f"{local_session_root}handle/exec")
     waiting, ended, later = ("a" * 32, "b" * 32, "c" * 32)
     for name in (waiting, ended, later):
-        (tmp_path / name).mkdir()
-    (tmp_path / ended / "rc").write_text("3")
+        (spool / name).mkdir(parents=True)
+    (spool / "other").mkdir()
+    (spool / ended / "rc").write_text("3")
 
-    listed = (await LocalTransport().run(unreported_command("handle"))).split()
-    await LocalTransport().run(drop_command("handle", [waiting, ended]))
+    listed = await unreported_commands(LocalTransport(), "handle")
+    await drop_commands(LocalTransport(), "handle", [waiting, ended])
 
     assert listed == [waiting, later]
-    assert (tmp_path / waiting / "rc").read_text() == "interrupted"
-    assert (tmp_path / ended / "rc").read_text() == "3"
-    assert list((tmp_path / later).iterdir()) == []
+    assert (spool / waiting / "rc").read_text() == "interrupted"
+    assert (spool / ended / "rc").read_text() == "3"
+    assert list((spool / later).iterdir()) == []
 
 
-async def test_unreported_without_spool(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("diavlos.session.spool.spool_root", lambda _handle: tmp_path / "missing")
-
-    assert await LocalTransport().run(unreported_command("handle")) == ""
+async def test_unreported_without_spool() -> None:
+    assert await unreported_commands(LocalTransport(), "handle") == []
 
 
 async def _blocked_send(_line: str) -> None:

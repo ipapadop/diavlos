@@ -106,17 +106,14 @@ input](sessions.md#commands-that-read-input).
 
 ### Stop a command
 
-If the timeout of `exec` elapses, `diavlos-cli` prints the output so far, up to 64 KiB of each
-stream, and exits with 1. The command still runs. In a tmux or dtach session, the next command waits
-for it. To stop it, interrupt it:
+If the timeout of `exec` elapses, `diavlos-cli` prints the end of the output so far, and exits
+with 1. The command still runs. To stop it in a tmux or dtach session, interrupt it:
 
 ```shell
 diavlos-cli interrupt "$handle"
 ```
 
-The session and its jobs go on. If the command ignores the interrupt, `interrupt` fails after its
-own `--timeout`, which is 10 seconds by default. See [Interrupting a
-command](sessions.md#interrupting-a-command).
+See [Interrupting a command](sessions.md#interrupting-a-command).
 
 ### Jobs
 

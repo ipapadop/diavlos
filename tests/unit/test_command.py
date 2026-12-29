@@ -4,10 +4,10 @@ import shlex
 import pytest
 
 from diavlos import CommandResult
-from diavlos.command import validate_command_scope
+from diavlos.command import PARTIAL_OUTPUT_BYTES, partial_text, validate_command_scope
 from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime import DtachStartCommand, TmuxNewSessionCommand
-from diavlos.runtime.dtach import INTERRUPT_TRAP
+from tests.unit.fakes import dtach_feed
 
 
 def test_tmux_tags_session() -> None:
@@ -22,8 +22,7 @@ def test_tmux_tags_session() -> None:
 def test_dtach_command_render() -> None:
     """Test the rendering of the dtach start command."""
     cmd = DtachStartCommand(socket="/tmp/sock", fifo="/tmp/fifo", shell="/bin/bash")
-    feed = f"{{ echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f /tmp/fifo; }}"
-    inner = f"{feed} | /bin/bash"
+    inner = f"{dtach_feed('/tmp/fifo')} | /bin/bash"
     assert cmd.render() == f"dtach -n /tmp/sock /bin/bash -c {shlex.quote(inner)}"
 
 
@@ -42,7 +41,7 @@ def test_dtach_quotes_values() -> None:
     """A socket, FIFO, or shell path with metacharacters stays one argument."""
     cmd = DtachStartCommand(socket="/tmp/a b.sock", fifo="/tmp/a b.fifo", shell="/bin/ba sh")
 
-    feed = f"{{ echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f '/tmp/a b.fifo'; }}"
+    feed = dtach_feed("'/tmp/a b.fifo'")
     inner = f"{feed} | '/bin/ba sh'"
     assert cmd.render() == f"dtach -n '/tmp/a b.sock' '/bin/ba sh' -c {shlex.quote(inner)}"
 
@@ -100,3 +99,18 @@ def test_variable_names(name: str) -> None:
     with pytest.raises(ValueError, match="invalid variable name") as error:
         validate_command_scope(None, {name: "s3cret"})
     assert "s3cret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"short \xc3\xa9", "short é"),
+        # Only a full read can start in the middle of a character.
+        (b"\x82\xac" + b"x" * PARTIAL_OUTPUT_BYTES, "x" * PARTIAL_OUTPUT_BYTES),
+        (b"\x82\xac" + b"x" * (PARTIAL_OUTPUT_BYTES - 2), "x" * (PARTIAL_OUTPUT_BYTES - 2)),
+        (b"\xff\xfe", "\ufffd\ufffd"),
+    ],
+    ids=["whole", "longer", "cut-character", "binary"],
+)
+def test_partial_text(output: bytes, expected: str) -> None:
+    assert partial_text(output) == expected

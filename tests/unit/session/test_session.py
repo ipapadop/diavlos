@@ -2,7 +2,6 @@
 import asyncio
 import json
 import logging
-import socket
 from pathlib import Path
 from typing import Never, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -25,7 +24,7 @@ from diavlos.session.session import Session
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.unit.fakes import registry_mock, tmux_data
-from tests.unit.session.fakes import spooling_transport
+from tests.unit.session.fakes import exec_client, spooling_transport
 
 
 class MockSession(Session):
@@ -462,12 +461,8 @@ def _backend_session(backend: str) -> Session:
         return TmuxSession(spooling_transport(), session_name="s", workspace="/w", **fields)
     if backend == "dtach":
         return DtachSession(spooling_transport(), workspace="/w", **fields)
-    client = MagicMock()
+    client = exec_client(0)
     client.containers.get.return_value.exec_run.return_value = (0, b"")
-    connection, daemon = socket.socketpair()
-    daemon.close()
-    client.api.exec_start.return_value = connection
-    client.api.exec_inspect.return_value = {"ExitCode": 0}
     return DockerSession(
         MagicMock(spec=Transport), container_id="c", image="alpine", docker_client=client, **fields
     )

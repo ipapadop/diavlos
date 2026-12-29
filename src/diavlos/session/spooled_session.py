@@ -4,23 +4,32 @@ from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 
 from diavlos.command import CommandResult, validate_command_scope
+from diavlos.concurrency import map_bounded
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
 from diavlos.runtime.runtime import RuntimeStatus
-from diavlos.session.job import JobHost, JobStatus
+from diavlos.session.job import Job, JobHost, JobStatus
 from diavlos.session.job_files import JobPaths, launch_line
 from diavlos.session.spool import (
-    drop_command,
-    is_spool_token,
+    drop_commands,
     run_spooled,
     send_in_time,
-    unreported_command,
+    unreported_commands,
 )
 from diavlos.session_root import JOBS_DIRECTORY, session_root_path
 from diavlos.transport import Transport
 
-from .session import INTERRUPT_TIMEOUT_SECONDS, Session
+from .session import Session
 
 logger = logging.getLogger(__name__)
+
+_JOB_WORKERS = 8
+"""Jobs that an interrupt inspects or cancels at once."""
+
+
+async def _cancel_pending(job: Job) -> None:
+    """Cancel a job that has still not started."""
+    if await job.status() is JobStatus.PENDING:
+        await job.cancel()
 
 
 class _ShellJobHost(JobHost):
@@ -121,7 +130,7 @@ class SpooledSession(Session):
             setup_guard=self._while_active(timeout),
         )
 
-    async def interrupt(self, *, timeout: float = INTERRUPT_TIMEOUT_SECONDS) -> None:
+    async def interrupt(self, *, timeout: float = Session.DEFAULT_INTERRUPT_TIMEOUT) -> None:
         """Stop the command that keeps the shell busy; see `Session.interrupt()`.
 
         A terminal also drops the lines that wait for the shell. Their `exec_cmd()` calls then
@@ -138,10 +147,12 @@ class SpooledSession(Session):
             TransportError: If the session host can't be reached.
         """
         async with self._while_active(timeout):
-            names = (await self.transport.run(unreported_command(self.handle_id))).split()
-            pending = [
-                job for job in await self.list_jobs() if await job.status() is JobStatus.PENDING
-            ]
+            unreported = await unreported_commands(self.transport, self.handle_id)
+            jobs = await self.list_jobs()
+            statuses = await map_bounded(_JOB_WORKERS, Job.status, jobs)
+        pending = [
+            job for job, status in zip(jobs, statuses, strict=True) if status is JobStatus.PENDING
+        ]
         await self._send_interrupt()
         try:
             # The shell takes this line only once it is free.
@@ -150,11 +161,8 @@ class SpooledSession(Session):
             msg = f"The session's shell is still busy {timeout} seconds after the interrupt"
             raise SessionTimeoutError(msg) from None
         # The shell takes its lines in order, so what has not reported by now never will.
-        if tokens := [name for name in names if is_spool_token(name)]:
-            await self.transport.run(drop_command(self.handle_id, tokens))
-        for job in pending:
-            if await job.status() is JobStatus.PENDING:
-                await job.cancel()
+        await drop_commands(self.transport, self.handle_id, unreported)
+        await map_bounded(_JOB_WORKERS, _cancel_pending, pending)
         logger.info("Session %r: interrupted its shell", self.handle_id)
 
     def _job_host(self) -> JobHost:

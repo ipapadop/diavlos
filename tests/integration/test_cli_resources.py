@@ -202,11 +202,7 @@ async def test_mount_outlives_command(
     """A session with no mounts takes one, keeps it between commands, and gives it back."""
     handle = await _create(request, run, "tmux", "local_tmux_transport")
     config, target = sshfs_environment.config, str(tmp_path / "target")
-    options = ["--source-host", config.source_host, "--source-port", str(config.port)]
-    if config.identity_file is not None:
-        options += ["--identity-file", config.identity_file]
-    if config.known_hosts_file is not None:
-        options += ["--known-hosts-file", config.known_hosts_file]
+    options = ["--source-host", config.source_host, *support.connection_options(config)]
     for option in config.options:
         options += ["--sshfs-option", option]
 

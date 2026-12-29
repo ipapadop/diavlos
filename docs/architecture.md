@@ -466,7 +466,7 @@ or of the lock.
 | `__init__.py` | Public API. Imports `DockerSession` on first use and adds the `NullHandler` for logging. |
 | `diavlos.py` | `Diavlos`, the entry point, with `session_status()` and the `reconcile()` sweep over every record. |
 | `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
-| `command.py` | Command rendering, and the `CommandResult` that an `exec_cmd()` call reports. |
+| `command.py` | Command rendering, and what an `exec_cmd()` call reports: the `CommandResult`, or the partial output. |
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |

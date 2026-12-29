@@ -24,12 +24,12 @@ import re
 import shlex
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from diavlos.command import CommandResult
+from diavlos.command import PARTIAL_OUTPUT_BYTES, CommandResult, partial_text
 from diavlos.concurrency import settled, within
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, TransportError
 from diavlos.private_directory import private_directory_command
@@ -41,9 +41,6 @@ LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
 
 Module scope because the tests patch it to drive the liveness path without waiting.
 """
-
-PARTIAL_OUTPUT_BYTES = 64 * 1024
-"""Longest end of each output stream that a timed-out command reports."""
 
 INTERRUPTED = "interrupted"
 """What stands in place of the exit code of a command that an interrupt dropped."""
@@ -258,23 +255,6 @@ async def run_spooled(
         raise SessionTimeoutError(msg, stdout=stdout, stderr=stderr) from None
 
 
-def partial_text(output: bytes) -> str:
-    """Return the text of the end of an output, without the rest of a character that was cut.
-
-    Args:
-        output: The last bytes of the output.
-
-    Returns:
-        The text. Other bytes that aren't UTF-8 are replaced.
-    """
-    start = 0
-    if len(output) >= PARTIAL_OUTPUT_BYTES:
-        output = output[-PARTIAL_OUTPUT_BYTES:]
-        while start < min(3, len(output)) and output[start] & 0xC0 == 0x80:
-            start += 1
-    return output[start:].decode(errors="replace")
-
-
 async def _partial_output(
     transport: Transport, paths: SpoolPaths, sentinel: str
 ) -> tuple[str, str]:
@@ -304,34 +284,42 @@ async def _partial_output(
         return "", ""
 
 
-def unreported_command(handle_id: str) -> str:
-    """Render the command that prints the spool directories of the commands without a result.
+async def unreported_commands(transport: Transport, handle_id: str) -> list[str]:
+    """Return the spool directories of the commands without a result.
 
     Args:
+        transport: The transport reaching the session host.
         handle_id: The unique handle identifier for the session.
 
     Returns:
-        The shell command, which prints the name of one directory on each line.
+        The name of each directory.
+
+    Raises:
+        TransportError: If the session host can't be reached.
     """
     script = (
         f"cd {shlex.quote(str(spool_root(handle_id)))} 2>/dev/null || exit 0\n"
         'for spool in *; do [ ! -d "$spool" ] || [ -f "$spool/rc" ] || echo "$spool"; done'
     )
-    return f"sh -c {shlex.quote(script)}"
+    names = (await transport.run(posix_command(script))).split()
+    return [name for name in names if is_token(name)]  # The session can make other directories.
 
 
-def drop_command(handle_id: str, tokens: Iterable[str]) -> str:
-    """Render the command that ends the waits for commands that an interrupt dropped.
+async def drop_commands(transport: Transport, handle_id: str, tokens: Sequence[str]) -> None:
+    """End the waits for commands that an interrupt dropped.
 
     A command that reported in the meantime keeps its result.
 
     Args:
+        transport: The transport reaching the session host.
         handle_id: The unique handle identifier for the session.
         tokens: The names of the spool directories of the commands.
 
-    Returns:
-        The shell command.
+    Raises:
+        TransportError: If the session host can't be reached.
     """
+    if not tokens:
+        return
     script = (
         f"cd {shlex.quote(str(spool_root(handle_id)))} 2>/dev/null || exit 0\n"
         f"for spool in {shlex.join(tokens)}; do\n"
@@ -340,11 +328,23 @@ def drop_command(handle_id: str, tokens: Iterable[str]) -> str:
         'mv -- "$spool/rc.drop" "$spool/rc"\n'
         "done"
     )
+    await transport.run(posix_command(script))
+
+
+def posix_command(script: str) -> str:
+    """Render a script for `sh`, because a login shell such as zsh doesn't split variables.
+
+    Args:
+        script: The script.
+
+    Returns:
+        The shell command.
+    """
     return f"sh -c {shlex.quote(script)}"
 
 
-def is_spool_token(name: str) -> bool:
-    """Return whether a name is that of a spool directory: 32 lowercase hexadecimal digits.
+def is_token(name: str) -> bool:
+    """Return whether a name is that of a spooled command or a job: 32 lowercase hex digits.
 
     Args:
         name: The name to check.

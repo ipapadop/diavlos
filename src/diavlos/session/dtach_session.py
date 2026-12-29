@@ -10,11 +10,10 @@ from diavlos.mount import MountManager, MountSpec, SSHFSConfig
 from diavlos.registry import SessionRegistry
 from diavlos.registry.records import SessionResourceData
 from diavlos.runtime.dtach import (
-    INTERRUPT_RESET,
-    INTERRUPT_TRAP,
     STOP_TIMEOUT_SECONDS,
     DtachPaths,
     DtachRuntime,
+    interruptible,
 )
 from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
@@ -300,14 +299,12 @@ class DtachSession(SpooledSession):
         await DtachRuntime.interrupt(self.runtime_data(), self.transport)
 
     async def _send_command_line(self, line: str) -> None:
-        """Hand the shell a command that `INTERRUPT_TRAP` can end.
-
-        The trap is set again each time, because an earlier command can have changed it.
+        """Hand the shell a command that an interrupt can end.
 
         Args:
             line: The shell line to send.
         """
-        await self._send_line(f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{INTERRUPT_RESET}")
+        await self._send_line(interruptible(line))
 
     async def _send_line(self, line: str) -> None:
         """Write one line of shell into the FIFO the session's shell reads from.

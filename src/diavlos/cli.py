@@ -384,7 +384,10 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
             options["session_name"] = args.name
         else:
             options["keep_log"] = args.keep_log
-    details = {"created_at": datetime.now(UTC).isoformat(timespec="seconds"), "label": args.label}
+    options["user_data"] = {
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "label": args.label,
+    }
     async with file.locked() as registry:
         existing = registry.list_sessions(include_incomplete=True)
         creation = asyncio.ensure_future(
@@ -413,7 +416,6 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
             raise
         with creation.result() as session:
             print(session.handle_id)
-            registry.set_user_data(session.handle_id, details)
     return 0
 
 
@@ -430,12 +432,18 @@ def docker_options(args: argparse.Namespace) -> dict[str, Any]:
         MountConfigurationError: If the options for mounts can't be used.
         ValueError: If a container option isn't valid.
     """
-    options: dict[str, Any] = {
+    config = mount_config(args)
+    if (args.mount_root is None) != (config is None):
+        msg = "--mount-root and --source-host need each other"
+        raise ValueError(msg)
+    return {
         "image": args.image,
         "name": args.name,
         "forwards": args.forward,
+        "late_mount_root": args.mount_root,
+        "mount_config": config,
         "options": ContainerOptions(
-            environment=args.env,
+            environment=environment(args),
             working_dir=args.workdir,
             user=args.user,
             command=args.command,
@@ -446,16 +454,18 @@ def docker_options(args: argparse.Namespace) -> dict[str, Any]:
             network=args.network,
         ),
     }
-    if args.mount_root is not None:
-        options["late_mount_root"] = args.mount_root
-        options["mount_config"] = mount_config(args)
-        if options["mount_config"] is None:
-            msg = "--mount-root needs --source-host"
-            raise ValueError(msg)
-    elif args.source_host is not None:
-        msg = "--source-host needs --mount-root"
-        raise ValueError(msg)
-    return options
+
+
+def environment(args: argparse.Namespace) -> dict[str, str] | None:
+    """Return the environment variables that `--env` sets.
+
+    Args:
+        args: The parsed arguments.
+
+    Returns:
+        The variables, or `None` if there are none, so that the command needs no subshell.
+    """
+    return dict(args.env) if args.env else None
 
 
 def mount_config(args: argparse.Namespace) -> SSHFSConfig | None:
@@ -602,7 +612,7 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
         lift_time_limit(session)  # `--timeout` limits the command
         try:
             result = await session.exec_cmd(
-                command, cwd=args.cwd, env=args.env, timeout=args.timeout
+                command, cwd=args.cwd, env=environment(args), timeout=args.timeout
             )
         except SessionTimeoutError as exc:
             sys.stdout.write(exc.stdout)
@@ -630,7 +640,7 @@ async def start(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     command = command_line("start", args.command)
     with await open_session(file, args.handle) as session:
-        print((await session.start_job(command, cwd=args.cwd, env=args.env)).id)
+        print((await session.start_job(command, cwd=args.cwd, env=environment(args))).id)
     return 0
 
 
@@ -1228,7 +1238,7 @@ def add_shell_commands(
     command.add_argument(
         "--timeout",
         type=float,
-        default=10,
+        default=Session.DEFAULT_INTERRUPT_TIMEOUT,
         metavar="SECONDS",
         help="longest time to wait for the shell; the default is %(default)s",
     )
@@ -1237,7 +1247,11 @@ def add_shell_commands(
     )
     command.set_defaults(run=capture)
     command.add_argument(
-        "--lines", type=int, default=200, metavar="N", help="lines; the default is %(default)s"
+        "--lines",
+        type=int,
+        default=Session.DEFAULT_CAPTURE_LINES,
+        metavar="N",
+        help="lines; the default is %(default)s",
     )
 
 
@@ -1344,33 +1358,36 @@ def forward_argument(value: str) -> ForwardSpec:
         raise argparse.ArgumentTypeError(msg) from exc
 
 
+def environment_variable(value: str) -> tuple[str, str]:
+    """Parse one environment variable.
+
+    Args:
+        value: The name of the variable, an equals sign, and its value.
+
+    Returns:
+        The name and the value.
+
+    Raises:
+        argparse.ArgumentTypeError: If the name or the equals sign is missing.
+    """
+    name, equals, content = value.partition("=")
+    if not name or not equals:
+        msg = f"{value!r} is not NAME=VALUE"
+        raise argparse.ArgumentTypeError(msg)
+    return name, content
+
+
 def add_environment_option(parser: argparse.ArgumentParser, purpose: str) -> None:
-    """Add the option that sets environment variables, which `args.env` holds as a dictionary.
+    """Add the option that sets environment variables, which `environment()` returns.
 
     Args:
         parser: The parser of the command.
         purpose: What the variables are for.
     """
-
-    class SetVariable(argparse.Action):
-        """Adds one `NAME=VALUE` to the dictionary."""
-
-        def __call__(
-            self,
-            parser: argparse.ArgumentParser,
-            namespace: argparse.Namespace,
-            values: str | Sequence[Any] | None,
-            option_string: str | None = None,  # noqa: ARG002
-        ) -> None:
-            """Store the variable, or end with a usage error."""
-            name, equals, value = str(values).partition("=")
-            if not name or not equals:
-                parser.error(f"argument --env: {values!r} is not NAME=VALUE")
-            namespace.env = {**(namespace.env or {}), name: value}
-
     parser.add_argument(
         "--env",
-        action=SetVariable,
+        type=environment_variable,
+        action="append",
         metavar="NAME=VALUE",
         help=f"environment variable for {purpose}; other users can see it; can be repeated",
     )
@@ -1674,12 +1691,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         status = asyncio.run(args.run(RegistryFile(args.registry), args))
         sys.stdout.flush()  # Not left to the exit, which would report a closed pipe itself.
-    except BrokenPipeError as exc:
-        if not discard_closed_output():
-            report_error(exc)
-            return FAILURE
-        return BROKEN_PIPE
     except (DiavlosError, OSError, ValueError) as exc:
+        if isinstance(exc, BrokenPipeError) and discard_closed_output():
+            return BROKEN_PIPE
         report_error(exc)
         return FAILURE
     except KeyboardInterrupt:

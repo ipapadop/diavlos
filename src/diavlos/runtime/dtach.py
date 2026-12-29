@@ -44,13 +44,27 @@ end a zsh.
 
 A `return` leaves only the innermost function or script, and the caller of that goes on. In bash,
 the trap therefore makes a `DEBUG` trap fail with 2, which under `extdebug` returns from each level
-in turn. `INTERRUPT_RESET` ends that. Other shells have no such means, so they only `return`.
+in turn. `_INTERRUPT_RESET` ends that. Other shells have no such means, so they only `return`.
 """
 
-INTERRUPT_RESET = (
+_INTERRUPT_RESET = (
     ' [ "${diavlos_running-}" != stop ] || { trap - DEBUG; shopt -u extdebug; }; diavlos_running='
 )
 """The line that follows each `exec_cmd()` command, and undoes what `INTERRUPT_TRAP` did."""
+
+
+def interruptible(line: str) -> str:
+    """Render the lines that run one command so that an interrupt ends only the command.
+
+    The trap is set again each time, because an earlier command can have changed it.
+
+    Args:
+        line: The shell line that runs the command.
+
+    Returns:
+        The shell lines.
+    """
+    return f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{_INTERRUPT_RESET}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,10 +338,7 @@ class DtachRuntime(Runtime):
         Returns:
             The session ID; empty if the dtach process is gone.
         """
-        bounded = (
-            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.pgrep_executable)}"
-        )
+        bounded = cls._bounded_pgrep()
         processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
         output = await transport.run(
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
@@ -354,10 +365,7 @@ class DtachRuntime(Runtime):
         Raises:
             TransportError: If the processes can't be inspected.
         """
-        bounded = (
-            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.pgrep_executable)}"
-        )
+        bounded = cls._bounded_pgrep()
         for leader in await cls._find_process_sessions(data, transport):
             script = (
                 f"for shell in $({bounded} -P {leader}); do\n"
