@@ -16,10 +16,18 @@ from pathlib import Path
 import docker
 import pytest
 
-from diavlos.exceptions import DiavlosError, MountConfigurationError
+from diavlos.command import CommandResult
+from diavlos.exceptions import (
+    DiavlosError,
+    MountConfigurationError,
+    SessionExecutionError,
+    SessionTimeoutError,
+)
 from diavlos.mount import MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.sshfs import SSHFSProvider
+from diavlos.session import Session
 from diavlos.transport import Transport
+from tests.waiting import wait_until
 
 
 def add_finalizer(
@@ -40,6 +48,68 @@ async def run_cli(registry: Path, *arguments: str) -> tuple[int | None, str, str
     )
     out, err = await process.communicate()
     return process.returncode, out.decode(), err.decode()
+
+
+def connection_options(config: SSHFSConfig) -> list[str]:
+    """Return the options that give `diavlos-cli` or an example the connection of a mount."""
+    options = ["--source-port", str(config.port)]
+    if config.identity_file is not None:
+        options += ["--identity-file", config.identity_file]
+    if config.known_hosts_file is not None:
+        options += ["--known-hosts-file", config.known_hosts_file]
+    return options
+
+
+async def check_interrupt(session: Session, workspace: str, *, unwinds: bool = True) -> None:
+    """Check that `interrupt()` stops only the command that keeps a shell busy.
+
+    `unwinds` is whether the shell can also leave the callers of the function that it is in.
+    """
+    after, begun, finish = (f"{workspace}/{name}" for name in ("after", "begun", "finish"))
+    job = await session.start_job(f"until [ -e {finish} ]; do sleep 0.1; done; echo survived")
+    # With a directory of its own, the command runs in a subshell.
+    for scope in ({}, {"cwd": "/tmp"}):
+        with pytest.raises(SessionTimeoutError) as raised:
+            await session.exec_cmd(
+                f"echo out; echo err >&2; sleep 60; echo x > {after}", timeout=1, **scope
+            )
+        assert (raised.value.stdout, raised.value.stderr) == ("out\n", "err\n")
+
+        await session.interrupt()
+
+        free = await session.exec_cmd(f"test ! -e {after} && echo free", timeout=10)
+        assert free.stdout == "free\n"
+
+    nested = f"f() {{ sleep 60; echo x > {after}; }}\nwhile :; do f; echo x > {after}; done"
+    for command in (nested, f"{nested}\necho x > {after}") if unwinds else ():
+        with pytest.raises(SessionTimeoutError):
+            await session.exec_cmd(command, timeout=1)
+        await session.interrupt()
+        # Two lines, because the first must not be skipped along with the interrupted command.
+        free = await session.exec_cmd(f"test ! -e {after} &&\necho free\necho on", timeout=10)
+        assert free.stdout == "free\non\n"
+
+    waiting = asyncio.create_task(session.exec_cmd(f"touch {begun}; sleep 60"))
+    begun_check = f"test -e {begun} && echo yes || :"
+
+    async def has_begun() -> bool:
+        return await session.transport.run(begun_check) == "yes\n"
+
+    await wait_until(has_begun, description="the command to begin")
+    await session.interrupt()
+    # Some shells still run the end of the line, which reports that the command failed.
+    (outcome,) = await asyncio.wait_for(asyncio.gather(waiting, return_exceptions=True), 10)
+    dropped = isinstance(outcome, SessionExecutionError) and "interrupted" in str(outcome)
+    assert dropped or (isinstance(outcome, CommandResult) and not outcome.ok)
+
+    await session.interrupt()  # An idle shell survives it.
+    await session.exec_cmd(f"touch {finish}", timeout=10)
+    assert (await job.wait(timeout=20)).stdout == "survived\n"
+
+    with suppress(SessionTimeoutError):
+        await session.exec_cmd("trap '' INT; sleep 5", timeout=0.5)
+    with pytest.raises(SessionTimeoutError, match="still busy"):
+        await session.interrupt(timeout=1)
 
 
 def tmux_names(request: pytest.FixtureRequest, transport: Transport) -> tuple[str, str]:

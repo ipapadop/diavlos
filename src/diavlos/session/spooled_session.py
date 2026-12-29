@@ -4,16 +4,32 @@ from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 
 from diavlos.command import CommandResult, validate_command_scope
+from diavlos.concurrency import map_bounded
+from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
 from diavlos.runtime.runtime import RuntimeStatus
-from diavlos.session.job import JobHost
+from diavlos.session.job import Job, JobHost, JobStatus
 from diavlos.session.job_files import JobPaths, launch_line
-from diavlos.session.spool import run_spooled, send_in_time
+from diavlos.session.spool import (
+    drop_commands,
+    run_spooled,
+    send_in_time,
+    unreported_commands,
+)
 from diavlos.session_root import JOBS_DIRECTORY, session_root_path
 from diavlos.transport import Transport
 
 from .session import Session
 
 logger = logging.getLogger(__name__)
+
+_JOB_WORKERS = 8
+"""Jobs that an interrupt inspects or cancels at once."""
+
+
+async def _cancel_pending(job: Job) -> None:
+    """Cancel a job that has still not started."""
+    if await job.status() is JobStatus.PENDING:
+        await job.cancel()
 
 
 class _ShellJobHost(JobHost):
@@ -104,7 +120,7 @@ class SpooledSession(Session):
 
         return await run_spooled(
             self.transport,
-            self._send_line,
+            self._send_command_line,
             handle_id=self.handle_id,
             command=command,
             cwd=cwd,
@@ -113,6 +129,41 @@ class SpooledSession(Session):
             is_alive=self._is_alive,
             setup_guard=self._while_active(timeout),
         )
+
+    async def interrupt(self, *, timeout: float = Session.DEFAULT_INTERRUPT_TIMEOUT) -> None:
+        """Stop the command that keeps the shell busy; see `Session.interrupt()`.
+
+        A terminal also drops the lines that wait for the shell. Their `exec_cmd()` calls then
+        raise `SessionExecutionError`, and their jobs are cancelled. A command that another task or
+        process starts at the same moment can be dropped too, and its call then waits in vain.
+
+        Args:
+            timeout: The number of seconds to wait for the shell to become free.
+
+        Raises:
+            SessionTimeoutError: If the shell is still busy when `timeout` elapses.
+            SessionExecutionError: If the backend can't interrupt its shell, or the session ended.
+            SessionStateError: If the session isn't active.
+            TransportError: If the session host can't be reached.
+        """
+        async with self._while_active(timeout):
+            unreported = await unreported_commands(self.transport, self.handle_id)
+            jobs = await self.list_jobs()
+            statuses = await map_bounded(_JOB_WORKERS, Job.status, jobs)
+        pending = [
+            job for job, status in zip(jobs, statuses, strict=True) if status is JobStatus.PENDING
+        ]
+        await self._send_interrupt()
+        try:
+            # The shell takes this line only once it is free.
+            await self.exec_cmd(":", timeout=timeout)
+        except SessionTimeoutError:
+            msg = f"The session's shell is still busy {timeout} seconds after the interrupt"
+            raise SessionTimeoutError(msg) from None
+        # The shell takes its lines in order, so what has not reported by now never will.
+        await drop_commands(self.transport, self.handle_id, unreported)
+        await map_bounded(_JOB_WORKERS, _cancel_pending, pending)
+        logger.info("Session %r: interrupted its shell", self.handle_id)
 
     def _job_host(self) -> JobHost:
         """Return the jobs in the session root, which the session's shell starts.
@@ -136,6 +187,23 @@ class SpooledSession(Session):
     async def _is_alive(self) -> bool:
         """Return whether the session's runtime can still answer."""
         return await self.runtime_status() is RuntimeStatus.PRESENT
+
+    async def _send_command_line(self, line: str) -> None:
+        """Hand the shell the line that runs one `exec_cmd()` command.
+
+        Args:
+            line: The shell line to send.
+        """
+        await self._send_line(line)
+
+    async def _send_interrupt(self) -> None:
+        """Interrupt the foreground command of the shell, and leave the shell running.
+
+        Raises:
+            SessionExecutionError: If the backend doesn't override this method.
+        """
+        msg = f"{type(self).__name__} can't interrupt its shell"
+        raise SessionExecutionError(msg)
 
     @abstractmethod
     async def _send_line(self, line: str) -> None:

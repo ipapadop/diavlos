@@ -32,7 +32,7 @@ need a shell that keeps its state, a container, a remote host, or a job that out
 1. Create a session, and keep its handle:
 
    ```shell
-   handle=$(diavlos-cli create tmux my-task /srv/project)
+   handle=$(diavlos-cli create tmux my-task /srv/project --label "my task")
    ```
 
    For a remote host, add `--host user@host`. SSH must authenticate without a prompt. If your tool
@@ -44,7 +44,7 @@ need a shell that keeps its state, a container, a remote host, or a job that out
    diavlos-cli exec --timeout 120 "$handle" 'git status --short && ls'
    ```
 
-   Put `--timeout` before the handle. Put a line of shell in single quotes, so that your own shell
+   Put the options before the handle. Put a line of shell in single quotes, so that your own shell
    does not expand it.
 
 3. When the task is complete, end the session:
@@ -78,7 +78,7 @@ of `diavlos-cli` exits with 1 or 2, as a command can too, so check stderr to tel
 |---|---|---|---|
 | 0 | | The command succeeded | Continue |
 | Not 0 | No line that starts with `diavlos-cli` | The command failed | Read its output |
-| 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs | Wait, or end the session |
+| 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs) |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session is gone, and its record was released | Create a new session |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 2 | A line that starts with `usage: diavlos-cli`, then a line with `error:` | The arguments of `diavlos-cli` are wrong, and no command ran | Correct the arguments |
@@ -89,8 +89,17 @@ In tmux and dtach, the next command waits until it ends. In Docker, both run at 
 The status `active` does not show that the shell is free. In tmux and dtach, run a harmless command,
 such as `true`, with a long timeout. It returns when the first command ends.
 
-`exec` does not print the output of a command that timed out. Run a command that can take long as a
-[job](#run-a-long-job) instead.
+Run a command that can take long as a [job](#run-a-long-job) instead.
+
+### Stop a command that hangs
+
+In tmux and dtach, `diavlos-cli interrupt "$handle"` stops the command, as Ctrl+C does. The session
+and its jobs go on. The rest of the command line does not run. If it exits with 1, the command
+ignored the interrupt, so end the session. In Docker, commands do not block each other, and
+`interrupt` fails.
+
+In tmux, `diavlos-cli capture "$handle"` prints what the terminal shows, for example a prompt that
+waits for an answer.
 
 ## Programs that ask for input
 
@@ -105,7 +114,7 @@ diavlos-cli exec --timeout 30 "$handle" 'echo /usr/local | ./configure.sh'
 **Caution:** In tmux and dtach, do not run a program that reads the terminal itself, as `sudo` and
 `ssh` do for a password. It takes your next command as its answer, and that command does not run.
 Use `sudo -n` and `ssh -o BatchMode=yes`, which fail instead. If a program already waits for the
-terminal, end the session and create a new one.
+terminal, [interrupt it](#stop-a-command-that-hangs).
 
 ## Run a long job
 
@@ -186,8 +195,9 @@ If your process was interrupted, find your sessions first:
 diavlos-cli list --json
 ```
 
-The list gives the type, host, and status of each session, but no name. To identify a session, run
-`diavlos-cli inspect HANDLE`, which prints its record.
+The list gives the type, host, status, time of creation, and label of each session. Give your
+sessions a label with `create ... --label TEXT`, so that you can tell them from others. For more, run
+`diavlos-cli inspect HANDLE`, which prints the record.
 
 | Status | Meaning | What to do |
 |---|---|---|
@@ -205,9 +215,9 @@ Use a registry file from one machine only. See [Registry file](cli.md#registry-f
 
 ## Use Diavlos from Python
 
-The library also offers what `diavlos-cli` does not: [SSHFS mounts](sshfs-mounts.md) and [container
-options](sessions.md#container-options). This program gives one task a container and always releases
-it:
+The library also offers what `diavlos-cli` does not, such as [mounts](sshfs-mounts.md) that are
+declared at creation and every [container option](sessions.md#container-options). This program gives
+one task a container and always releases it:
 
 ```python
 import asyncio
@@ -221,8 +231,8 @@ async def main() -> None:
     try:
         result = await session.exec_cmd("uname -a", timeout=60, cwd="/tmp")
         print(result.exit_code, result.stdout, result.stderr)
-    except SessionTimeoutError:
-        print("The command still runs in the session")
+    except SessionTimeoutError as error:
+        print("The command still runs in the session. Its output so far:", error.stdout)
     finally:
         await session.terminate()
 

@@ -177,11 +177,7 @@ async def test_mounts_example_mounts_and_unmounts(
     sshfs_environment: SSHFSEnvironment,
 ) -> None:
     config = sshfs_environment.config
-    options = ["--source-port", str(config.port)]
-    if config.identity_file is not None:
-        options += ["--identity-file", config.identity_file]
-    if config.known_hosts_file is not None:
-        options += ["--known-hosts-file", config.known_hosts_file]
+    options = support.connection_options(config)
 
     await run_example(
         monkeypatch,

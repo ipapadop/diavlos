@@ -16,17 +16,20 @@ import fcntl
 import json
 import logging
 import os
+import select
 import shlex
 import subprocess
 import sys
 import tempfile
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from diavlos import (
     BatchSyncError,
+    ContainerOptions,
     Diavlos,
     DiavlosError,
     ForwardCleanupError,
@@ -34,6 +37,9 @@ from diavlos import (
     ForwardSpec,
     Job,
     LocalTransport,
+    MountAccess,
+    MountCleanupError,
+    MountSpec,
     RegistryDataError,
     ReverseForwardSpec,
     Session,
@@ -44,7 +50,9 @@ from diavlos import (
     SessionSetupError,
     SessionStateError,
     SessionStatus,
+    SessionTimeoutError,
     SessionType,
+    SSHFSConfig,
     SSHTransport,
     TransportError,
 )
@@ -57,6 +65,7 @@ PROBE_WORKERS = 8
 LOCK_POLL_SECONDS = 0.05
 FAILURE = 1
 INTERRUPTED = 130
+BROKEN_PIPE = 141
 
 
 class RegistryFile:
@@ -361,7 +370,7 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     session_type = SessionType(args.type)
     options: dict[str, Any]
     if session_type is SessionType.DOCKER:
-        options = {"image": args.image, "name": args.name, "forwards": args.forward}
+        options = docker_options(args)
     else:
         workspace = args.workspace
         if args.host is None:
@@ -375,6 +384,10 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
             options["session_name"] = args.name
         else:
             options["keep_log"] = args.keep_log
+    options["user_data"] = {
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "label": args.label,
+    }
     async with file.locked() as registry:
         existing = registry.list_sessions(include_incomplete=True)
         creation = asyncio.ensure_future(
@@ -406,6 +419,102 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     return 0
 
 
+def docker_options(args: argparse.Namespace) -> dict[str, Any]:
+    """Return the options of a Docker session.
+
+    Args:
+        args: The parsed arguments.
+
+    Returns:
+        The keyword arguments for `create_session()`.
+
+    Raises:
+        MountConfigurationError: If the options for mounts can't be used.
+        ValueError: If a container option isn't valid.
+    """
+    config = mount_config(args)
+    if (args.mount_root is None) != (config is None):
+        msg = "--mount-root and --source-host need each other"
+        raise ValueError(msg)
+    return {
+        "image": args.image,
+        "name": args.name,
+        "forwards": args.forward,
+        "late_mount_root": args.mount_root,
+        "mount_config": config,
+        "options": ContainerOptions(
+            environment=environment(args),
+            working_dir=args.workdir,
+            user=args.user,
+            command=args.command,
+            mem_limit=args.memory,
+            cpus=args.cpus,
+            gpus=args.gpus,
+            devices=tuple(args.device),
+            network=args.network,
+        ),
+    }
+
+
+def environment(args: argparse.Namespace) -> dict[str, str] | None:
+    """Return the environment variables that `--env` sets.
+
+    Args:
+        args: The parsed arguments.
+
+    Returns:
+        The variables, or `None` if there are none, so that the command needs no subshell.
+    """
+    return dict(args.env) if args.env else None
+
+
+def mount_config(args: argparse.Namespace) -> SSHFSConfig | None:
+    """Return how the session host reaches this machine for a mount.
+
+    Args:
+        args: The parsed arguments.
+
+    Returns:
+        The configuration, or `None` if no source host is named.
+
+    Raises:
+        MountConfigurationError: If a value can't be used.
+        ValueError: If an option has no effect without a source host.
+    """
+    if args.source_host is None:
+        if args.source_port or args.identity_file or args.known_hosts_file or args.sshfs_option:
+            msg = "The options for the connection of a mount need --source-host"
+            raise ValueError(msg)
+        return None
+    return SSHFSConfig(
+        source_host=args.source_host,
+        port=args.source_port or 22,
+        identity_file=args.identity_file,
+        known_hosts_file=args.known_hosts_file,
+        options=tuple(args.sshfs_option),
+    )
+
+
+def session_details(record: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Return what `create` stored about a session, if it did.
+
+    The registry leaves this data to the application. It is absent if another application made the
+    session, or if `create` was killed before it stored it.
+
+    Args:
+        record: The record of the session.
+
+    Returns:
+        The time at which the session was created, and its label.
+    """
+    details = record["user_data"]
+    if not isinstance(details, dict):
+        return None, None
+    values = (cast("dict[object, object]", details).get(key) for key in ("created_at", "label"))
+    created_at, label = (value if isinstance(value, str) else None for value in values)
+    return created_at, label
+
+
 async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
     """Print each session with its type, host, and status.
 
@@ -421,6 +530,7 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
     for handle_id, status in (await probe(registry)).items():
         record = get_record(registry, handle_id)
         failed = isinstance(status, Exception)
+        created_at, label = session_details(record)
         rows.append(
             {
                 "handle_id": handle_id,
@@ -428,15 +538,19 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
                 "host": record["data"]["host"],
                 "status": "unreachable" if failed else status.value,
                 "error": str(status).strip() if failed else None,
+                "created_at": created_at,
+                "label": label,
             }
         )
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    layout = "{:<36}  {:<6}  {:<11}  {}"
-    print(layout.format("HANDLE", "TYPE", "STATUS", "HOST"))
+    layout = "{:<36}  {:<6}  {:<11}  {:<25}  {:<20}  {}"
+    print(layout.format("HANDLE", "TYPE", "STATUS", "CREATED", "HOST", "LABEL").rstrip())
     for row in rows:
-        print(layout.format(row["handle_id"], row["type"], row["status"], row["host"] or "local"))
+        created, label = (printable(row[key] or "-") for key in ("created_at", "label"))
+        host = row["host"] or "local"
+        print(layout.format(row["handle_id"], row["type"], row["status"], created, host, label))
         if row["error"] is not None:
             print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
     return 0
@@ -481,7 +595,7 @@ def command_line(name: str, words: list[str]) -> str:
 
 
 async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
-    """Run a command in a session, and print its output once it ends.
+    """Run a command in a session, and print its output once it ends or the time is over.
 
     Args:
         file: The registry file.
@@ -496,7 +610,16 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
     command = command_line("exec", args.command)
     with await open_session(file, args.handle) as session:
         lift_time_limit(session)  # `--timeout` limits the command
-        result = await session.exec_cmd(command, timeout=args.timeout)
+        try:
+            result = await session.exec_cmd(
+                command, cwd=args.cwd, env=environment(args), timeout=args.timeout
+            )
+        except SessionTimeoutError as exc:
+            sys.stdout.write(exc.stdout)
+            sys.stderr.write(exc.stderr)
+            if exc.stderr and not exc.stderr.endswith("\n"):
+                sys.stderr.write("\n")  # so that the error starts a line
+            raise
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     return result.exit_code
@@ -517,7 +640,37 @@ async def start(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     command = command_line("start", args.command)
     with await open_session(file, args.handle) as session:
-        print((await session.start_job(command)).id)
+        print((await session.start_job(command, cwd=args.cwd, env=environment(args))).id)
+    return 0
+
+
+async def interrupt(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Stop the command that keeps the shell of a session busy.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        await session.interrupt(timeout=args.timeout)
+    return 0
+
+
+async def capture(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print the recent output of the terminal of a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        sys.stdout.write(await session.capture_output(lines=args.lines))
     return 0
 
 
@@ -843,6 +996,64 @@ async def remove_reverse_forward(file: RegistryFile, args: argparse.Namespace) -
     return 0
 
 
+async def mount(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Mount a directory of this machine in a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    # Reads only the working directory of this process, which waits on nothing.
+    source = str(Path(args.source).absolute())  # noqa: ASYNC240
+    access = MountAccess.READ_WRITE if args.read_write else MountAccess.READ_ONLY
+    spec = MountSpec(source_path=source, target_path=args.target, access=access)
+    config = mount_config(args)
+    async with locked_session(file, args.handle) as session:
+        await session.add_mounts([spec], config)
+    return 0
+
+
+async def list_mounts(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print each mount of a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    with await open_session(file, args.handle) as session:
+        rows = [item.spec.to_dict() for item in session.mounts]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    layout = "{:<6}  {:<30}  {}"
+    print(layout.format("ACCESS", "SOURCE", "TARGET"))
+    for row in rows:
+        source, target = printable(row["source_path"]), printable(row["target_path"])
+        print(layout.format(row["access"], source, target))
+    return 0
+
+
+async def remove_mount(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Unmount a directory from a session.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    async with locked_session(file, args.handle) as session:
+        await session.remove_mount(args.target)
+    return 0
+
+
 async def attach(file: RegistryFile, args: argparse.Namespace) -> int:
     """Attach the terminal to a session.
 
@@ -957,7 +1168,7 @@ def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
                 file=sys.stderr,
             )
     cleanup = error.cleanup_error if isinstance(error, SessionSetupError) else error
-    if isinstance(cleanup, (ForwardCleanupError, SessionCleanupError)):
+    if isinstance(cleanup, (ForwardCleanupError, MountCleanupError, SessionCleanupError)):
         for failure in cleanup.failures:
             print(
                 f"  not released: {failure.resource_type} {failure.locator}: "
@@ -1004,6 +1215,46 @@ def add_command_line(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_shell_commands(
+    add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
+) -> None:
+    """Add the commands that use the shell and the terminal of a session.
+
+    Args:
+        add_parser: The function that adds a command.
+        handle: The parser of the handle, which each command takes first.
+    """
+    command = add_parser("exec", parents=[handle], help="run a command, and exit with its status")
+    command.set_defaults(run=execute)
+    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    add_scope_options(command)
+    add_command_line(command)
+    command = add_parser(
+        "interrupt",
+        parents=[handle],
+        help="stop the command that keeps a tmux or dtach session busy; jobs go on",
+    )
+    command.set_defaults(run=interrupt)
+    command.add_argument(
+        "--timeout",
+        type=float,
+        default=Session.DEFAULT_INTERRUPT_TIMEOUT,
+        metavar="SECONDS",
+        help="longest time to wait for the shell; the default is %(default)s",
+    )
+    command = add_parser(
+        "capture", parents=[handle], help="print the recent output of the terminal"
+    )
+    command.set_defaults(run=capture)
+    command.add_argument(
+        "--lines",
+        type=int,
+        default=Session.DEFAULT_CAPTURE_LINES,
+        metavar="N",
+        help="lines; the default is %(default)s",
+    )
+
+
 def add_job_commands(
     add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
 ) -> None:
@@ -1017,6 +1268,7 @@ def add_job_commands(
         "start", parents=[handle], help="start a command in the background, and print its job ID"
     )
     command.set_defaults(run=start)
+    add_scope_options(command)
     add_command_line(command)
     command = add_parser("jobs", parents=[handle], help="list the jobs of a session")
     command.set_defaults(run=list_jobs)
@@ -1104,6 +1356,146 @@ def forward_argument(value: str) -> ForwardSpec:
     except (DiavlosError, ValueError) as exc:
         msg = f"{value!r} is not [LOCAL_PORT:]PORT with ports from 1 to 65535"
         raise argparse.ArgumentTypeError(msg) from exc
+
+
+def environment_variable(value: str) -> tuple[str, str]:
+    """Parse one environment variable.
+
+    Args:
+        value: The name of the variable, an equals sign, and its value.
+
+    Returns:
+        The name and the value.
+
+    Raises:
+        argparse.ArgumentTypeError: If the name or the equals sign is missing.
+    """
+    name, equals, content = value.partition("=")
+    if not name or not equals:
+        msg = f"{value!r} is not NAME=VALUE"
+        raise argparse.ArgumentTypeError(msg)
+    return name, content
+
+
+def add_environment_option(parser: argparse.ArgumentParser, purpose: str) -> None:
+    """Add the option that sets environment variables, which `environment()` returns.
+
+    Args:
+        parser: The parser of the command.
+        purpose: What the variables are for.
+    """
+    parser.add_argument(
+        "--env",
+        type=environment_variable,
+        action="append",
+        metavar="NAME=VALUE",
+        help=f"environment variable for {purpose}; other users can see it; can be repeated",
+    )
+
+
+def add_scope_options(parser: argparse.ArgumentParser) -> None:
+    """Add the options that give a command a directory and environment of its own.
+
+    Args:
+        parser: The parser of the command.
+    """
+    parser.add_argument("--cwd", metavar="DIR", help="absolute path to run the command in")
+    add_environment_option(parser, "the command")
+
+
+def add_container_options(parser: argparse.ArgumentParser) -> None:
+    """Add the options that configure a container.
+
+    Args:
+        parser: The parser of `create docker`.
+    """
+
+    def gpus(value: str) -> int | str:
+        return value if value == "all" else int(value)
+
+    add_environment_option(parser, "the container")
+    parser.add_argument("--workdir", metavar="DIR", help="directory that commands start in")
+    parser.add_argument("--user", help="user, or UID:GID, that the container runs as")
+    parser.add_argument(
+        "--command",
+        metavar="LINE",
+        help="main process, instead of that of the image; the session needs it to keep running",
+    )
+    parser.add_argument("--network", help="Docker network to join, or none")
+    parser.add_argument("--memory", metavar="SIZE", help="memory limit, such as 512m or 2g")
+    parser.add_argument("--cpus", type=float, metavar="N", help="CPU limit, such as 1.5")
+    parser.add_argument("--gpus", type=gpus, metavar="N|all", help="number of GPUs, or all")
+    parser.add_argument(
+        "--device", action="append", default=[], help="device of the host; can be repeated"
+    )
+    parser.add_argument(
+        "--mount-root",
+        metavar="DIR",
+        help="directory of the container under which the command mount can mount; needs "
+        "--source-host",
+    )
+    add_mount_options(parser)
+
+
+def add_mount_options(parser: argparse.ArgumentParser) -> None:
+    """Add the options that tell a session host how to reach this machine for a mount.
+
+    Args:
+        parser: The parser of the command.
+    """
+    parser.add_argument(
+        "--source-host",
+        metavar="HOST",
+        help="this machine, as the session host reaches it over SSH, such as user@address",
+    )
+    parser.add_argument(
+        "--source-port", type=int, metavar="PORT", help="its SSH port; the default is 22"
+    )
+    parser.add_argument(
+        "--identity-file", metavar="PATH", help="private key on the session host, not here"
+    )
+    parser.add_argument(
+        "--known-hosts-file", metavar="PATH", help="known-hosts file on the session host"
+    )
+    parser.add_argument(
+        "--sshfs-option",
+        action="append",
+        default=[],
+        metavar="NAME[=VALUE]",
+        help="SSHFS option; can be repeated",
+    )
+
+
+def add_mount_commands(
+    add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
+) -> None:
+    """Add the commands that manage the mounts of a session.
+
+    Args:
+        add_parser: The function that adds a command.
+        handle: The parser of the handle, which each command takes first.
+    """
+    summary = "mount a directory of this machine in a session"
+    command = add_parser(
+        "mount",
+        parents=[handle],
+        help=summary,
+        description=f"{summary.capitalize()}, read-only by default. The session host connects "
+        "back over SSH, with a key that code in the session can also use.",
+    )
+    command.set_defaults(run=mount)
+    command.add_argument("source", help="directory on this machine")
+    command.add_argument("target", help="absolute path in the session")
+    command.add_argument(
+        "--read-write", action="store_true", help="let the session change the directory"
+    )
+    add_mount_options(command)
+    command = add_parser("mounts", parents=[handle], help="list the mounts of a session")
+    command.set_defaults(run=list_mounts)
+    command.add_argument("--json", action="store_true", help="print JSON")
+    command = add_parser("remove-mount", parents=[handle], help="unmount a directory")
+    command.set_defaults(run=remove_mount)
+    command.add_argument("target", help="its path in the session")
 
 
 def add_forward_commands(
@@ -1206,6 +1598,7 @@ def build_parser() -> argparse.ArgumentParser:
     types = command.add_subparsers(title="types", required=True, dest="type", metavar="TYPE")
     host = argparse.ArgumentParser(add_help=False)
     host.add_argument("--host", help="SSH host, such as user@address; the default is this machine")
+    host.add_argument("--label", metavar="TEXT", help="note that list shows, such as your name")
     tmux = types.add_parser("tmux", parents=[host], help="a tmux session")
     tmux.add_argument("name", help="name of the tmux session")
     tmux.add_argument("workspace", help="directory the session starts in")
@@ -1225,6 +1618,7 @@ def build_parser() -> argparse.ArgumentParser:
         "on the Docker host for its local users; the default local port is a free one, which the "
         "command forwards lists; can be repeated",
     )
+    add_container_options(docker)
 
     command = commands.add_parser("list", help="list the sessions with their status")
     command.set_defaults(run=list_sessions)
@@ -1236,15 +1630,11 @@ def build_parser() -> argparse.ArgumentParser:
     command.set_defaults(run=inspect)
     command = commands.add_parser("attach", parents=[handle], help="attach the terminal")
     command.set_defaults(run=attach)
-    command = commands.add_parser(
-        "exec", parents=[handle], help="run a command, and exit with its status"
-    )
-    command.set_defaults(run=execute)
-    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
-    add_command_line(command)
+    add_shell_commands(commands.add_parser, handle)
     add_job_commands(commands.add_parser, handle)
     add_copy_commands(commands.add_parser, handle)
     add_forward_commands(commands.add_parser, handle)
+    add_mount_commands(commands.add_parser, handle)
 
     command = commands.add_parser("terminate", parents=[handle], help="end a session in any state")
     command.add_argument(
@@ -1265,6 +1655,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def discard_closed_output() -> bool:
+    """Discard the rest of the standard output if its reader is gone, as after `| head`.
+
+    Otherwise, Python would try to write the rest at its exit, and report the failure.
+
+    Returns:
+        `True` if the reader is gone; `False` if it isn't, so that something else closed a pipe.
+    """
+    try:
+        output = sys.stdout.fileno()
+    except (OSError, ValueError):
+        return False  # An output without a file, such as one that a test captures.
+    poll = select.poll()
+    poll.register(output, 0)  # Reports only a closed end.
+    if not poll.poll(0):
+        return False
+    discard = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(discard, output)
+    os.close(discard)
+    return True
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command.
 
@@ -1277,12 +1689,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
     try:
-        return asyncio.run(args.run(RegistryFile(args.registry), args))
+        status = asyncio.run(args.run(RegistryFile(args.registry), args))
+        sys.stdout.flush()  # Not left to the exit, which would report a closed pipe itself.
     except (DiavlosError, OSError, ValueError) as exc:
+        if isinstance(exc, BrokenPipeError) and discard_closed_output():
+            return BROKEN_PIPE
         report_error(exc)
         return FAILURE
     except KeyboardInterrupt:
         return INTERRUPTED
+    return status
 
 
 if __name__ == "__main__":

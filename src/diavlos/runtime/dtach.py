@@ -27,6 +27,45 @@ from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
 
+_SKIP_REST = '[ -z "${BASH_SOURCE-}" ] || [ 1 -eq x ] 2>/dev/null'
+"""What bash runs before each command after an interrupt. It fails with 2 inside a script."""
+
+_INTERRUPT = (
+    '[ -z "${diavlos_running-}" ] || { [ -n "${BASH_VERSION-}" ] || return 130; '
+    f"diavlos_running=stop; shopt -s extdebug; trap {shlex.quote(_SKIP_REST)} DEBUG; }}"
+)
+
+INTERRUPT_TRAP = f" trap {shlex.quote(_INTERRUPT)} INT"
+"""The line that lets `DtachRuntime.interrupt()` end a command without ending the shell.
+
+The shell of a dtach session reads a pipe, so by default it ends on `SIGINT`. The trap acts only
+while `diavlos_running` is set, which it is for an `exec_cmd()` command. Elsewhere, a `return` would
+end a zsh.
+
+A `return` leaves only the innermost function or script, and the caller of that goes on. In bash,
+the trap therefore makes a `DEBUG` trap fail with 2, which under `extdebug` returns from each level
+in turn. `_INTERRUPT_RESET` ends that. Other shells have no such means, so they only `return`.
+"""
+
+_INTERRUPT_RESET = (
+    ' [ "${diavlos_running-}" != stop ] || { trap - DEBUG; shopt -u extdebug; }; diavlos_running='
+)
+"""The line that follows each `exec_cmd()` command, and undoes what `INTERRUPT_TRAP` did."""
+
+
+def interruptible(line: str) -> str:
+    """Render the lines that run one command so that an interrupt ends only the command.
+
+    The trap is set again each time, because an earlier command can have changed it.
+
+    Args:
+        line: The shell line that runs the command.
+
+    Returns:
+        The shell lines.
+    """
+    return f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{_INTERRUPT_RESET}"
+
 
 @dataclass(frozen=True, slots=True)
 class DtachPaths:
@@ -69,7 +108,8 @@ class DtachStartCommand(Command):
         Returns:
             The dtach shell command string.
         """
-        inner_command = f"tail -f {shlex.quote(self.fifo)} | {shlex.quote(self.shell)}"
+        lines = f"echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {shlex.quote(self.fifo)}"
+        inner_command = f"{{ {lines}; }} | {shlex.quote(self.shell)}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
         return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
@@ -298,10 +338,7 @@ class DtachRuntime(Runtime):
         Returns:
             The session ID; empty if the dtach process is gone.
         """
-        bounded = (
-            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.pgrep_executable)}"
-        )
+        bounded = cls._bounded_pgrep()
         processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
         output = await transport.run(
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
@@ -311,6 +348,42 @@ class DtachRuntime(Runtime):
             'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
         )
         return [int(pid) for pid in output.split()]
+
+    @classmethod
+    async def interrupt(cls, data: dict[str, Any], transport: Transport) -> None:
+        """Send `SIGINT` to the session's shell and to the processes that it started.
+
+        The shell is the child of the leader of the POSIX session that catches the signal. One that
+        doesn't would end, and with it the session, so nothing is signalled then. The shell gets
+        the signal first: if its command ended before that, it would go on with the next one. A
+        background process of the shell ignores the signal.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Raises:
+            TransportError: If the processes can't be inspected.
+        """
+        bounded = cls._bounded_pgrep()
+        for leader in await cls._find_process_sessions(data, transport):
+            script = (
+                f"for shell in $({bounded} -P {leader}); do\n"
+                "  caught=\n"
+                "  while read -r name value; do\n"
+                '    [ "$name" != SigCgt: ] || caught=$value\n'
+                '  done <"/proc/$shell/status"\n'
+                "  case $caught in *[2367abef]) ;; *) continue ;; esac\n"  # bit 1 is SIGINT
+                "  found=$shell next=$shell\n"
+                '  while [ -n "$next" ]; do\n'
+                f'    next=$({bounded} -P "$(echo $next | tr " " ,)")\n'
+                '    found="$found $next"\n'
+                "  done\n"
+                '  for pid in $found; do kill -s INT "$pid" 2>/dev/null; done\n'
+                "done\n"
+                ":"
+            )
+            await transport.run(f"sh -c {shlex.quote(script)}")
 
     @classmethod
     async def release(

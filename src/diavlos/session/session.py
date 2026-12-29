@@ -71,6 +71,9 @@ class Session(ABC):
     DEFAULT_CAPTURE_LINES: ClassVar[int] = 200
     """Trailing lines `capture_output()` returns when the caller names no limit."""
 
+    DEFAULT_INTERRUPT_TIMEOUT: ClassVar[float] = 10
+    """Seconds that `interrupt()` gives the shell when the caller names no limit."""
+
     registry_schema: ClassVar[type]
     runtime_class: ClassVar[type[Runtime]]
     _HOME_COMMAND: ClassVar[str] = 'printf %s "${HOME-}"'
@@ -303,6 +306,32 @@ class Session(ABC):
             TransportError: If the session host can't be reached.
         """
         return await find_jobs(self._job_host())
+
+    async def interrupt(
+        self,
+        *,
+        timeout: float = DEFAULT_INTERRUPT_TIMEOUT,  # noqa: ARG002
+    ) -> None:
+        """Stop the command that keeps the session's shell busy, as Ctrl+C does.
+
+        Use it if `exec_cmd()` timed out and its command still runs, because the next command
+        waits for the shell. Running jobs go on. The call returns once the shell is free.
+
+        Only a backend whose commands share one shell can do this. In a Docker session, commands
+        don't wait for each other.
+
+        Args:
+            timeout: The number of seconds to wait for the shell to become free.
+
+        Raises:
+            SessionTimeoutError: If the shell is still busy when `timeout` elapses, for example
+                because the command ignores the signal.
+            SessionExecutionError: If the backend has no shared shell, or the session ended.
+            SessionStateError: If the session isn't active.
+            TransportError: If the session host can't be reached.
+        """
+        msg = f"The commands of this {type(self).__name__} share no shell that can be interrupted"
+        raise SessionExecutionError(msg)
 
     @abstractmethod
     async def capture_output(self, *, lines: int = DEFAULT_CAPTURE_LINES) -> str:

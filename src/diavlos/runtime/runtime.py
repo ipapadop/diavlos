@@ -414,6 +414,14 @@ class Runtime(ABC):
         return parse_owned_resource(raw, cls.locator_key, cls.label)
 
     @classmethod
+    def _bounded_pgrep(cls) -> str:
+        """Render `pgrep` under the time limit of an inspection, for its arguments to follow."""
+        return (
+            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
+            f"{shlex.quote(cls.pgrep_executable)}"
+        )
+
+    @classmethod
     def own_processes_command(cls, pattern: str) -> str:
         """Build a bounded command that prints the ID of each matching process of this user.
 
@@ -433,8 +441,7 @@ class Runtime(ABC):
         return (
             # Without `/proc`, a running process would look absent.
             "( [ -r /proc/self/status ] && own_uid=$(id -u) || exit 125; "
-            f"own_found=$({shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.pgrep_executable)} -f -- {shlex.quote(pattern)}) || exit $?; "
+            f"own_found=$({cls._bounded_pgrep()} -f -- {shlex.quote(pattern)}) || exit $?; "
             'printf "%s\\n" "$own_found" | { own_rc=1; while read -r own_pid; do '
             'if grep -qs "^Uid:[[:space:]]*${own_uid}[[:space:]]" "/proc/$own_pid/status"; '
             'then echo "$own_pid"; own_rc=0; '

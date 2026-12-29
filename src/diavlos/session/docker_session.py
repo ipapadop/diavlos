@@ -4,14 +4,15 @@ import os
 import shlex
 import uuid
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Self, cast
 
 import docker
+from docker.utils import socket as docker_socket
 
-from diavlos.command import CommandResult, validate_command_scope
+from diavlos.command import CommandResult, partial_text, validate_command_scope
 from diavlos.concurrency import call_in_thread, settled, within
 from diavlos.container_options import ContainerOptions
 from diavlos.exceptions import (
@@ -418,11 +419,17 @@ class DockerSession(Session):
         """
         validate_command_scope(cwd, env)
         logger.debug("Running a command in session %r", self.handle_id)
+        # Filled by the thread, so that a timeout can report what has arrived.
+        stdout, stderr = bytearray(), bytearray()
         try:
-            return await within(call_in_thread(partial(self._exec_run, command, cwd, env)), timeout)
+            return await within(
+                call_in_thread(partial(self._exec_run, command, cwd, env, stdout, stderr)), timeout
+            )
         except TimeoutError:
             msg = f"Command did not finish within {timeout} seconds: {command}"
-            raise SessionTimeoutError(msg) from None
+            raise SessionTimeoutError(
+                msg, stdout=partial_text(stdout), stderr=partial_text(stderr)
+            ) from None
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:
         """Return the tail of the container's logs.
@@ -736,7 +743,12 @@ class DockerSession(Session):
             await self.transport.pull(str(staged), local_path)
 
     def _exec_run(
-        self, command: str, cwd: str | None, env: Mapping[str, str] | None
+        self,
+        command: str,
+        cwd: str | None,
+        env: Mapping[str, str] | None,
+        stdout: bytearray,
+        stderr: bytearray,
     ) -> CommandResult:
         """Run one command in the container and separate its two output streams.
 
@@ -744,6 +756,8 @@ class DockerSession(Session):
             command: The command string to run.
             cwd: The directory in the container to run it in, or `None` for the container's own.
             env: The environment variables to set for it, or `None`.
+            stdout: The buffer that takes the standard output as it arrives.
+            stderr: The buffer for the standard error.
 
         Returns:
             The exit code, standard output, and standard error.
@@ -754,20 +768,30 @@ class DockerSession(Session):
         """
         failure = f"Could not run a command in container {self.container_id!r}"
         with daemon_errors(SessionExecutionError, failure):
-            container = self.docker_client.containers.get(self.container_id)
-            # Without stream=True, exec_run returns the whole output; demux keeps the two
-            # streams apart instead of interleaving them.
-            exit_code, output = container.exec_run(
+            # The API client, because `exec_run` reports no exit code for output that it streams.
+            api = cast("Any", self.docker_client.api)
+            exec_id = api.exec_create(
+                self.container_id,
                 ["/bin/sh", "-c", command],
-                demux=True,
                 workdir=cwd,
                 environment=None if env is None else dict(env),
-            )
-        stdout, stderr = cast("tuple[bytes | None, bytes | None]", output)
+            )["Id"]
+            # Not `stream=True`, which takes a lost connection for the end of the output.
+            connection = api.exec_start(exec_id, socket=True)
+            # The SDK keeps the response there, and only its end frees the connection.
+            with closing(getattr(connection, "_response", connection)):
+                for stream, data in cast("Any", docker_socket).frames_iter(connection, tty=False):
+                    (stderr if stream == docker_socket.STDERR else stdout).extend(data)
+            exit_code = api.exec_inspect(exec_id)["ExitCode"]
         if exit_code is None:
             msg = f"The Docker daemon reported no exit code for the command: {command}"
             raise SessionExecutionError(msg)
-        return CommandResult(command, int(exit_code), _decode(stdout), _decode(stderr))
+        return CommandResult(
+            command,
+            int(exit_code),
+            stdout.decode(errors="replace"),
+            stderr.decode(errors="replace"),
+        )
 
     async def _run_docker_cp(self, staging: PurePosixPath, source: str, destination: str) -> None:
         """Run `docker cp` on the Docker host in a way that `_host_staging` can stop.
@@ -905,18 +929,6 @@ class DockerSession(Session):
         """
         result = await self.exec_cmd(self._HOME_COMMAND)
         return result.stdout.strip() if result.ok else ""
-
-
-def _decode(stream: bytes | None) -> str:
-    """Decode one captured output stream, which is absent when nothing was written.
-
-    Args:
-        stream: The captured bytes, or `None`.
-
-    Returns:
-        The decoded text, empty when the stream carried nothing.
-    """
-    return stream.decode(errors="replace") if stream else ""
 
 
 def _running_file(staging: PurePosixPath) -> str:

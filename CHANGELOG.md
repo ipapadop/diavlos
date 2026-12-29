@@ -17,11 +17,26 @@ All notable changes to this project are documented in this file. The format is b
   command exits. See [Port forwards](docs/cli.md#port-forwards).
 - `diavlos-cli create docker --forward`, which declares a port forward. A Docker session on the
   local machine takes forwards only at creation.
+- `Session.interrupt()` and `diavlos-cli interrupt`, which stop the command that keeps a tmux or
+  dtach session busy. The session and its jobs go on. See
+  [Interrupting a command](docs/sessions.md#interrupting-a-command).
+- `SessionTimeoutError.stdout` and `stderr`, which hold the end of what a timed-out `exec_cmd()`
+  command had written. `diavlos-cli exec --timeout` prints it.
+- `diavlos-cli capture`, which prints the recent output of the terminal of a session.
+- `--cwd` and `--env` for `diavlos-cli exec` and `start`.
+- `diavlos-cli create --label`. `list` shows the label and the time of creation of each session.
+- `diavlos-cli mount`, `mounts`, and `remove-mount`, which manage the SSHFS mounts of a session. See
+  [Mounts](docs/cli.md#mounts).
+- Options of `diavlos-cli create docker` for the environment, directory, user, main process,
+  network, limits, GPUs, devices, and mounts of the container. See
+  [Container options](docs/cli.md#container-options).
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
 ### Fixed
 
+- `diavlos-cli` no longer reports an error if a program such as `head` closes its output early. It
+  exits with 141.
 - A local Docker session that declares several forwards of one container port now publishes all of
   their local ports, not only the last.
 - A copy of a directory into itself, in a local tmux or dtach session, now fails with an error.

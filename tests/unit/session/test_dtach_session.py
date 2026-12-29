@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import os
+import shlex
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -23,7 +24,7 @@ from diavlos.runtime import DtachStartCommand, RuntimeStatus
 from diavlos.runtime.dtach import DtachPaths, DtachRuntime
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import SHELLS, registry_mock
+from tests.unit.fakes import SHELLS, dtach_feed, registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
@@ -558,10 +559,9 @@ async def test_capture_output_unreadable_log() -> None:
 
 def test_start_command_tees_log() -> None:
     command = DtachStartCommand("/tmp/s.sock", "/tmp/s.fifo", "/bin/sh", "/tmp/s.log")
+    inner = f"{dtach_feed('/tmp/s.fifo')} | /bin/sh 2>&1 | tee -a /tmp/s.log"
 
-    assert command.render() == (
-        "dtach -n /tmp/s.sock /bin/sh -c 'tail -f /tmp/s.fifo | /bin/sh 2>&1 | tee -a /tmp/s.log'"
-    )
+    assert command.render() == f"dtach -n /tmp/s.sock /bin/sh -c {shlex.quote(inner)}"
 
 
 @pytest.mark.parametrize("keep_log", [True, False])

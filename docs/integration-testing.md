@@ -30,6 +30,29 @@ The probe and the test transport use batch mode, a five-second connection timeou
 and a ten-second outer operation timeout. As a result, tests never request a password or a host-key
 confirmation, and they cannot wait indefinitely.
 
+### A separate SSH host
+
+With `localhost`, a path or port of the wrong machine still works. To test against a host that
+shares neither, start the container in `tests/integration/remote_host`:
+
+```shell
+mkdir -p /tmp/diavlos-keys && cp ~/.ssh/id_ed25519.pub /tmp/diavlos-keys/authorized_keys
+docker build --tag diavlos-remote-host tests/integration/remote_host
+docker run --detach --init --name diavlos-remote-host --publish 127.0.0.1:2222:22 \
+  --volume /tmp/diavlos-keys:/keys:ro diavlos-remote-host
+```
+
+Add a `Host diavlos-remote` entry for port 2222 of `127.0.0.1` and the user `root` to
+`~/.ssh/config`, and connect once to accept the host key. Then run the tests that need no Docker
+daemon or mount there:
+
+```shell
+DIAVLOS_TEST_SSH_HOST=diavlos-remote uv run pytest --run-integration \
+  -m "integration and ssh and not docker and not sshfs" -rs
+```
+
+`--init` matters, because a container without an init process keeps killed processes as zombies.
+
 ## Docker
 
 Set `DIAVLOS_TEST_DOCKER_IMAGE` to a small image that is already present on each tested daemon. The

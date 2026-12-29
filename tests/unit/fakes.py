@@ -2,6 +2,7 @@
 """Fake transports, records of tmux sessions, and real shells, shared by the unit tests."""
 
 import asyncio
+import shlex
 import shutil
 from collections.abc import Coroutine
 from typing import Any
@@ -15,6 +16,7 @@ from diavlos.forward import ForwardManager, ReverseForwardManager
 from diavlos.mount import MountManager
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
+from diavlos.runtime.dtach import INTERRUPT_TRAP
 from diavlos.session import SessionLifecycle
 from diavlos.session_root import SessionRoot
 
@@ -124,3 +126,8 @@ async def cancelled_during(owner: Any, method: str, call: Coroutine[Any, Any, ob
     setattr(owner, method, cancelling)
     with pytest.raises(asyncio.CancelledError):
         await calling
+
+
+def dtach_feed(fifo: str) -> str:
+    """Return what feeds the shell of a dtach session, given its FIFO as a quoted word."""
+    return f"{{ echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {fifo}; }}"
