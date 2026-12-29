@@ -257,13 +257,20 @@ What happens to the commands depends on the session:
 
 | Command | tmux | dtach |
 |---|---|---|
-| The running `exec_cmd()` | Raises `SessionExecutionError` | Returns exit code 130 |
+| The running `exec_cmd()` | Raises `SessionExecutionError` | Returns a non-zero exit code |
 | A later `exec_cmd()` that waits for the shell | Is dropped, and raises `SessionExecutionError` | Runs |
 | A job that has not started | Is cancelled | Starts |
 | The rest of a `run_cmd()` line | Is dropped | Can run |
 
 In tmux, the terminal drops everything that waits for the shell. If another task or process sends a
 command at that same moment, the terminal can drop it too. Give such a command a `timeout`.
+
+If you create a dtach session with a `shell` other than bash, an interrupt leaves only the function
+or sourced script that is running. The caller of that function in your command then goes on. To
+avoid this, give the command a `cwd` or `env`, so that it runs in a subshell, which ends as a whole.
+
+A local dtach session cannot be interrupted if the program that created it ignored `SIGINT`, as a
+program that a script starts with `&` does. The shell inherits that, and cannot change it.
 
 A shell that a dtach session started before this version of Diavlos can be interrupted only after
 its first `exec_cmd()`.

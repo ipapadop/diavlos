@@ -243,8 +243,9 @@ commands](sessions.md#running-commands).
 - **tmux.** Ctrl+C goes to the terminal, which also drops the lines that wait there.
 - **dtach.** Ctrl+C on the terminal would also end the `tail` that feeds the shell. Diavlos
   therefore sends `SIGINT` to the shell and to its descendants, the shell first. The shell reads a
-  pipe, so by default it would end. A trap, `INTERRUPT_TRAP`, ends only the command instead.
-  Diavlos sends no signal to a shell that does not catch it.
+  pipe, so by default it would end. A trap, `INTERRUPT_TRAP`, ends only the command instead. In
+  bash, it leaves every function and script of the command. In other shells, it leaves only the
+  innermost one. Diavlos sends no signal to a shell that does not catch it.
 
 ### Jobs
 

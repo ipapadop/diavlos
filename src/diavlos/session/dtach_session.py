@@ -9,7 +9,13 @@ from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, 
 from diavlos.mount import MountManager, MountSpec, SSHFSConfig
 from diavlos.registry import SessionRegistry
 from diavlos.registry.records import SessionResourceData
-from diavlos.runtime.dtach import INTERRUPT_TRAP, STOP_TIMEOUT_SECONDS, DtachPaths, DtachRuntime
+from diavlos.runtime.dtach import (
+    INTERRUPT_RESET,
+    INTERRUPT_TRAP,
+    STOP_TIMEOUT_SECONDS,
+    DtachPaths,
+    DtachRuntime,
+)
 from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
@@ -301,7 +307,7 @@ class DtachSession(SpooledSession):
         Args:
             line: The shell line to send.
         """
-        await self._send_line(f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n diavlos_running=")
+        await self._send_line(f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{INTERRUPT_RESET}")
 
     async def _send_line(self, line: str) -> None:
         """Write one line of shell into the FIFO the session's shell reads from.

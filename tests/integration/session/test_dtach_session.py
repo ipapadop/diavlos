@@ -356,4 +356,4 @@ async def test_interrupt(
     workspace = await _workspace(request, transport)
     session = await _create(request, transport, isolated_registry, workspace, shell=shell)
 
-    await support.check_interrupt(session, workspace)
+    await support.check_interrupt(session, workspace, unwinds=shell == "/bin/bash")

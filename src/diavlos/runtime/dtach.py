@@ -27,13 +27,30 @@ from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
 
-INTERRUPT_TRAP = " trap '[ -z \"${diavlos_running-}\" ] || return 130' INT"
+_SKIP_REST = '[ -z "${BASH_SOURCE-}" ] || [ 1 -eq x ] 2>/dev/null'
+"""What bash runs before each command after an interrupt. It fails with 2 inside a script."""
+
+_INTERRUPT = (
+    '[ -z "${diavlos_running-}" ] || { [ -n "${BASH_VERSION-}" ] || return 130; '
+    f"diavlos_running=stop; shopt -s extdebug; trap {shlex.quote(_SKIP_REST)} DEBUG; }}"
+)
+
+INTERRUPT_TRAP = f" trap {shlex.quote(_INTERRUPT)} INT"
 """The line that lets `DtachRuntime.interrupt()` end a command without ending the shell.
 
-The shell of a dtach session reads a pipe, so by default it ends on `SIGINT`. The trap ends the
-script of an `exec_cmd()` command, for which `diavlos_running` is set. Between commands it does
-nothing, because there a `return` would end a zsh.
+The shell of a dtach session reads a pipe, so by default it ends on `SIGINT`. The trap acts only
+while `diavlos_running` is set, which it is for an `exec_cmd()` command. Elsewhere, a `return` would
+end a zsh.
+
+A `return` leaves only the innermost function or script, and the caller of that goes on. In bash,
+the trap therefore makes a `DEBUG` trap fail with 2, which under `extdebug` returns from each level
+in turn. `INTERRUPT_RESET` ends that. Other shells have no such means, so they only `return`.
 """
+
+INTERRUPT_RESET = (
+    ' [ "${diavlos_running-}" != stop ] || { trap - DEBUG; shopt -u extdebug; }; diavlos_running='
+)
+"""The line that follows each `exec_cmd()` command, and undoes what `INTERRUPT_TRAP` did."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -49,10 +49,13 @@ async def run_cli(registry: Path, *arguments: str) -> tuple[int | None, str, str
     return process.returncode, out.decode(), err.decode()
 
 
-async def check_interrupt(session: Session, workspace: str) -> None:
-    """Check that `interrupt()` stops only the command that keeps a shell busy."""
+async def check_interrupt(session: Session, workspace: str, *, unwinds: bool = True) -> None:
+    """Check that `interrupt()` stops only the command that keeps a shell busy.
+
+    `unwinds` is whether the shell can also leave the callers of the function that it is in.
+    """
     after = f"{workspace}/after"
-    job = await session.start_job("sleep 6; echo survived")
+    job = await session.start_job("sleep 10; echo survived")
     # With a directory of its own, the command runs in a subshell.
     for scope in ({}, {"cwd": "/tmp"}):
         with pytest.raises(SessionTimeoutError) as raised:
@@ -66,13 +69,22 @@ async def check_interrupt(session: Session, workspace: str) -> None:
         free = await session.exec_cmd(f"test ! -e {after} && echo free", timeout=10)
         assert free.stdout == "free\n"
 
+    nested = f"f() {{ sleep 60; echo x > {after}; }}\nwhile :; do f; echo x > {after}; done"
+    for command in (nested, f"{nested}\necho x > {after}") if unwinds else ():
+        with pytest.raises(SessionTimeoutError):
+            await session.exec_cmd(command, timeout=1)
+        await session.interrupt()
+        # Two lines, because the first must not be skipped along with the interrupted command.
+        free = await session.exec_cmd(f"test ! -e {after} &&\necho free\necho on", timeout=10)
+        assert free.stdout == "free\non\n"
+
     waiting = asyncio.create_task(session.exec_cmd("sleep 60"))
     await asyncio.sleep(0.5)
     await session.interrupt()
-    # Some shells still run the end of the line, which reports the status of the signal.
+    # Some shells still run the end of the line, which reports that the command failed.
     (outcome,) = await asyncio.wait_for(asyncio.gather(waiting, return_exceptions=True), 10)
     dropped = isinstance(outcome, SessionExecutionError) and "interrupted" in str(outcome)
-    assert dropped or (isinstance(outcome, CommandResult) and outcome.exit_code == 130)
+    assert dropped or (isinstance(outcome, CommandResult) and not outcome.ok)
 
     await session.interrupt()  # An idle shell survives it.
     assert (await job.wait(timeout=20)).stdout == "survived\n"
