@@ -615,7 +615,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `workflows/linux.yml` | Locked lint, format, type, and unit-test checks on Python 3.11 to 3.14, with a coverage minimum. Other jobs check the spelling and the workflows, test the lowest supported dependencies, and build and smoke-test the wheel. |
-| `workflows/macos.yml` | The unit tests on macOS with Python 3.11 and 3.14, and the integration tests that do not need Docker. |
+| `workflows/macos.yml` | The unit tests on macOS with Python 3.14, and the integration tests that do not need Docker. |
 | `workflows/integration.yml` | All integration tests, with SSH and SSHFS, on a hosted runner. |
 | `workflows/security.yml` | CodeQL, and dependency review of pull requests. Both run only while the repository is public. |
 | `workflows/release.yml` | PyPI publication, based on OIDC. It runs the linux and macos workflows first. |

@@ -42,7 +42,7 @@ def test_macos_workflow_contract() -> None:
         "push:",
         "workflow_call:",
         "contents: read",
-        'python-version: ["3.11", "3.14"]',
+        'python-version: "3.14"',
         "uv sync --locked",
         "uv run pytest -q",
         '--run-integration -m "integration and not docker"',

@@ -161,7 +161,7 @@ examples. The unit suite also runs the custom backend of
 ### Continuous integration
 
 The workflows in [`.github/workflows/`](../.github/workflows/) run the unit suite on Python 3.11 to
-3.14 on Linux, and on Python 3.11 and 3.14 on macOS. They run the integration tests on Python 3.12:
+3.14 on Linux, and on Python 3.14 on macOS. They run the integration tests on Python 3.12:
 all of them on Linux, and those that do not need Docker on macOS. In these tests, the
 runner is also the remote host.
 
