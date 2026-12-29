@@ -1671,8 +1671,8 @@ def discard_closed_output() -> bool:
     except (OSError, ValueError):
         return False  # An output without a file, such as one that a test captures.
     poll = select.poll()
-    poll.register(output, 0)  # Reports only a closed end.
-    if not poll.poll(0):
+    poll.register(output, select.POLLOUT)  # Asked for nothing, macOS doesn't report a closed end.
+    if not any(events & ~select.POLLOUT for _, events in poll.poll(0)):
         return False
     discard = os.open(os.devnull, os.O_WRONLY)
     os.dup2(discard, output)
