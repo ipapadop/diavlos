@@ -209,7 +209,8 @@ class Diavlos:
             A `Session` instance if found and its runtime is present, otherwise `None`. If the
             runtime is gone, the remaining resources are released and the record is deleted before
             `None` is returned. A record whose handle isn't a safe path component, or whose data
-            can't be used, is logged and ignored.
+            can't be used, is logged and ignored. So is a forward that can't be restored; its
+            `state` is then no longer `owned`, unless its tunnel still runs.
 
         Raises:
             SessionHostError: If the session is on another host.
@@ -223,8 +224,6 @@ class Diavlos:
                 release the session with `terminate_session()`.
             ForwardConfigurationError: If the recorded forwards or reverse forwards are
                 malformed.
-            ForwardSetupError: If a forward or reverse forward of a rebuilt session can't be
-                restored.
             SessionCleanupError: If releasing the resources of a vanished runtime fails; the
                 record is kept for `cleanup_session()`.
         """

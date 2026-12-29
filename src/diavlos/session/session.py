@@ -13,6 +13,7 @@ from diavlos.command import CommandResult, validate_command_scope
 from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, map_bounded, settled
 from diavlos.exceptions import (
     BatchSyncError,
+    ForwardSetupError,
     SessionExecutionError,
     SessionStateError,
     SessionTimeoutError,
@@ -402,15 +403,15 @@ class Session(ABC):
         return self._forward_manager.items
 
     async def reconcile_forwards(self) -> None:
-        """Restart any forward of this session whose tunnel is gone.
+        """Restart any forward of this session whose tunnel is gone or whose endpoint has moved.
 
         Raises:
             ForwardConfigurationError: If the recorded forwards are malformed.
-            ForwardSetupError: If a forward can't be restarted.
+            ForwardSetupError: If a forward can't be restarted. The others are restarted first.
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():
-            await self._forward_manager.reconcile()
+            await self._forward_manager.reconcile(await self._forward_retarget())
 
     @property
     def reverse_forwards(self) -> list[ResolvedReverseForward]:
@@ -428,15 +429,16 @@ class Session(ABC):
         return self._reverse_forward_manager.items
 
     async def reconcile_reverse_forwards(self) -> None:
-        """Restart any reverse forward of this session whose tunnel is gone.
+        """Restart any reverse forward of this session whose tunnel is gone or has moved.
 
         Raises:
             ForwardConfigurationError: If the recorded reverse forwards are malformed.
-            ForwardSetupError: If a reverse forward can't be restarted.
+            ForwardSetupError: If a reverse forward can't be restarted. The others are restarted
+                first.
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():
-            await self._reverse_forward_manager.reconcile()
+            await self._reverse_forward_manager.reconcile(await self._reverse_forward_retarget())
 
     async def reconcile_mounts(self) -> None:
         """Verify or restore every resolved mount owned by this session.
@@ -1036,6 +1038,24 @@ class Session(ABC):
         """
         return forwards
 
+    async def _forward_retarget(self) -> Callable[[ResolvedForward], ResolvedForward] | None:
+        """Return how to point a recorded forward at where its port is reached now.
+
+        Returns:
+            The function, or `None` if the backend's ports don't move.
+        """
+        return None
+
+    async def _reverse_forward_retarget(
+        self,
+    ) -> Callable[[ResolvedReverseForward], ResolvedReverseForward] | None:
+        """Return how to point a recorded reverse forward at where its host is reached now.
+
+        Returns:
+            The function, or `None` if the session always reaches its host at the same address.
+        """
+        return None
+
     async def _bind_late_reverse_forwards(
         self, forwards: list[ResolvedReverseForward]
     ) -> list[ResolvedReverseForward]:
@@ -1086,11 +1106,21 @@ class Session(ABC):
         """Verify or restore every mount, forward, and reverse forward this session owns.
 
         A rebuilt session calls this once its fields are set, since the backend's
-        reconciliation may read them.
+        reconciliation may read them. A forward that can't be restored is only logged: commands
+        don't need it, and only a rebuilt session can remove it.
         """
         await self.reconcile_mounts()
-        await self.reconcile_forwards()
-        await self.reconcile_reverse_forwards()
+        for reconcile in (self.reconcile_forwards, self.reconcile_reverse_forwards):
+            try:
+                await reconcile()
+            except ForwardSetupError as exc:
+                logger.warning(
+                    # The message holds only fixed text, port numbers, and a container ID.
+                    "Session %r: %s: %s",
+                    self.handle_id,
+                    exc,
+                    type(exc.__cause__ or exc).__name__,
+                )
 
     def _require_active(self) -> None:
         """Reject creating or changing the resources of a session that isn't active.

@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from diavlos import ForwardSpec
-from diavlos.exceptions import TransportError
+from diavlos.exceptions import ForwardSetupError, TransportError
 from diavlos.forward import ForwardManager
 from diavlos.registry import SessionRegistry
-from diavlos.session import SessionFactory, TmuxSession
+from diavlos.session import Session, SessionFactory, TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport
 from tests import waiting
@@ -100,7 +100,7 @@ async def test_dead_tunnel_is_restored(
     )
 
     # Kill the tunnel out from under the session, as a restart of the caller would.
-    _close_master(forward.control_path, transport.host)
+    support.close_master(forward.control_path, transport.host)
     assert not support.reachable(forward.local_port)
 
     stored = isolated_registry.get_session(session.handle_id)
@@ -115,6 +115,68 @@ async def test_dead_tunnel_is_restored(
         timeout=15.0,
     )
     await rebuilt.terminate()
+
+
+async def test_taken_port_does_not_block_session(
+    request: pytest.FixtureRequest,
+    ssh_tmux_transport: SSHTransport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """A session whose forward can't be restored still runs commands, and can remove it."""
+    transport = ssh_tmux_transport
+    session_name, workspace = support.tmux_names(request, transport)
+    session = await SessionFactory().create(
+        SessionType.TMUX,
+        transport,
+        isolated_registry,
+        host=transport.host,
+        session_name=session_name,
+        workspace=workspace,
+        forwards=[ForwardSpec(remote_port=22), ForwardSpec(remote_port=22)],
+    )
+    support.add_finalizer(request, session.terminate)
+    broken, other = session.forwards
+    for forward in (broken, other):
+        support.close_master(forward.control_path, transport.host)
+
+    async def rebuild() -> Session:
+        stored = isolated_registry.get_session(session.handle_id)
+        return await SessionFactory().rebuild(
+            stored["type"], stored["data"], transport, isolated_registry
+        )
+
+    with socket.create_server(("127.0.0.1", broken.local_port)):
+        rebuilt = await rebuild()
+
+        assert [forward.state.value for forward in rebuilt.forwards] == ["acquiring", "owned"]
+        assert (await rebuilt.exec_cmd("echo works", timeout=10)).stdout == "works\n"
+
+    rebuilt = await rebuild()  # The port is free again.
+    assert [forward.state.value for forward in rebuilt.forwards] == ["owned", "owned"]
+    assert support.reachable(broken.local_port)
+
+    await rebuilt.remove_forward(broken.local_port)
+    assert [forward.local_port for forward in rebuilt.forwards] == [other.local_port]
+
+
+async def test_silent_host_is_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host that accepts the connection and then says nothing leaves no `ssh` behind."""
+    monkeypatch.setattr("diavlos.forward.tunnel.SSH_TIMEOUT_SECONDS", 1)
+    manager = ForwardManager("127.0.0.1", tmux_registry(), "h")
+    [forward] = manager.resolve([ForwardSpec(remote_port=22)])
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        wrapper = tmp_path / "ssh"
+        wrapper.write_text(f'#!/bin/sh\nexec ssh -o Port={server.getsockname()[1]} "$@"\n')
+        wrapper.chmod(0o700)
+        monkeypatch.setattr(SSHTransport, "executable", str(wrapper))
+
+        with pytest.raises(ForwardSetupError) as raised:
+            await manager.start([forward])
+
+    assert "did not end within 1 seconds" in str(raised.value.__cause__)
+    assert manager.items == []
+    left = subprocess.run(["pgrep", "-f", forward.control_path], check=False, capture_output=True)
+    assert left.stdout == b""
 
 
 async def test_concurrent_connections(
@@ -273,8 +335,3 @@ async def test_proxy_command(
             assert client.recv(4) == b"SSH-"
     finally:
         await manager.release_all()
-
-
-def _close_master(control_path: str, host: str) -> None:
-    """Ask one forward's SSH master to exit, as a caller-side restart would."""
-    subprocess.run(["ssh", "-S", control_path, "-O", "exit", host], check=False, timeout=10)

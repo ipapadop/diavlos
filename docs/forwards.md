@@ -89,7 +89,17 @@ the port forwards, agent forwarding, X11 forwarding, or `LocalCommand` that your
 the host. It carries only the forward that Diavlos adds through its control socket.
 
 A forward holds no state, so a session rebuilt from the registry restarts each forward whose tunnel
-is gone. Mounts differ: Diavlos restores a mount only after its target passes safety checks, and it
+is gone. If one cannot be restarted, for example because another program uses its local port, the
+session is rebuilt without it. Diavlos logs a warning, and the `state` of that forward is no longer
+`owned`, unless its tunnel still runs. The next rebuild tries again. `remove_forward()` or
+`remove_reverse_forward()` drops it. To get the error, call `reconcile_forwards()` or
+`reconcile_reverse_forwards()`. Both try every forward before they raise `ForwardSetupError`.
+
+Each `ssh` command that opens, checks, or closes a tunnel is stopped after 60 seconds. The limits of
+the `SSHTransport` do not apply to it. A `ConnectTimeout` in your ssh_config does. An open tunnel has
+no time limit.
+
+Mounts differ: Diavlos restores a mount only after its target passes safety checks, and it
 reports a declared Docker mount instead of making it again. See [SSHFS mounts](sshfs-mounts.md).
 
 Diavlos releases forwards with the session. It reports a failure to close one in the same way as a

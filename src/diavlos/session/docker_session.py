@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, closing
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Self, cast
+from typing import Any, NoReturn, Self, cast
 
 import docker
 from docker.utils import socket as docker_socket
@@ -490,35 +490,39 @@ class DockerSession(Session):
             if len(bound) < len(mounts):
                 await super().reconcile_mounts()
 
-    async def reconcile_forwards(self) -> None:
-        """Move each tunnel whose container port has moved, then restart any that is gone.
+    async def _forward_retarget(self) -> Callable[[ResolvedForward], ResolvedForward] | None:
+        """Return how to point a forward at the container as it is now.
 
         A restarted container can take a new address, and Docker can publish its ports on
         new host ports, while a tunnel to the old target still looks healthy.
 
-        Raises:
-            ForwardSetupError: If the container can't be inspected, or a forward can't be moved or
-                restarted.
-            SessionStateError: If the session isn't active.
+        Returns:
+            The function, or `None` if no forward has a tunnel. It raises if the container can't
+            be inspected, so that the tunnels are still checked.
         """
-        async with self._while_active():
-            if any(forward.tunnelled for forward in self.forwards):
-                retarget = await self._network.retarget()
-                await self._forward_manager.redirect(lambda f: self._current_target(f, retarget))
-            await super().reconcile_forwards()
+        if not any(forward.tunnelled for forward in self.forwards):
+            return None
+        try:
+            retarget = await self._network.retarget()
+        except ForwardSetupError as exc:
+            return partial(_refuse_to_retarget, reason=str(exc))
+        return partial(self._current_target, retarget=retarget)
 
-    async def reconcile_reverse_forwards(self) -> None:
-        """Move each reverse forward whose container gateway changed, then restart any gone.
+    async def _reverse_forward_retarget(
+        self,
+    ) -> Callable[[ResolvedReverseForward], ResolvedReverseForward] | None:
+        """Return how to make a reverse forward listen on the container's current gateway.
 
-        Raises:
-            ForwardSetupError: If the container can't be inspected or has no gateway, or a reverse
-                forward can't be moved, restarted, or confirmed reachable.
-            SessionStateError: If the session isn't active.
+        Returns:
+            The function, or `None` if no reverse forward has a tunnel. It raises if the container
+            can't be inspected or has no gateway, so that the tunnels are still checked.
         """
-        async with self._while_active():
-            if any(forward.tunnelled for forward in self.reverse_forwards):
-                await self._reverse_forward_manager.redirect(await self._network.reverse_retarget())
-            await super().reconcile_reverse_forwards()
+        if not any(forward.tunnelled for forward in self.reverse_forwards):
+            return None
+        try:
+            return await self._network.reverse_retarget()
+        except ForwardSetupError as exc:
+            return partial(_refuse_to_retarget, reason=str(exc))
 
     async def _bind_late_reverse_forwards(
         self, forwards: list[ResolvedReverseForward]
@@ -929,6 +933,20 @@ class DockerSession(Session):
         """
         result = await self.exec_cmd(self._HOME_COMMAND)
         return result.stdout.strip() if result.ok else ""
+
+
+def _refuse_to_retarget(
+    _tunnel: ResolvedForward | ResolvedReverseForward, *, reason: str
+) -> NoReturn:
+    """Stand in for a retarget function of a container that can't be asked.
+
+    Args:
+        reason: Why it can't be asked.
+
+    Raises:
+        ForwardSetupError: Always.
+    """
+    raise ForwardSetupError(reason)
 
 
 def _running_file(staging: PurePosixPath) -> str:

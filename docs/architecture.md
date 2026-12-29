@@ -337,6 +337,16 @@ A master clears the forwardings of the caller's ssh_config. Diavlos then gives t
 forwarding through the control socket. One command cannot do both, because the option that clears
 the configured forwardings also clears those on the command line.
 
+Each `ssh` command that manages a tunnel has a time limit, because it runs while the lock of the
+session is held. The CLI also holds the lock of its registry then.
+
+### Forwards that cannot be restored
+
+A rebuild tries every tunnel once. One that fails is logged, not raised: commands do not need it, and
+only a rebuilt session can remove it. It stays recorded as `acquiring`, so that the next rebuild
+closes what may be left of it and tries again. A mount that fails does raise, because a command that
+runs without it could write to the wrong place.
+
 ### Docker sessions on a remote host
 
 - Late forwards are tunneled to the network address of the container.
@@ -498,7 +508,7 @@ See [Command line](cli.md).
 - `call_in_thread` runs a blocking call in a daemon thread of its own.
 - `settled` awaits work to its end, for a while even when its caller is cancelled.
 - `was_abandoned` reports whether a step that `settled` gave up may still take effect.
-- `within` limits a wait.
+- `within` limits a wait. It returns only after what it waited for has ended.
 
 ### Forwards: `src/diavlos/forward/`
 
@@ -506,7 +516,7 @@ See [Command line](cli.md).
 |---|---|
 | `models.py` | The typed models `ForwardSpec`, `ResolvedForward`, `ReverseForwardSpec`, and `ResolvedReverseForward`. |
 | `records.py` | Validation and decoding of recorded forward collections. |
-| `tunnel.py` | `TunnelManager`, the SSH-master lifecycle that both kinds share: recording, concurrent health checks, reconciliation, redirection, and release. |
+| `tunnel.py` | `TunnelManager`, the SSH-master lifecycle that both kinds share: recording, concurrent health checks, reconciliation, and release. |
 | `manager.py` | `ForwardManager`, which resolves the local ports of forwards. |
 | `reverse.py` | `ReverseForwardManager`, which opens a caller port on the session host through the control socket of the master. |
 
