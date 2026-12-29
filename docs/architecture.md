@@ -516,7 +516,7 @@ See [Command line](cli.md).
 |---|---|
 | `models.py` | The typed models `ForwardSpec`, `ResolvedForward`, `ReverseForwardSpec`, and `ResolvedReverseForward`. |
 | `records.py` | Validation and decoding of recorded forward collections. |
-| `tunnel.py` | `TunnelManager`, the SSH-master lifecycle that both kinds share: recording, concurrent health checks, reconciliation, redirection, and release. |
+| `tunnel.py` | `TunnelManager`, the SSH-master lifecycle that both kinds share: recording, concurrent health checks, reconciliation, and release. |
 | `manager.py` | `ForwardManager`, which resolves the local ports of forwards. |
 | `reverse.py` | `ReverseForwardManager`, which opens a caller port on the session host through the control socket of the master. |
 

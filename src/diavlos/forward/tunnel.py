@@ -246,7 +246,6 @@ class TunnelManager(ABC, Generic[_T]):
                 return []
             current = [tunnel for tunnel in recorded if tunnel.state.needs_release]
             healths = await self.health_all(current)
-            restarted: list[tuple[str, int]] = []
             failed: list[tuple[int, Exception]] = []
             for index, (tunnel, health) in enumerate(zip(list(current), healths, strict=True)):
                 try:
@@ -258,7 +257,7 @@ class TunnelManager(ABC, Generic[_T]):
                         continue
                     # Also if no master answered: one that hangs would keep the socket, and the new
                     # master would run without one, where nothing could close it.
-                    await self._close(tunnel)
+                    await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
                     # A master that starts but never gets its forwarding must not stay
                     # recorded owned, or the next reconcile trusts it.
                     current[index] = target.in_state(ResourceState.ACQUIRING)
@@ -268,9 +267,15 @@ class TunnelManager(ABC, Generic[_T]):
                     current[index] = current[index].in_state(ResourceState.ACQUIRING)
                     failed.append((tunnel.local_port, exc))
                     continue
+                # Saved with the next change: until then the record only causes another restart.
                 current[index] = opened.in_state(ResourceState.OWNED)
-                self._persist(current)
-                restarted.append(("moved" if moved else "restored", tunnel.local_port))
+                logger.info(
+                    "Session %r: %s the %s of local port %d",
+                    self.handle_id,
+                    "moved" if moved else "restored",
+                    self._noun,
+                    tunnel.local_port,
+                )
             self._persist(current)
             if len(current) != len(recorded):
                 logger.debug(
@@ -279,21 +284,10 @@ class TunnelManager(ABC, Generic[_T]):
                     len(recorded) - len(current),
                     self._noun,
                 )
-            for change, local_port in restarted:
-                logger.info(
-                    "Session %r: %s the %s of local port %d",
-                    self.handle_id,
-                    change,
-                    self._noun,
-                    local_port,
-                )
             if failed:
                 ports = ", ".join(str(local_port) for local_port, _ in failed)
-                msg = (
-                    f"Could not restore the {self._noun} of local port {ports}"
-                    if len(failed) == 1
-                    else f"Could not restore the {self._noun}s of local ports {ports}"
-                )
+                plural = "s" if len(failed) > 1 else ""
+                msg = f"Could not restore the {self._noun}{plural} of local port{plural} {ports}"
                 raise ForwardSetupError(msg) from failed[0][1]
             return current
 
@@ -616,7 +610,7 @@ class TunnelManager(ABC, Generic[_T]):
             return ForwardHealth.ABSENT
         return ForwardHealth.HEALTHY
 
-    async def _close(self, tunnel: _T) -> None:
+    async def _close(self, tunnel: _T, *, absent: bool = False) -> None:
         """Ask one tunnel's master to exit, accepting a master that is already gone.
 
         The control socket is on the caller's machine, where this process runs, so it is
@@ -624,6 +618,8 @@ class TunnelManager(ABC, Generic[_T]):
 
         Args:
             tunnel: The tunnel to close.
+            absent: `True` if a check just found no master, so that a hanging one isn't waited for
+                twice.
 
         Raises:
             ForwardConfigurationError: If something other than a socket of this user is
@@ -635,7 +631,7 @@ class TunnelManager(ABC, Generic[_T]):
         path = tunnel.control_path
         # Checked first: a master isn't asked to exit through anything but its own socket.
         present = _own_socket_at(path)
-        if await self._health_of(tunnel) is ForwardHealth.ABSENT:
+        if absent or await self._health_of(tunnel) is ForwardHealth.ABSENT:
             if present and _answers(path):
                 # Without its socket, nothing could close the master any more.
                 msg = f"The SSH master at {path!r} still runs, but ssh can't check it"

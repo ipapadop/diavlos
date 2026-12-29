@@ -975,8 +975,7 @@ async def test_hanging_master_is_not_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second master would run without a socket, where nothing could close it."""
-    monkeypatch.setattr("diavlos.forward.tunnel.SSH_TIMEOUT_SECONDS", 0.05)
-    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
+    directory = tmp_path / Path(CONTROL_DIRECTORY).name
     directory.mkdir()
     path = directory / "fwd-h-9001"
     registry = tmux_registry()
@@ -990,4 +989,5 @@ async def test_hanging_master_is_not_replaced(
         with pytest.raises(ForwardSetupError, match="Could not restore"):
             await _manager(registry=registry, runner=runner).reconcile()
 
-    assert runner.opened == []
+    # Checked once, because each check of a hanging master takes the whole time limit.
+    assert [command.split(" -O ")[1] for command in runner.commands] == ["check -- user@host"]

@@ -490,38 +490,36 @@ class DockerSession(Session):
             if len(bound) < len(mounts):
                 await super().reconcile_mounts()
 
-    async def reconcile_forwards(self) -> None:
-        """Move each tunnel whose container port has moved, then restart any that is gone.
+    async def _forward_retarget(self) -> Callable[[ResolvedForward], ResolvedForward] | None:
+        """Return how to point a forward at the container as it is now.
 
         A restarted container can take a new address, and Docker can publish its ports on
         new host ports, while a tunnel to the old target still looks healthy.
 
-        Raises:
-            ForwardSetupError: If the container can't be inspected, or a forward can't be moved or
-                restarted.
-            SessionStateError: If the session isn't active.
-        """
-        async with self._while_active():
-            if not any(forward.tunnelled for forward in self.forwards):
-                await super().reconcile_forwards()
-                return
-            retarget = await self._network.retarget()
-            await self._forward_manager.reconcile(lambda f: self._current_target(f, retarget))
-
-    async def reconcile_reverse_forwards(self) -> None:
-        """Move each reverse forward whose container gateway changed, then restart any gone.
+        Returns:
+            The function, or `None` if no forward has a tunnel.
 
         Raises:
-            ForwardSetupError: If the container can't be inspected or has no gateway, or a reverse
-                forward can't be moved, restarted, or confirmed reachable.
-            SessionStateError: If the session isn't active.
+            ForwardSetupError: If the container can't be inspected.
         """
-        async with self._while_active():
-            if not any(forward.tunnelled for forward in self.reverse_forwards):
-                await super().reconcile_reverse_forwards()
-                return
-            retarget = await self._network.reverse_retarget()
-            await self._reverse_forward_manager.reconcile(retarget)
+        if not any(forward.tunnelled for forward in self.forwards):
+            return None
+        return partial(self._current_target, retarget=await self._network.retarget())
+
+    async def _reverse_forward_retarget(
+        self,
+    ) -> Callable[[ResolvedReverseForward], ResolvedReverseForward] | None:
+        """Return how to make a reverse forward listen on the container's current gateway.
+
+        Returns:
+            The function, or `None` if no reverse forward has a tunnel.
+
+        Raises:
+            ForwardSetupError: If the container can't be inspected or has no gateway.
+        """
+        if not any(forward.tunnelled for forward in self.reverse_forwards):
+            return None
+        return await self._network.reverse_retarget()
 
     async def _bind_late_reverse_forwards(
         self, forwards: list[ResolvedReverseForward]

@@ -41,6 +41,7 @@ from diavlos import (
     MountCleanupError,
     MountSpec,
     RegistryDataError,
+    ResourceState,
     ReverseForwardSpec,
     Session,
     SessionCleanupError,
@@ -942,7 +943,7 @@ async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
                 "local_port": item.local_port,
                 "remote_host": item.spec.target_host,
                 "remote_port": item.spec.remote_port,
-                "open": item.state == "owned",
+                "open": item.state is ResourceState.OWNED,
             }
             for item in session.forwards
         ] + [
@@ -952,7 +953,7 @@ async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
                 "local_port": item.local_port,
                 "remote_host": item.remote_host,
                 "remote_port": item.remote_port,
-                "open": item.state == "owned",
+                "open": item.state is ResourceState.OWNED,
             }
             for item in session.reverse_forwards
         ]

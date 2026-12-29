@@ -100,7 +100,7 @@ async def test_dead_tunnel_is_restored(
     )
 
     # Kill the tunnel out from under the session, as a restart of the caller would.
-    _close_master(forward.control_path, transport.host)
+    support.close_master(forward.control_path, transport.host)
     assert not support.reachable(forward.local_port)
 
     stored = isolated_registry.get_session(session.handle_id)
@@ -137,7 +137,7 @@ async def test_taken_port_does_not_block_session(
     support.add_finalizer(request, session.terminate)
     broken, other = session.forwards
     for forward in (broken, other):
-        _close_master(forward.control_path, transport.host)
+        support.close_master(forward.control_path, transport.host)
 
     async def rebuild() -> Session:
         stored = isolated_registry.get_session(session.handle_id)
@@ -335,8 +335,3 @@ async def test_proxy_command(
             assert client.recv(4) == b"SSH-"
     finally:
         await manager.release_all()
-
-
-def _close_master(control_path: str, host: str) -> None:
-    """Ask one forward's SSH master to exit, as a caller-side restart would."""
-    subprocess.run(["ssh", "-S", control_path, "-O", "exit", host], check=False, timeout=10)

@@ -40,6 +40,7 @@ from diavlos import (
     ResolvedForward,
     ResolvedMount,
     ResolvedReverseForward,
+    ResourceState,
     ReverseForwardSpec,
     Session,
     SessionExecutionError,
@@ -1000,7 +1001,9 @@ def test_forwards_lists_both_directions(
 ) -> None:
     session.forwards = [
         # The tunnel to a container connects elsewhere than the port that was asked for.
-        ResolvedForward(ForwardSpec(remote_port=80), 8080, state="owned", connect_host="172.17.0.2")
+        ResolvedForward(
+            ForwardSpec(remote_port=80), 8080, state=ResourceState.OWNED, connect_host="172.17.0.2"
+        )
     ]
     session.reverse_forwards = [
         ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 4000, remote_host="172.17.0.1")
