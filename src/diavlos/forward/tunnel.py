@@ -32,6 +32,7 @@ from diavlos.exceptions import (
     ForwardSetupError,
     TransportError,
 )
+from diavlos.forward.master_process import end_masters, master_options
 from diavlos.forward.models import ForwardHealth
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
@@ -260,8 +261,12 @@ class TunnelManager(ABC, Generic[_T]):
                     if not tunnel.tunnelled or (healthy and not moved):
                         current[index] = target.in_state(ResourceState.OWNED)
                         continue
+                    # First: without the directory, no master could start, so the tunnel stays open.
+                    # If ssh can't connect again, the tunnel is lost. The old master can't stay
+                    # until the new one runs, because it removes the new socket when it ends.
+                    self._require_private_directory(tunnel)
                     # Also if no master answered: one that hangs would keep the socket, and the new
-                    # master would run without one, where nothing could close it.
+                    # master would run without one, where ssh couldn't close it.
                     await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
                     # A master that starts but never gets its forwarding must not stay
                     # recorded owned, or the next reconcile trusts it.
@@ -421,11 +426,7 @@ class TunnelManager(ABC, Generic[_T]):
             self._noun,
             tunnel.local_port,
         )
-        # A recorded tunnel can outlive it: a restart of this machine empties `/tmp`.
-        directory = Path(tunnel.control_path).parent
-        if not make_private(directory):
-            msg = f"SSH control directory {str(directory)!r} is not a private directory"
-            raise ForwardSetupError(msg)
+        self._require_private_directory(tunnel)
         try:
             # A start that a cancellation stopped waiting for could still leave a master,
             # after a release has looked for its socket.
@@ -441,6 +442,22 @@ class TunnelManager(ABC, Generic[_T]):
         except BaseException:
             await self._close_unopened(tunnel)
             raise
+
+    def _require_private_directory(self, tunnel: _T) -> None:
+        """Make the directory of a tunnel's control socket if it is gone.
+
+        A recorded tunnel can outlive it: a restart of this machine empties `/tmp`.
+
+        Args:
+            tunnel: The tunnel.
+
+        Raises:
+            ForwardSetupError: If the directory can't be made or isn't private.
+        """
+        directory = Path(tunnel.control_path).parent
+        if not make_private(directory):
+            msg = f"SSH control directory {str(directory)!r} is not a private directory"
+            raise ForwardSetupError(msg)
 
     async def _close_unopened(self, tunnel: _T) -> None:
         """Close the master of a tunnel that couldn't be opened, logging a failure to.
@@ -630,7 +647,8 @@ class TunnelManager(ABC, Generic[_T]):
         """Ask one tunnel's master to exit, accepting a master that is already gone.
 
         The control socket is on the caller's machine, where this process runs, so it is
-        inspected and removed directly rather than through `runner`.
+        inspected and removed directly rather than through `runner`. A master that runs without
+        its socket is found by its arguments and ended by a signal, also if another one answers.
 
         Args:
             tunnel: The tunnel to close.
@@ -641,23 +659,33 @@ class TunnelManager(ABC, Generic[_T]):
             ForwardConfigurationError: If something other than a socket of this user is
                 at the control path.
             ForwardSetupError: If ssh could read the session's host as something else.
-            TransportError: If the master can't be checked although it still runs, or doesn't
-                accept the exit request.
+            TransportError: If the master can't be checked although it still runs, doesn't
+                accept the exit request, or runs without its socket and can't be ended.
         """
         path = tunnel.control_path
         # Checked first: a master isn't asked to exit through anything but its own socket.
         present = _own_socket_at(path)
         if absent or await self._health_of(tunnel) is ForwardHealth.ABSENT:
             if present and _answers(path):
-                # Without its socket, nothing could close the master any more.
+                # Its socket stays: without it, ssh could never ask the master to exit.
                 msg = f"The SSH master at {path!r} still runs, but ssh can't check it"
                 raise TransportError(msg)
-            # Nothing is listening on the control socket, so there is no master to ask.
+            # Nothing listens there, but a master that lost its socket may still run.
+            if await end_masters(path):
+                logger.info(
+                    "Session %r: ended the SSH master of the %s of local port %d, whose control "
+                    "socket was gone",
+                    self.handle_id,
+                    self._noun,
+                    tunnel.local_port,
+                )
             if present:
                 # One local system call; a worker thread would cost more than it frees.
                 Path(path).unlink(missing_ok=True)  # noqa: ASYNC240
             return
         await self._run_ssh(self._control_command(tunnel, "exit"))
+        # An earlier master can have lost this path to the one that answered.
+        await end_masters(path)
 
     def _still_runs(self, tunnel: _T, health: ForwardHealth) -> bool:
         """Return whether a tunnel's master runs, although ssh may have failed to check it.
@@ -739,9 +767,7 @@ class TunnelManager(ABC, Generic[_T]):
                 # doesn't carry over here: repoint SSHTransport by assignment.
                 SSHTransport.executable,
                 [
-                    "-M",
-                    "-S",
-                    tunnel.control_path,
+                    *master_options(tunnel.control_path),
                     "-f",
                     "-N",
                     "-o",

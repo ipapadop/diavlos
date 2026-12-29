@@ -356,6 +356,11 @@ Each tunnel is an SSH master on the caller. The record names the control socket 
 that a later process can close it. The record holds no process ID, because that ID could become
 stale and name another process.
 
+The socket can vanish while its master runs, so a missing socket does not prove that the tunnel is
+closed. A release therefore also looks for a process of this user whose arguments start a master
+with the recorded control path. The path holds the handle of the session, so no other process has
+it.
+
 A master clears the forwardings of the caller's ssh_config. Diavlos then gives the master its own
 forwarding through the control socket. One command cannot do both, because the option that clears
 the configured forwardings also clears those on the command line.
@@ -506,6 +511,7 @@ or of the lock.
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |
 | `host_fallbacks.py` | Commands that stand in for `/proc`, `timeout`, and `findmnt` on a session host without them, such as macOS. The shell chooses on the host. See [macOS hosts](#macos-hosts). |
+| `local_processes.py` | The process IDs and process arguments of the machine that runs Diavlos, on Linux and macOS. |
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
 | `private_directory.py` | Creates a private directory under a fixed `/tmp` root on the session host. Refuses a root that another user could control. Used for the session root and everything made in it. |
 | `session_root.py` | `SessionRoot`: the private root of a session, its record field, and the names of the subdirectories that each backend keeps in it. |
@@ -543,6 +549,7 @@ See [Command line](cli.md).
 | `models.py` | The typed models `ForwardSpec`, `ResolvedForward`, `ReverseForwardSpec`, and `ResolvedReverseForward`. |
 | `records.py` | Validation and decoding of recorded forward collections. |
 | `tunnel.py` | `TunnelManager`, the SSH-master lifecycle that both kinds share: recording, concurrent health checks, reconciliation, and release. |
+| `master_process.py` | Finding and ending an SSH master whose control socket is gone. |
 | `manager.py` | `ForwardManager`, which resolves the local ports of forwards. |
 | `reverse.py` | `ReverseForwardManager`, which opens a caller port on the session host through the control socket of the master. |
 

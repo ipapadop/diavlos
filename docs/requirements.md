@@ -49,6 +49,9 @@ On macOS, only root can read the start of another user's process by the clock th
 only such processes are left of a session, as from `sudo`, a retry of its cleanup fails until they
 end.
 
+On Linux, the caller also needs `/proc`, to close a forward [whose control socket is
+gone](forwards.md#tunnels-rebuilds-and-release).
+
 ### macOS session hosts
 
 macOS includes every program that the table names, except these:

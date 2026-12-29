@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from diavlos import ForwardSpec
+from diavlos import ForwardSpec, ReverseForwardSpec
 from diavlos.exceptions import ForwardSetupError, TransportError
 from diavlos.forward import ForwardHealth, ForwardManager
 from diavlos.registry import SessionRegistry
@@ -179,6 +179,57 @@ async def test_taken_port_does_not_block_session(
 
     await rebuilt.remove_forward(broken.local_port)
     assert [forward.local_port for forward in rebuilt.forwards] == [other.local_port]
+
+
+async def test_tunnel_without_its_socket_is_closed(
+    request: pytest.FixtureRequest,
+    ssh_tmux_transport: SSHTransport,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleanup of `/tmp` or a logout removes the socket of a tunnel, which stays open."""
+    # The path of `tmp_path` is too long for a socket.
+    runtime_directory = Path(tempfile.mkdtemp(dir="/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(runtime_directory, ignore_errors=True))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_directory))
+    transport = ssh_tmux_transport
+    session_name, workspace = support.tmux_names(request, transport)
+    with socket.create_server(("127.0.0.1", 0)) as service:
+        session = await SessionFactory().create(
+            SessionType.TMUX,
+            transport,
+            isolated_registry,
+            host=transport.host,
+            session_name=session_name,
+            workspace=workspace,
+            forwards=[ForwardSpec(remote_port=22)],
+            reverse_forwards=[ReverseForwardSpec(local_port=service.getsockname()[1])],
+        )
+        support.add_finalizer(request, session.terminate)
+        [forward], [reverse] = session.forwards, session.reverse_forwards
+        listening = f"bash -c 'exec 3<>/dev/tcp/127.0.0.1/{reverse.remote_port}'"
+
+        shutil.rmtree(runtime_directory)
+        await session.reconcile_forwards()
+        assert support.reachable(forward.local_port)
+        assert Path(forward.control_path).is_socket()
+
+        Path(forward.control_path).unlink()
+        assert support.reachable(forward.local_port)
+        await transport.run(listening)
+        # Version 0.1.0 could start another master at the path of one that lost its socket.
+        options = ["-o", "ControlPersist=yes", "-o", "BatchMode=yes"]
+        subprocess.run(
+            ["ssh", "-M", "-S", reverse.control_path, "-f", "-N", *options, transport.host],
+            check=True,
+            stderr=subprocess.DEVNULL,
+        )
+
+        await session.terminate()
+
+        assert not support.reachable(forward.local_port)
+        with pytest.raises(TransportError):
+            await transport.run(listening)
 
 
 async def test_silent_host_is_given_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

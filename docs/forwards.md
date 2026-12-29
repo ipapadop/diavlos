@@ -102,6 +102,16 @@ no time limit.
 Mounts differ: Diavlos restores a mount only after its target passes safety checks, and it
 reports a declared Docker mount instead of making it again. See [SSHFS mounts](sshfs-mounts.md).
 
+A control socket can vanish while its tunnel is open. A logout can remove `XDG_RUNTIME_DIR`, and a
+cleanup of old files in `/tmp` does not recognize that `ssh` uses the socket. Diavlos then finds the
+`ssh` process by the socket path in its arguments and ends it, both to release the forward and to
+restore it. If the directory of the socket cannot be made again as a private one, a restore leaves
+the tunnel open and recorded. Otherwise the restore closes the tunnel before it connects again. If
+`ssh` then cannot connect, for example because the SSH agent is gone, the forward stops working.
+Diavlos reports the failure and keeps the record, so a later `reconcile_forwards()` can restore it.
+On a system other than Linux and macOS, Diavlos cannot find the process. It logs a warning, and you
+must check for such a process yourself.
+
 Diavlos releases forwards with the session. It reports a failure to close one in the same way as a
 failure to release a mount, and keeps the record for a retry.
 

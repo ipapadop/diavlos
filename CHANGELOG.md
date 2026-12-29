@@ -37,6 +37,13 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
+### Security
+
+- A forward whose control socket was gone stayed open after `terminate()` or `remove_forward()`
+  reported success. A logout or a cleanup of `/tmp` can remove the socket. Diavlos now finds the
+  `ssh` process of the forward and ends it. Version 0.1.0 has this problem. To find a forward that
+  an earlier version left open, run `ps -eo pid,args | grep 'diavlos-ssh-.*fwd-'`.
+
 ### Changed
 
 - A Docker daemon that runs containers in a virtual machine, on any system, is recognized by its
