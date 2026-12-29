@@ -265,6 +265,11 @@ What happens to the commands depends on the session:
 In tmux, the terminal drops everything that waits for the shell. If another task or process sends a
 command at that same moment, the terminal can drop it too. Give such a command a `timeout`.
 
+If the shell of a tmux session is a bash older than 4.0, such as `/bin/bash` on macOS, an interrupt
+stops only the program that is running. The shell then goes on with the rest of the command, unless
+the program ran in a loop. To avoid this, give the command a `cwd` or `env`, so that it runs in a
+subshell, which ends as a whole.
+
 If you create a dtach session with a `shell` other than bash, an interrupt leaves only the function
 or sourced script that is running. The caller of that function in your command then goes on. To
 avoid this, give the command a `cwd` or `env`, so that it runs in a subshell, which ends as a whole.

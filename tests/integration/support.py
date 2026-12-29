@@ -60,15 +60,18 @@ def connection_options(config: SSHFSConfig) -> list[str]:
     return options
 
 
-async def check_interrupt(session: Session, workspace: str, *, unwinds: bool = True) -> None:
+async def check_interrupt(
+    session: Session, workspace: str, *, unwinds: bool = True, stops_lists: bool = True
+) -> None:
     """Check that `interrupt()` stops only the command that keeps a shell busy.
 
     `unwinds` is whether the shell can also leave the callers of the function that it is in.
+    `stops_lists` is whether the shell itself, not only a subshell, leaves out the rest of a list.
     """
     after, begun, finish = (f"{workspace}/{name}" for name in ("after", "begun", "finish"))
     job = await session.start_job(f"until [ -e {finish} ]; do sleep 0.1; done; echo survived")
     # With a directory of its own, the command runs in a subshell.
-    for scope in ({}, {"cwd": "/tmp"}):
+    for scope in ({}, {"cwd": "/tmp"}) if stops_lists else ({"cwd": "/tmp"},):
         with pytest.raises(SessionTimeoutError) as raised:
             await session.exec_cmd(
                 f"echo out; echo err >&2; sleep 60; echo x > {after}", timeout=1, **scope
