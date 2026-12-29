@@ -13,6 +13,9 @@ All notable changes to this project are documented in this file. The format is b
 - macOS, for the caller and for the session host: tmux and dtach sessions, jobs, SSH, forwards, and
   SSHFS mounts with FUSE-T, which need `allow_other`. Docker on macOS has limits and is not in the
   regular tests. See [Requirements](docs/requirements.md#supported-platforms).
+- `session_root_parent` for `create_session()`, and `diavlos-cli create --session-root-parent`, which
+  keep the files of a session outside `/tmp`. The host can delete old files from `/tmp`, also those of
+  a running job. See [Directory of the session root](docs/sessions.md#directory-of-the-session-root).
 - `diavlos-cli push` and `pull`, which copy files and directories to and from a session. See
   [File copies](docs/cli.md#file-copies).
 - `diavlos-cli forward`, `reverse-forward`, `forwards`, `remove-forward`, and

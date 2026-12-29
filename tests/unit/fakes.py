@@ -2,6 +2,7 @@
 """Fake transports, records of tmux sessions, and real shells, shared by the unit tests."""
 
 import asyncio
+import os
 import shlex
 import shutil
 from collections.abc import Coroutine
@@ -18,7 +19,8 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
 from diavlos.runtime.dtach import INTERRUPT_TRAP
 from diavlos.session import SessionLifecycle
-from diavlos.session_root import SessionRoot
+from diavlos.session_root import SessionRoot, session_root_path
+from diavlos.transport import Transport
 
 SHELLS = [
     pytest.param(
@@ -71,11 +73,40 @@ class PerSessionTransport(ScriptedTransport):
         return probe.split("-t =", 1)[1].split(":", 1)[0] in self.present
 
 
+class RecordingTransport(Transport):
+    """Transport that records every command, and answers what a creation asks."""
+
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+
+    async def run(self, command: str | Command) -> str:
+        rendered = command.render() if isinstance(command, Command) else command
+        self.commands.append(rendered)
+        if "tmux -V" in rendered:
+            return "1"  # No session has the name.
+        return "__DIAVLOS_DTACH_ABSENT__" if "__DIAVLOS_DTACH_PRESENT__" in rendered else ""
+
+    async def interactive(self, command: str) -> None:
+        raise NotImplementedError
+
+    async def push(self, local_path: str, remote_path: str | os.PathLike[str]) -> None:
+        raise NotImplementedError
+
+    async def pull(self, remote_path: str, local_path: str | os.PathLike[str]) -> None:
+        raise NotImplementedError
+
+
 def registry_mock(**configure: Any) -> MagicMock:
-    """A registry mock whose per-session lock is real, since a mock cannot be awaited."""
-    registry = MagicMock(spec=SessionRegistry, **configure)
+    """A registry mock without records. Its lock is real, since a mock cannot be awaited."""
+    registry = MagicMock(spec=SessionRegistry, **({"get_session.return_value": None} | configure))
     registry.resource_lock.return_value = ResourceLock()
     return registry
+
+
+def active_record(handle_id: str) -> dict[str, Any]:
+    """The part of the record of an active session that every session reads."""
+    root = {"path": str(session_root_path(handle_id)), "state": "owned"}
+    return {"state": "active", "data": {"session_root": root}}
 
 
 def make_lifecycle(

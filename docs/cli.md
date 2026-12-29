@@ -25,9 +25,9 @@ go before `COMMAND`:
 
 | Command | Arguments | Options | Effect |
 |---|---|---|---|
-| `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT` | Creates a tmux session that starts in `WORKSPACE`, and prints its handle |
-| `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
-| `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
+| `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files) | Creates a tmux session that starts in `WORKSPACE`, and prints its handle |
+| `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
+| `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
 | `list` | | `--json` | Lists the sessions with their status, time of creation, and [label](#labels). `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
@@ -80,6 +80,20 @@ diavlos-cli list
 `list` shows `-` for a session that another application created. `diavlos-cli` stores the label and
 the time of creation as [`user_data`](registry.md) in the record. Sessions never expire, so end the
 ones that you no longer need.
+
+### Directory of the session files
+
+A session keeps its files in `/tmp` on the session host, where the host can delete the files of a long
+job. To keep them in another directory, create the directory and name it:
+
+```shell
+mkdir -m 700 ~/.diavlos
+diavlos-cli create tmux build /srv/project --session-root-parent ~/.diavlos
+```
+
+With `--host`, create the directory on that host, and give its absolute path there. The later commands
+do not need the option. For the rules, see [Directory of the session
+root](sessions.md#directory-of-the-session-root).
 
 ### The command of exec and start
 

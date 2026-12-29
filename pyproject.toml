@@ -159,7 +159,7 @@ extend-select = ["I"]
 "src/diavlos/runtime/runtime.py" = ["ARG003", "B027"]  # base-class hooks subclasses override
 "src/diavlos/runtime/docker.py" = ["ARG003", "PLR0913"]  # Docker uses its SDK, not the transport
 "src/diavlos/runtime/dtach.py" = ["ARG002", "PLR0913"]  # backend hooks ignore what others use
-"src/diavlos/runtime/tmux.py" = ["ARG002"]  # backend hooks ignore what others use
+"src/diavlos/runtime/tmux.py" = ["ARG002", "PLR0913"]  # backend hooks ignore what others use
 # A test checks local files and processes between awaits, where blocking harms nothing (ASYNC2xx).
 "tests/**" = ["ANN001", "ANN201", "ANN206", "ARG001", "ARG002", "ARG003", "ASYNC220", "ASYNC221", "ASYNC230", "ASYNC240", "D101", "D102", "D103", "D107", "PLC0415", "PLR0913", "PLR0917", "PT012", "S604", "TID252"]
 

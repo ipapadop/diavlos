@@ -125,7 +125,7 @@ async def test_dtach_lifecycle(
     await rebuilt.terminate()
 
     async def gone() -> bool:
-        status = await rebuilt.record_runtime_status(rebuilt.runtime_data(), transport)
+        status = await rebuilt.runtime_status()
         return status is RuntimeStatus.ABSENT
 
     await waiting.wait_until(gone, description="dtach process termination")
@@ -219,7 +219,7 @@ async def test_capture_output(
     token = uuid.uuid4().hex
     workspace = await _workspace(request, transport)
     session = await _create(request, transport, isolated_registry, workspace, keep_log=True)
-    directory = DtachRuntime.session_directory(session.handle_id)
+    directory = DtachRuntime.session_directory(session_root_path(session.handle_id))
 
     for path, mode in (
         (session_root_path(session.handle_id), 0o700),
@@ -252,8 +252,8 @@ async def test_old_record_spares_new_session(
     workspace = await _workspace(request, transport)
     older = await _create(request, transport, isolated_registry, workspace, keep_log=True)
     newer = await _create(request, transport, isolated_registry, workspace, keep_log=True)
-    newer_directory = Path(DtachRuntime.session_directory(newer.handle_id))
-    assert DtachRuntime.session_directory(older.handle_id) != newer_directory
+    newer_directory = Path(DtachRuntime.session_directory(session_root_path(newer.handle_id)))
+    assert DtachRuntime.session_directory(session_root_path(older.handle_id)) != newer_directory
 
     # The older runtime vanishes on its own; its record is released afterwards.
     await transport.run(DtachRuntime._kill_command(older.socket_path))

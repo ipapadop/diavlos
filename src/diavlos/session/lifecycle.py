@@ -26,7 +26,7 @@ from diavlos.mount.manager import MountManager
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.runtime.runtime import Runtime, recorded_stop_timeout
-from diavlos.session_root import SessionRoot
+from diavlos.session_root import SessionRoot, check_session_root_parent
 from diavlos.transport.releasing import releasing
 
 logger = logging.getLogger(__name__)
@@ -214,7 +214,8 @@ class SessionLifecycle:
 
         The session root is removed only once the runtime, forwards, and mounts are all
         released: a runtime still running may write into it, and a mount still under it
-        must keep its directory.
+        must keep its directory. If the directory that holds the root is absent, the mounts
+        wait too, because their directories in the root would be taken for removed ones.
 
         Args:
             handle_id: The session handle being cleaned up.
@@ -233,11 +234,17 @@ class SessionLifecycle:
             except Exception as exc:
                 failures.append(CleanupFailure("runtime", "runtime", handle_id, exc))
 
-        owned = (
+        owned: list[tuple[str, ForwardManager | ReverseForwardManager | MountManager]] = [
             ("forward", self.forward_manager),
             ("reverse_forward", self.reverse_forward_manager),
-            ("mount", self.mount_manager),
-        )
+        ]
+        try:
+            await self.session_root.check_parent()
+        except Exception as exc:
+            locator = str(self.session_root.path)
+            failures.append(CleanupFailure("session_root", "directory", locator, exc))
+        else:
+            owned.append(("mount", self.mount_manager))
         for kind, manager in owned:
             try:
                 await manager.release_all()
@@ -399,6 +406,22 @@ async def _start_reverse_forwards(
         await manager.start(await runtime.connect_reverse_forwards(manager.resolve(specs)))
 
 
+async def _preflight(runtime: Runtime) -> None:
+    """Reject a creation that can't succeed, before anything external changes.
+
+    Args:
+        runtime: The backend runtime to start.
+
+    Raises:
+        SessionSetupError: If the backend refuses, or the chosen parent directory of the session
+            root isn't safe.
+    """
+    await runtime.preflight()
+    # `/tmp` is not checked, because its safety is up to the host and not to the caller.
+    if runtime.session_root_parent is not None:
+        await check_session_root_parent(runtime.transport, runtime.session_root_parent)
+
+
 async def create_session(
     runtime: Runtime,
     *,
@@ -446,7 +469,7 @@ async def create_session(
     ForwardManager.validate_specs(forward_specs)
     reverse_specs = list(reverse_forwards)
     ReverseForwardManager.validate_specs(reverse_specs)
-    await runtime.preflight()
+    await _preflight(runtime)
 
     handle_id = str(uuid.uuid4())
     mount_manager = MountManager(transport, registry, handle_id)
@@ -454,7 +477,7 @@ async def create_session(
     reverse_manager = ReverseForwardManager(
         runtime.host, registry, handle_id, check=partial(runtime.check_reverse_forward, transport)
     )
-    session_root = SessionRoot(transport, registry, handle_id)
+    session_root = SessionRoot(transport, registry, handle_id, runtime.session_root(handle_id))
     planned_mounts = (
         [] if runtime.stages_mounts else [ResolvedMount(spec, spec.target_path) for spec in mounts]
     )

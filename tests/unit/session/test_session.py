@@ -23,7 +23,7 @@ from diavlos.runtime import RuntimeStatus
 from diavlos.session.session import Session
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import registry_mock, tmux_data
+from tests.unit.fakes import active_record, registry_mock, tmux_data
 from tests.unit.session.fakes import exec_client, spooling_transport
 
 
@@ -84,7 +84,8 @@ async def test_runtime_status() -> None:
     class StubRuntime:
         @classmethod
         async def status(cls, data, transport) -> RuntimeStatus:
-            assert data == {"locator": "value"}
+            root = {"path": str(session.session_root), "state": "owned"}
+            assert data == {"locator": "value", "session_root": root}
             return RuntimeStatus.PRESENT
 
     class InspectableSession(MockSession):
@@ -93,7 +94,8 @@ async def test_runtime_status() -> None:
         def runtime_data(self) -> dict:
             return {"locator": "value"}
 
-    assert await InspectableSession().runtime_status() is RuntimeStatus.PRESENT
+    session = InspectableSession()
+    assert await session.runtime_status() is RuntimeStatus.PRESENT
 
 
 async def test_reconcile_mounts() -> None:
@@ -455,7 +457,7 @@ async def test_cancelled_manifest_sync(tmp_path) -> None:
 def _backend_session(backend: str) -> Session:
     """Build a session of one backend whose commands all succeed."""
     registry = registry_mock()
-    registry.get_session.return_value = {"state": "active", "data": {}}
+    registry.get_session.return_value = active_record("h")
     fields = {"handle_id": "h", "host": None, "registry": registry}
     if backend == "tmux":
         return TmuxSession(spooling_transport(), session_name="s", workspace="/w", **fields)

@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The dtach runtime: a detached process and the private directory holding its files.
 
-Every path a dtach session uses is derived from its handle: a directory inside the session's
-private root, holding the dtach socket, the FIFO the shell reads commands from, and
+Every path a dtach session uses is derived from its session root, which its handle names: a
+directory inside the root, holding the dtach socket, the FIFO the shell reads commands from, and
 optionally a log of its output. No two sessions share a path, so releasing one record never
 touches another session. Release refuses a record that names any other socket.
 """
 
+import os
 import re
 import shlex
 from collections.abc import Sequence
@@ -22,7 +23,7 @@ from diavlos.private_directory import owned_root_command, private_directory_comm
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_stop_timeout
-from diavlos.session_root import DTACH_DIRECTORY, session_root_path
+from diavlos.session_root import DTACH_DIRECTORY, recorded_session_root
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
@@ -120,13 +121,18 @@ STOP_TIMEOUT_SECONDS = 2
 """Default seconds a dtach process has to exit on `SIGTERM` before it is sent `SIGKILL`."""
 
 
+MAX_SESSION_ROOT_PARENT_BYTES = 37
+"""Longest parent that leaves room for `/diavlos-session-<uuid>/dtach/socket` in the 103 bytes that
+macOS allows for the path of a socket. Linux allows 107, but one limit is simpler."""
+
+
 class DtachRuntime(Runtime):
     """Runtime that starts, inspects, and releases one session's dtach process and directory.
 
     The files are in `<session root>/dtach`, made by `private_directory_command` in the
     session root, which must be a directory of the session user with mode 0700. Only the
     process is recorded, by its socket. The directory needs no state of its own, because it
-    is derived from the handle and removed idempotently once the process is gone.
+    is derived from the session root and removed idempotently once the process is gone.
     """
 
     session_type = SessionType.DTACH
@@ -149,6 +155,7 @@ class DtachRuntime(Runtime):
         host: str | None = None,
         keep_log: bool = False,
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
+        session_root_parent: str | None = None,
     ) -> None:
         """Initialize the dtach runtime for one session.
 
@@ -162,12 +169,22 @@ class DtachRuntime(Runtime):
                 otherwise.
             stop_timeout: The number of seconds the process has to exit on `SIGTERM` before it is
                 sent `SIGKILL`, recorded so that every later release uses them.
+            session_root_parent: The directory that will hold the session root, or `None` for
+                `/tmp`.
 
         Raises:
-            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more.
+            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more, or
+                `session_root_parent` isn't a usable absolute path or is too long for the socket.
         """
         self.stop_timeout = validate_stop_timeout(stop_timeout)
-        super().__init__(transport, registry)
+        super().__init__(transport, registry, session_root_parent=session_root_parent)
+        parent = self.session_root_parent
+        if parent is not None and len(os.fsencode(parent)) > MAX_SESSION_ROOT_PARENT_BYTES:
+            msg = (
+                "session_root_parent is too long for the socket of a dtach session, which allows "
+                f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes: {parent!r}"
+            )
+            raise ValueError(msg)
         self.workspace = workspace
         self.shell = shell
         self.host = host
@@ -199,38 +216,32 @@ class DtachRuntime(Runtime):
         if self._handle_id is None:
             msg = "A dtach session's paths are derived from its handle, which is not planned yet"
             raise SessionStateError(msg)
-        return self.session_paths(self._handle_id, keep_log=self.keep_log)
+        return self.session_paths(self.session_root(self._handle_id), keep_log=self.keep_log)
 
     @classmethod
-    def session_directory(cls, handle_id: str) -> PurePosixPath:
+    def session_directory(cls, root: PurePosixPath) -> PurePosixPath:
         """Return the private directory that holds one session's files.
 
         Args:
-            handle_id: The unique handle identifier for the session.
+            root: The session root.
 
         Returns:
             `<session root>/dtach`.
-
-        Raises:
-            RegistryDataError: If the handle isn't a safe path component.
         """
-        return session_root_path(handle_id) / DTACH_DIRECTORY
+        return root / DTACH_DIRECTORY
 
     @classmethod
-    def session_paths(cls, handle_id: str, *, keep_log: bool) -> DtachPaths:
-        """Return the socket, FIFO, and log a session with this handle uses.
+    def session_paths(cls, root: PurePosixPath, *, keep_log: bool) -> DtachPaths:
+        """Return the socket, FIFO, and log of the session with this root.
 
         Args:
-            handle_id: The unique handle identifier for the session.
+            root: The session root.
             keep_log: `True` if the session keeps a log; `False` otherwise.
 
         Returns:
-            The paths, all inside `session_directory(handle_id)`.
-
-        Raises:
-            RegistryDataError: If the handle isn't a safe path component.
+            The paths, all inside `session_directory(root)`.
         """
-        directory = cls.session_directory(handle_id)
+        directory = cls.session_directory(root)
         log = str(directory / "log") if keep_log else None
         return DtachPaths(str(directory / "socket"), str(directory / "fifo"), log)
 
@@ -266,9 +277,10 @@ class DtachRuntime(Runtime):
         Returns:
             The dtach socket path.
         """
-        paths = self.session_paths(handle_id, keep_log=self.keep_log)
+        root = self.session_root(handle_id)
+        paths = self.session_paths(root, keep_log=self.keep_log)
         setup_command = (
-            f"{private_directory_command(self.session_directory(handle_id))} "
+            f"{private_directory_command(self.session_directory(root))} "
             f"&& mkfifo -m 600 -- {shlex.quote(paths.fifo)}"
         )
         if paths.log is not None:
@@ -281,15 +293,19 @@ class DtachRuntime(Runtime):
 
     @classmethod
     def recorded_locator(cls, data: dict[str, Any]) -> str:
-        """Return the socket path derived from the handle in session data.
+        """Return the socket path derived from the session root in session data.
 
         Args:
             data: The session data from the registry record.
 
         Returns:
-            The socket derived from the handle, whatever the record says.
+            The socket in the session root, whatever the record says about the runtime.
+
+        Raises:
+            SessionSetupError: If the data names no session root of its handle.
         """
-        return cls.session_paths(data["handle_id"], keep_log=False).socket
+        root = recorded_session_root(data, data["handle_id"])
+        return cls.session_paths(root, keep_log=False).socket
 
     @classmethod
     async def kill(
@@ -411,7 +427,7 @@ class DtachRuntime(Runtime):
     ) -> None:
         """Kill the session's dtach process, then remove its directory.
 
-        Both are found from the handle alone. A record naming any other socket is refused
+        Both are found from the session root. A record naming any other socket is refused
         before anything runs. The directory is removed only once the process is confirmed
         gone, so a failed kill, or a process that outlives `SIGKILL`, leaves the directory in
         place for a retry. Every release removes the directory again, because removing one
@@ -426,23 +442,24 @@ class DtachRuntime(Runtime):
 
         Raises:
             SessionSetupError: If the recorded ownership metadata is malformed or names a
-                socket other than the one derived from the handle, or the recorded stop
-                timeout is invalid.
+                socket other than the one in the session root, or the recorded stop timeout is
+                invalid.
             TransportError: If the process can't be probed or killed, or the directory can't be
                 removed.
         """
-        socket = cls.session_paths(handle_id, keep_log=False).socket
+        root = recorded_session_root(data, handle_id)
+        socket = cls.session_paths(root, keep_log=False).socket
         process = cls._recorded_runtime(data)
         if process.locator != socket:
             msg = (
                 f"Recorded dtach socket {process.locator!r} is not {socket!r}, the path "
-                f"derived from handle {handle_id!r}"
+                f"derived from the session root of {handle_id!r}"
             )
             raise SessionSetupError(msg)
         await super().release(transport, registry, handle_id, data)
         # A planned process means creation stopped before it made the dtach directory.
         if process.state is not ResourceState.PLANNED:
-            await transport.run(cls._remove_root_command(handle_id))
+            await transport.run(cls._remove_root_command(root))
 
     @classmethod
     async def probe(cls, connection: Transport, locator: str) -> RuntimeStatus:
@@ -474,7 +491,7 @@ class DtachRuntime(Runtime):
         raise SessionSetupError(msg)
 
     @classmethod
-    def _remove_root_command(cls, handle_id: str) -> str:
+    def _remove_root_command(cls, root: PurePosixPath) -> str:
         """Build a command that removes the session's directory and the files Diavlos made.
 
         The command removes only the socket, FIFO, and log, then the directory with
@@ -485,13 +502,12 @@ class DtachRuntime(Runtime):
         after an earlier release.
 
         Args:
-            handle_id: The owning session handle.
+            root: The session root.
 
         Returns:
             The shell command, which succeeds when nothing of the session is left.
         """
-        root = session_root_path(handle_id)
-        directory = cls.session_directory(handle_id)
+        directory = cls.session_directory(root)
         quoted_directory = shlex.quote(str(directory))
         files = " ".join(shlex.quote(str(directory / name)) for name in ("socket", "fifo", "log"))
         return owned_root_command(

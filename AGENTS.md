@@ -42,7 +42,8 @@ These rules protect the resources of users. The architecture page gives the reas
 - **Validate handles.** `schema.validate_handle_id` is the only rule for a handle ID, because a
   handle names host paths that cleanup removes.
 - **Keep working files in the session root.** Every file that a session keeps on its host is in
-  `/tmp/diavlos-session-<handle>`. Removal must never descend into a mount.
+  `diavlos-session-<handle>`, below `/tmp` or the directory that the caller chose. Code for an
+  existing session takes the root from the record. Removal must never descend into a mount.
 - **Release in sequence.** Mount setup, forward setup, and every release are sequential, so that
   cleanup is crash-safe.
 - **Lock changes to mounts and forwards.** The `ResourceLock` of the session serializes them. The

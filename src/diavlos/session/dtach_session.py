@@ -35,7 +35,7 @@ _NO_READER = "__DIAVLOS_NO_READER__"
 class DtachSessionData(SessionResourceData, total=True):
     """Registry data for a dtach session.
 
-    A session derives its socket, FIFO, and log paths from its handle. Its record holds
+    A session derives its socket, FIFO, and log paths from its session root. Its record holds
     `keep_log`, not the log path.
     """
 
@@ -104,7 +104,7 @@ class DtachSession(SpooledSession):
             reverse_forward_manager=reverse_forward_manager,
         )
         self.workspace = workspace
-        self.paths = DtachRuntime.session_paths(self.handle_id, keep_log=keep_log)
+        self.paths = DtachRuntime.session_paths(self.session_root, keep_log=keep_log)
 
     @property
     def socket_path(self) -> str:
@@ -173,11 +173,12 @@ class DtachSession(SpooledSession):
         forwards: Sequence[ForwardSpec] = (),
         reverse_forwards: Sequence[ReverseForwardSpec] = (),
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
+        session_root_parent: str | None = None,
     ) -> Self:
         """Create a new dtach session and initialize the remote environment.
 
         The socket, the FIFO, and any log live in `<session root>/dtach`, inside the
-        session root `/tmp/diavlos-session-<handle>` that creation makes with mode 0700; a
+        session root `diavlos-session-<handle>` that creation makes with mode 0700; a
         root that isn't a directory of the session user with that mode is refused.
 
         Args:
@@ -198,6 +199,10 @@ class DtachSession(SpooledSession):
             stop_timeout: The number of whole seconds, zero or more, the dtach process has to exit
                 on `SIGTERM` before it is sent `SIGKILL` when the session is released. It is
                 recorded, so `cleanup_session()` and `reconcile()` in a later process use it too.
+            session_root_parent: The absolute directory on the session host that will hold the
+                session root, or `None` for `/tmp`. It must exist, and other users must not be able
+                to replace what is in it. At most 37 bytes, because it is
+                part of the path of a socket.
 
         Returns:
             A newly created and initialized `DtachSession` instance.
@@ -208,8 +213,10 @@ class DtachSession(SpooledSession):
             ForwardSetupError: If no local port or control socket is available for a forward.
             MountConfigurationError: If mounted creation has untyped configuration, or two
                 targets are duplicate or nested.
-            SessionSetupError: If the session root isn't private or setup fails.
-            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more.
+            SessionSetupError: If the session root isn't private, its parent directory isn't safe,
+                or setup fails.
+            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more, or
+                `session_root_parent` isn't a usable absolute path or is too long.
         """
         runtime = DtachRuntime(
             transport,
@@ -219,6 +226,7 @@ class DtachSession(SpooledSession):
             host=host,
             keep_log=keep_log,
             stop_timeout=stop_timeout,
+            session_root_parent=session_root_parent,
         )
         handle_id = await create_session(
             runtime,
@@ -242,7 +250,10 @@ class DtachSession(SpooledSession):
         Returns:
             The handle and `keep_log`.
         """
-        return {"handle_id": self.handle_id, "keep_log": self.log_path is not None}
+        return {
+            "handle_id": self.handle_id,
+            "keep_log": self.log_path is not None,
+        }
 
     async def run_cmd(self, command: str) -> str:
         """Write a command to the session's FIFO without waiting for it to finish.
@@ -296,7 +307,7 @@ class DtachSession(SpooledSession):
 
         Ctrl+C on the terminal would also end the `tail` that feeds the shell, and the session.
         """
-        await DtachRuntime.interrupt(self.runtime_data(), self.transport)
+        await DtachRuntime.interrupt(self._locating_data(), self.transport)
 
     async def _send_command_line(self, line: str) -> None:
         """Hand the shell a command that an interrupt can end.

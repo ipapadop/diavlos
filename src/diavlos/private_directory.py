@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Creating a private working directory under a fixed root in a shared directory.
 
-Sessions keep their working files under a fixed root in `/tmp` on the destination, named
-after the session handle. Any local user can create such a name first, and could then read,
+Sessions keep their working files under a fixed root on the destination, in `/tmp` by default,
+named after the session handle. Any local user can create such a name first, and could then read,
 rename, or redirect what the session writes there. A root is therefore used only if it is a
 real directory, owned by the destination user, with no group or other permissions.
 """
@@ -28,16 +28,36 @@ def private_root_command(root: PurePosixPath, *, create: bool = True) -> str:
         private.
     """
     quoted_root = shlex.quote(str(root))
-    message = shlex.quote(f"diavlos: {root} is not a private directory of this user")
+    message = f"diavlos: {root} is not a private directory of this user"
     make = (
         f"[ -e {quoted_root} ] || [ -L {quoted_root} ] || mkdir -m 0700 -- {quoted_root}; "
         if create
         else ""
     )
-    return (
-        f"umask 077; {make}"
-        f'if [ -n "$(find {quoted_root} -prune -type d -user "$(id -u)" -perm 700 2>/dev/null)" ]; '
-        f"then :; else printf '%s\\n' {message} >&2; false; fi"
+    check = _require_directory(str(root), '-user "$(id -u)" -perm 700', message)
+    return f"umask 077; {make}{check}"
+
+
+def safe_parent_command(parent: PurePosixPath) -> str:
+    """Render a POSIX command that verifies that other users can't replace a root in `parent`.
+
+    Whoever can write to a directory can rename what is in it, unless its sticky bit is set. Its
+    owner always can. A symlink is followed, as every later use of the path does. The directories
+    above `parent` aren't checked.
+
+    Args:
+        parent: The directory that will hold the root.
+
+    Returns:
+        A shell command that exits non-zero, with a message on standard error, if `parent` isn't
+        such a directory.
+    """
+    # pathlib drops a final `.`, and without it `find` looks at a symlink itself.
+    return _require_directory(
+        f"{parent}/.",
+        r'\( -user "$(id -u)" -o -user 0 \) \( -perm -1000 -o ! -perm -020 ! -perm -002 \)',
+        f"diavlos: {parent} must be an existing directory of this user or root, "
+        "which others can't write to unless it has the sticky bit",
     )
 
 
@@ -91,3 +111,20 @@ def private_directory_command(
     if parent != root:
         create = f"mkdir -p -- {shlex.quote(str(parent))} && {create}"
     return f"{private_root_command(root)} && {create}"
+
+
+def _require_directory(path: str, tests: str, message: str) -> str:
+    """Render a command that fails with `message` unless `path` is a directory that passes `tests`.
+
+    Args:
+        path: The path to check, which `find` doesn't follow if it is a symlink.
+        tests: The `find` tests, as shell text.
+        message: What to print on standard error.
+
+    Returns:
+        The shell command.
+    """
+    return (
+        f'if [ -n "$(find {shlex.quote(path)} -prune -type d {tests} 2>/dev/null)" ]; '
+        f"then :; else printf '%s\\n' {shlex.quote(message)} >&2; false; fi"
+    )

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The tmux runtime: one detached tmux session per Diavlos session."""
 
+import os
 import re
 import shlex
 from collections.abc import Sequence
@@ -21,6 +22,10 @@ from .runtime import Runtime, RuntimeStatus
 
 OWNER_OPTION = "@diavlos-handle"
 """tmux user option that tags a session with the handle of the record owning it."""
+
+MAX_SESSION_ROOT_PARENT_BYTES = 64
+"""Longest parent, as a quoted shell word, that keeps each line Diavlos types below 1024 bytes.
+While a command runs, the terminal of macOS drops what is longer, and that of Linux at 4096."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +118,7 @@ class TmuxRuntime(Runtime):
         session_name: str,
         workspace: str,
         host: str | None = None,
+        session_root_parent: str | None = None,
     ) -> None:
         """Initialize the tmux runtime for one session.
 
@@ -122,11 +128,25 @@ class TmuxRuntime(Runtime):
             session_name: The name the tmux session will use.
             workspace: The working directory the tmux session starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
+            session_root_parent: The directory that will hold the session root, or `None` for
+                `/tmp`.
 
         Raises:
             SessionSetupError: If tmux wouldn't keep or resolve `session_name` verbatim.
+            ValueError: If `session_root_parent` isn't a usable absolute path, or is too long for
+                the lines that Diavlos types.
         """
-        super().__init__(transport, registry)
+        super().__init__(transport, registry, session_root_parent=session_root_parent)
+        parent = self.session_root_parent
+        if (
+            parent is not None
+            and len(os.fsencode(shlex.quote(parent))) > MAX_SESSION_ROOT_PARENT_BYTES
+        ):
+            msg = (
+                "session_root_parent is too long for the terminal of a tmux session, which allows "
+                f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes, with shell quotes: {parent!r}"
+            )
+            raise ValueError(msg)
         self.validate_session_name(session_name)
         self.session_name = session_name
         self.workspace = workspace

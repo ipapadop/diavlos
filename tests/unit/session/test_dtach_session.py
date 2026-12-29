@@ -22,9 +22,10 @@ from diavlos.private_directory import private_root_command
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import DtachStartCommand, RuntimeStatus
 from diavlos.runtime.dtach import DtachPaths, DtachRuntime
+from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import SHELLS, dtach_feed, registry_mock
+from tests.unit.fakes import SHELLS, active_record, dtach_feed, registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
@@ -230,7 +231,7 @@ async def test_create_start_failure_cleanup(
 
     commands = [str(call_args.args[0]) for call_args in mock_transport.run.call_args_list]
     assert commands[0] == private_root_command(PurePosixPath("/tmp/diavlos-session-new-handle"))
-    assert commands[-2] == DtachRuntime._remove_root_command("new-handle")
+    assert commands[-2] == DtachRuntime._remove_root_command(session_root_path("new-handle"))
     assert commands[-1].endswith("rmdir -- /tmp/diavlos-session-new-handle; fi")
     assert registry.list_sessions(include_incomplete=True) == []
 
@@ -302,7 +303,7 @@ async def test_create_failure_releases_mounts(
             raise creation_error
         if "__DIAVLOS_DTACH_ABSENT__" in rendered:
             return "__DIAVLOS_DTACH_ABSENT__"
-        if rendered == DtachRuntime._remove_root_command("new-handle"):
+        if rendered == DtachRuntime._remove_root_command(session_root_path("new-handle")):
             events.append("directory:release")
         return ""
 
@@ -466,7 +467,7 @@ def _dtach_session(transport: Transport, *, keep_log: bool = False) -> DtachSess
         handle_id="handle",
         host=None,
         workspace="/tmp/workspace",
-        registry=registry_mock(**{"get_session.return_value": {"state": "active"}}),
+        registry=registry_mock(**{"get_session.return_value": active_record("handle")}),
         keep_log=keep_log,
     )
 
@@ -617,7 +618,7 @@ async def test_terminate_kills_first() -> None:
             return "__DIAVLOS_DTACH_PRESENT__"
         if "kill -s TERM" in rendered:
             events.append("process:release")
-        elif rendered == DtachRuntime._remove_root_command("new-handle"):
+        elif rendered == DtachRuntime._remove_root_command(session_root_path("new-handle")):
             events.append("directory:release")
         return ""
 

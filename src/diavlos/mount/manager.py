@@ -32,7 +32,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
 from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
 from diavlos.registry.schema import stages_mounts, validate_handle_id
-from diavlos.session_root import MOUNTS_DIRECTORY, session_root_path
+from diavlos.session_root import MOUNTS_DIRECTORY, recorded_session_root
 from diavlos.transport import Transport
 from diavlos.transport.releasing import releasing
 
@@ -78,7 +78,7 @@ class MountManager:
         self.handle_id = validate_handle_id(handle_id)
         self._given_provider = provider
         self._built_provider: tuple[SSHFSConfig, SSHFSProvider] | None = None
-        self._directories = MountDirectories(transport, self.handle_id)
+        self._directories = MountDirectories(transport)
 
     @staticmethod
     def validate_specs(specs: Sequence[MountSpec]) -> None:
@@ -217,7 +217,7 @@ class MountManager:
                         directory_created=True,
                     )
                     handle_directory_claimed = True
-                    await settled(self._directories.create(self._handle_root()))
+                    await self._create_directory(self._handle_root())
                     self._persist_handle_directory(
                         ResourceState.OWNED,
                         directory_created=True,
@@ -777,7 +777,7 @@ class MountManager:
             self._persist_mounts(mounts)
             processed.append(index)
             if mounts[index].directory_created:
-                await settled(self._directories.create(mounts[index].host_path))
+                await self._create_directory(mounts[index].host_path)
             # A mount that a cancellation stopped waiting for could still be made on the
             # destination, after a release has looked for it.
             await settled(self._mount_provider().mount(mounts[index]))
@@ -1072,7 +1072,7 @@ class MountManager:
         if mount.directory_created and await self._directories.state(mount.host_path) is (
             DirectoryState.ABSENT
         ):
-            await settled(self._directories.create(mount.host_path))
+            await self._create_directory(mount.host_path)
             return
         await self._require_recovery_empty(mount.host_path)
 
@@ -1135,7 +1135,7 @@ class MountManager:
         The handle directory it lives in must already be owned.
         """
         self._persist_late_directory(ResourceState.ACQUIRING)
-        await settled(self._directories.create(self.late_directory))
+        await self._create_directory(self.late_directory)
         self._persist_late_directory(ResourceState.OWNED)
 
     def _persist_late_directory(self, state: ResourceState) -> None:
@@ -1178,7 +1178,22 @@ class MountManager:
         Returns:
             The handle directory path.
         """
-        return str(session_root_path(self.handle_id) / MOUNTS_DIRECTORY)
+        return str(self._session_root() / MOUNTS_DIRECTORY)
+
+    def _session_root(self) -> PurePosixPath:
+        """Return the root that the record of the session names.
+
+        Raises:
+            MountConfigurationError: If the session has no record, or its root is malformed or not
+                one of this session.
+        """
+        record = self.registry.get_session(self.handle_id)
+        data: dict[str, object] = {} if record is None else record["data"]
+        return recorded_session_root(data, self.handle_id, MountConfigurationError)
+
+    async def _create_directory(self, path: str) -> None:
+        """Create a directory for a mount, in the verified session root if it belongs there."""
+        await settled(self._directories.create(path, self._session_root()))
 
     async def _release_handle_directory(
         self,

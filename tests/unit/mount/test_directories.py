@@ -9,12 +9,15 @@ import pytest
 
 from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
 from diavlos.mount.directories import DirectoryState, MountDirectories
+from diavlos.session_root import session_root_path
 from diavlos.transport import LocalTransport
+
+ROOT = session_root_path("handle")
 
 
 @pytest.fixture
 def directories() -> MountDirectories:
-    return MountDirectories(LocalTransport(), "handle")
+    return MountDirectories(LocalTransport())
 
 
 async def test_state_of_each_path_kind(directories: MountDirectories, tmp_path: Path) -> None:
@@ -34,11 +37,11 @@ async def test_state_of_each_path_kind(directories: MountDirectories, tmp_path: 
 async def test_create_makes_one_private_directory(
     directories: MountDirectories, tmp_path: Path
 ) -> None:
-    await directories.create(str(tmp_path / "made"))
+    await directories.create(str(tmp_path / "made"), ROOT)
 
     assert stat.S_IMODE((tmp_path / "made").stat().st_mode) == 0o700
     with pytest.raises(MountSetupError, match="exists and is writable"):
-        await directories.create(str(tmp_path / "missing" / "child"))
+        await directories.create(str(tmp_path / "missing" / "child"), ROOT)
 
 
 async def test_remove_owned_only_if_empty(directories: MountDirectories, tmp_path: Path) -> None:
@@ -65,7 +68,7 @@ async def test_directory_needs_verified_root() -> None:
 
     transport = Recording()
 
-    await MountDirectories(transport, "handle").create("/tmp/diavlos-session-handle/mounts")
+    await MountDirectories(transport).create("/tmp/diavlos-session-handle/mounts", ROOT)
 
     check, _, mkdir = transport.command.rpartition(" && ")
     assert "/tmp/diavlos-session-handle" in check

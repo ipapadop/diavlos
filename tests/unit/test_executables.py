@@ -17,7 +17,7 @@ from diavlos.runtime.dtach import DtachRuntime, DtachStartCommand
 from diavlos.runtime.tmux import TmuxConnection, TmuxRuntime
 from diavlos.session import DockerSession, DtachSession, TmuxSession
 from diavlos.transport import SSHTransport, Transport
-from tests.unit.fakes import registry_mock
+from tests.unit.fakes import active_record, registry_mock
 
 
 def _rendered(transport: MagicMock) -> str:
@@ -180,7 +180,7 @@ async def test_docker_commands(
         container_id="abc",
         image="alpine",
         docker_client=MagicMock(),
-        registry=registry_mock(**{"get_session.return_value": {"state": "active"}}),
+        registry=registry_mock(**{"get_session.return_value": active_record("handle")}),
     )
 
     await session.interactive_shell()

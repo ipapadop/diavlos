@@ -124,6 +124,7 @@ class Diavlos:
         late_mount_root: str | None = ...,
         stop_timeout: int = ...,
         options: ContainerOptions | None = ...,
+        session_root_parent: str | None = ...,
         user_data: Any = ...,
     ) -> "session_package.DockerSession": ...
 
@@ -139,6 +140,7 @@ class Diavlos:
         mount_config: SSHFSConfig | None = ...,
         forwards: Sequence[ForwardSpec] = ...,
         reverse_forwards: Sequence[ReverseForwardSpec] = ...,
+        session_root_parent: str | None = ...,
         user_data: Any = ...,
     ) -> TmuxSession: ...
 
@@ -156,6 +158,7 @@ class Diavlos:
         forwards: Sequence[ForwardSpec] = ...,
         reverse_forwards: Sequence[ReverseForwardSpec] = ...,
         stop_timeout: int = ...,
+        session_root_parent: str | None = ...,
         user_data: Any = ...,
     ) -> DtachSession: ...
 
@@ -182,7 +185,8 @@ class Diavlos:
             SessionHostError: If `host` isn't one this instance reaches.
             SessionSetupError: If the session can't be created. Its `cleanup_error` holds any
                 rollback failure.
-            ValueError: If the session type is unknown or `stop_timeout` is invalid.
+            ValueError: If the session type is unknown or `stop_timeout` or
+                `session_root_parent` is invalid.
         """
         self._check_host(kwargs.setdefault("host", self.host))
         return await self.factory.create(session_type, self.transport, self.registry, **kwargs)

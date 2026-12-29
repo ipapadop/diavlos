@@ -54,7 +54,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session.job import JobHost
 from diavlos.session.job_files import JobPaths
 from diavlos.session.lifecycle import create_session, validate_mount_config
-from diavlos.session_root import STAGING_DIRECTORY, SessionRoot, session_root_path
+from diavlos.session_root import STAGING_DIRECTORY
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 from diavlos.transport.releasing import releasing
@@ -233,6 +233,7 @@ class DockerSession(Session):
         late_mount_root: str | None = None,
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
         options: ContainerOptions | None = None,
+        session_root_parent: str | None = None,
     ) -> Self:
         """Create a new Docker session and initialize the remote environment.
 
@@ -262,6 +263,9 @@ class DockerSession(Session):
                 this long.
             options: The options that configure the container, such as its environment, user, or
                 limits. `None` lets the image decide.
+            session_root_parent: The absolute directory on the Docker host that will hold the
+                session root, or `None` for `/tmp`. It must exist, and other users must not be able
+                to replace what is in it.
 
         Returns:
             A newly created and initialized `DockerSession` instance.
@@ -277,7 +281,8 @@ class DockerSession(Session):
                 duplicate or nested, or the late-mount root is `/`, isn't a normalized absolute
                 path, or overlaps a declared mount.
             SessionSetupError: If creation fails.
-            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more.
+            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more, or
+                `session_root_parent` isn't a usable absolute path.
         """
         validate_forward_targets(forwards)
         if reverse_forwards:
@@ -302,6 +307,7 @@ class DockerSession(Session):
                 late_mount_root=late_mount_root,
                 stop_timeout=stop_timeout,
                 options=options,
+                session_root_parent=session_root_parent,
             )
             handle_id = await create_session(
                 runtime,
@@ -845,7 +851,7 @@ class DockerSession(Session):
             SessionStateError: If the session isn't active.
             TransportError: If the session root isn't private or the directory can't be created.
         """
-        root = session_root_path(self.handle_id)
+        root = self.session_root
         host_temp = root / STAGING_DIRECTORY / uuid.uuid4().hex
         try:
             async with self._while_active():
@@ -875,7 +881,7 @@ class DockerSession(Session):
         # A copy that outlived the session can have re-created the root with its parents.
         if self.registry.get_session(self.handle_id) is None:
             try:
-                await SessionRoot(self.transport, self.registry, self.handle_id).release()
+                await self._owned_root().release()
             except Exception as exc:
                 logger.warning(
                     "Session %r: could not remove its root after termination: %s",
