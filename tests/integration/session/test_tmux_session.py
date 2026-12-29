@@ -224,6 +224,9 @@ async def test_exec_cmd(
     with pytest.raises(SessionTimeoutError):
         await session.exec_cmd("sleep 30", timeout=0.5)
 
+    await session.interrupt()
+    await support.check_interrupt(session, workspace)
+
     await session.terminate()
     with pytest.raises(TransportError):
         await transport.run(f"test -e {session_root}")

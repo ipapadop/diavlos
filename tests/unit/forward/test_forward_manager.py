@@ -270,7 +270,7 @@ async def test_reconcile_without_forwards() -> None:
     assert "forwards" not in registry.get_session("h")["data"]
 
 
-async def test_redirect_moves_changed_only() -> None:
+async def test_reconcile_moves_changed_only() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     _record(
@@ -284,7 +284,7 @@ async def test_redirect_moves_changed_only() -> None:
             return replace(forward, connect_host="10.0.0.5", connect_port=80)
         return forward
 
-    moved = await _manager(registry=registry, runner=runner).redirect(retarget)
+    moved = await _manager(registry=registry, runner=runner).reconcile(retarget)
 
     assert [forward.target for forward in moved] == [("127.0.0.1", 80), ("10.0.0.5", 80)]
     assert [command for command in runner.commands if "-O exit" in command] == [
@@ -842,7 +842,7 @@ async def test_reconcile_log(
     assert SENSITIVE not in caplog.text
 
 
-async def test_redirect_and_remove_log(
+async def test_move_and_remove_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, logger="diavlos")
@@ -850,7 +850,7 @@ async def test_redirect_and_remove_log(
     _record(registry, _forward(9001, state=ResourceState.OWNED))
     manager = _manager(registry=registry)
 
-    await manager.redirect(
+    await manager.reconcile(
         lambda forward: replace(forward, connect_host="10.0.0.5", connect_port=80)
     )
     await manager.remove(9001)
@@ -859,13 +859,13 @@ async def test_redirect_and_remove_log(
         (
             TUNNEL_LOGGER,
             logging.INFO,
-            "Session 'h': moved the forward of local port 9001 to its new target",
+            "Session 'h': moved the forward of local port 9001",
         ),
         (TUNNEL_LOGGER, logging.INFO, "Session 'h': removed the forward of local port 9001"),
     ]
 
 
-@pytest.mark.parametrize("operation", ["start", "reconcile", "redirect", "release_all", "remove"])
+@pytest.mark.parametrize("operation", ["start", "reconcile", "move", "release_all", "remove"])
 async def test_waits_for_resource_lock(operation: str) -> None:
     """Another manager of the session must not change the record at the same time."""
     registry = tmux_registry()
@@ -874,13 +874,14 @@ async def test_waits_for_resource_lock(operation: str) -> None:
     runner = MasterRunner(live=[owned.control_path])
     arguments: dict[str, tuple[Any, ...]] = {
         "start": ([_forward(9002)],),
-        "redirect": (lambda tunnel: replace(tunnel, connect_host="10.0.0.1"),),
+        "move": (lambda tunnel: replace(tunnel, connect_host="10.0.0.1"),),
         "remove": (9001,),
     }
     manager = ForwardManager("user@host", registry, "h", runner)
 
     async with registry.resource_lock("h"):
-        running = asyncio.create_task(getattr(manager, operation)(*arguments.get(operation, ())))
+        method = getattr(manager, "reconcile" if operation == "move" else operation)
+        running = asyncio.create_task(method(*arguments.get(operation, ())))
         await asyncio.sleep(0.01)
         assert runner.commands == []
         assert manager.items == [owned]
@@ -889,7 +890,7 @@ async def test_waits_for_resource_lock(operation: str) -> None:
     assert runner.commands != []
 
 
-@pytest.mark.parametrize("operation", ["start", "redirect"])
+@pytest.mark.parametrize("operation", ["start", "move"])
 async def test_records_before_master(operation: str) -> None:
     """A crash while a master starts must leave a record that a cleanup releases."""
     registry = tmux_registry()
@@ -906,6 +907,94 @@ async def test_records_before_master(operation: str) -> None:
         await manager.start([_forward(9001)])
     else:
         _record(registry, _forward(9001, state=ResourceState.OWNED))
-        await manager.redirect(lambda tunnel: replace(tunnel, connect_host="10.0.0.1"))
+        await manager.reconcile(lambda tunnel: replace(tunnel, connect_host="10.0.0.1"))
 
     assert recorded == [[ResourceState.ACQUIRING]]
+
+
+async def test_reconcile_restores_the_others() -> None:
+    """One tunnel that fails must not keep the others closed."""
+    runner = FakeRunner(alive=False)
+    registry = tmux_registry()
+    _record(registry, *(_forward(port, state=ResourceState.OWNED) for port in (9001, 9002, 9003)))
+    _fail_on(runner, "-L 127.0.0.1:9001:", "-L 127.0.0.1:9003:")
+    manager = _manager(registry=registry, runner=runner)
+
+    with pytest.raises(ForwardSetupError, match="the forwards of local ports 9001, 9003") as raised:
+        await manager.reconcile()
+
+    assert isinstance(raised.value.__cause__, TransportError)
+    assert [forward.state.value for forward in manager.items] == ["acquiring", "owned", "acquiring"]
+    assert [forward.local_port for forward in await manager.remove(9001)] == [9002, 9003]
+
+
+@pytest.mark.parametrize(("alive", "state"), [(True, "owned"), (False, "acquiring")])
+async def test_reconcile_without_an_endpoint(*, alive: bool, state: str) -> None:
+    """A tunnel whose endpoint is unknown is left as it is, and one that is gone isn't open."""
+    runner = FakeRunner(alive=alive)
+    registry = tmux_registry()
+    _record(registry, _forward(9001, state=ResourceState.OWNED))
+    manager = _manager(registry=registry, runner=runner)
+
+    def retarget(_forward: ResolvedForward) -> ResolvedForward:
+        msg = "no endpoint"
+        raise ForwardSetupError(msg)
+
+    with pytest.raises(ForwardSetupError, match="Could not restore"):
+        await manager.reconcile(retarget)
+
+    assert len(runner.commands) == 1
+    assert manager.items[0].state.value == state
+
+
+@pytest.mark.parametrize("hanging", [" -M ", "-O forward"])
+async def test_silent_host_is_given_up(monkeypatch: pytest.MonkeyPatch, hanging: str) -> None:
+    """An `ssh` that never ends must not hold the lock of the session."""
+    monkeypatch.setattr("diavlos.forward.tunnel.SSH_TIMEOUT_SECONDS", 0.05)
+    runner = MasterRunner()
+    run = runner.run
+
+    async def hang(command: Any) -> str:
+        if hanging in str(command):
+            await asyncio.Event().wait()
+        return await run(command)
+
+    runner.run = hang  # type: ignore[method-assign]
+    registry = tmux_registry()
+    manager = ForwardManager("user@host", registry, "h", runner)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(ForwardSetupError) as raised:
+            await manager.start([_forward(9001)])
+
+    assert "did not end within 0.05 seconds" in str(raised.value.__cause__)
+    assert manager.items == []
+    assert runner.alive == set()
+
+
+async def test_hanging_master_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second master would run without a socket, where nothing could close it."""
+    directory = tmp_path / Path(CONTROL_DIRECTORY).name
+    directory.mkdir(mode=0o700)
+    path = directory / "fwd-h-9001"
+    registry = tmux_registry()
+    _record(registry, replace(_forward(9001, state=ResourceState.OWNED), control_path=str(path)))
+    runner = FakeRunner(alive=False)
+    manager = _manager(registry=registry, runner=runner)
+
+    with socket.socket(socket.AF_UNIX) as listener:
+        monkeypatch.chdir(directory)  # The full path can be too long for a socket.
+        listener.bind(path.name)
+        listener.listen()
+        with pytest.raises(ForwardSetupError, match="Could not restore"):
+            await manager.reconcile()
+
+    # Checked once, because each check of a hanging master takes the whole time limit.
+    assert [command.split(" -O ")[1] for command in runner.commands] == ["check -- user@host"]
+
+    # The check can fail once for a tunnel that works, so the next one must not close it.
+    runner.alive = True
+    await manager.reconcile()
+    assert not any("-O exit" in command or " -M " in command for command in runner.commands)

@@ -341,3 +341,25 @@ async def test_settled_cancels_caller_last(
 
     assert [was_abandoned(error) for error in errors] == [fails]
     assert caplog.records == []
+
+
+async def test_within_ends_what_is_cancelled() -> None:
+    """A cancelled call must not return while what it waited for still runs, such as a process."""
+    ended = False
+
+    async def step() -> None:
+        nonlocal ended
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.01)
+            ended = True
+
+    running = asyncio.create_task(within(step(), 5))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+    assert ended

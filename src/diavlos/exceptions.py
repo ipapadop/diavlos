@@ -204,7 +204,24 @@ class SessionTimeoutError(DiavlosError):
 
     The command keeps running, because sessions outlive the caller by design. A timeout
     means that Diavlos stopped waiting, not that the command stopped.
+
+    Attributes:
+        stdout: The end of what an `exec_cmd()` command had written to its standard output, or an
+            empty string if that isn't known. The message never holds it.
+        stderr: The same for its standard error.
     """
+
+    def __init__(self, message: str, *, stdout: str = "", stderr: str = "") -> None:
+        """Initialize the error with what the command had written, if that is known.
+
+        Args:
+            message: The description of the timeout.
+            stdout: The end of the standard output so far.
+            stderr: The end of the standard error so far.
+        """
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 class BatchSyncError(DiavlosError):

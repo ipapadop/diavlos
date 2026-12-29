@@ -341,3 +341,19 @@ async def test_failed_kill_keeps_record(
     assert not await _is_running(transport, pid)
     assert isolated_registry.get_session(session.handle_id) is None
     assert not Path(session_root_path(session.handle_id)).exists()
+
+
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/sh"])
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_interrupt(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    shell: str,
+) -> None:
+    """An interrupt frees the shell, runs nothing after the command, and spares the jobs."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    workspace = await _workspace(request, transport)
+    session = await _create(request, transport, isolated_registry, workspace, shell=shell)
+
+    await support.check_interrupt(session, workspace, unwinds=shell == "/bin/bash")

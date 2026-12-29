@@ -30,7 +30,7 @@ programs of the features that use it.
 | `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`) | `sshd` with the SFTP subsystem |
 | Jobs | | `base64`, `find`, and [process information](#process-information). For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
 | tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
-| dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
+| dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and [process information](#process-information) |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
 | Reverse forwards into Docker sessions | | `ss` or `netstat`. Also `GatewayPorts clientspecified` in the configuration of `sshd`, unless Docker [runs containers in a virtual machine](forwards.md#reverse-forwards-of-a-remote-docker-session) |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |
@@ -90,8 +90,8 @@ python -m pip install "diavlos[docker-ssh]"
 
 ## What has been tested
 
-The results in this section are from one Linux machine, except where they name macOS. A version that
-is not in the tables can work, but no test ran with it.
+Except where a result names another system, the results in this section are from one Linux machine. A
+version that is not in the tables can work, but no test ran with it.
 
 ### Test suites
 
@@ -105,6 +105,9 @@ is not in the tables can work, but no test ran with it.
 - The integration suite passed, with no test skipped, with Python 3.14.4 on Ubuntu 26.04 (Linux
   7.0). This suite uses real sessions, daemons, and network connections. The SSH host was
   `localhost` in each test.
+- The SSH tests of tmux and dtach sessions also passed against a [separate SSH
+  host](integration-testing.md#a-separate-ssh-host). This container runs Alpine Linux 3.20, and
+  shares no files, processes, or network addresses with the caller.
 
 [Integration testing](integration-testing.md) describes how to run each suite.
 
@@ -112,7 +115,7 @@ is not in the tables can work, but no test ran with it.
 
 | Component | Tested version |
 |---|---|
-| OpenSSH client and server | 10.2p1 |
+| OpenSSH client and server | 10.2p1. The SSH tests also ran on Ubuntu 24.04 with the server 9.6p1, and the clients 9.6p1 and 8.7p1 |
 | tmux | 2.1, 2.6, 2.9a, 3.0a, 3.2a, 3.3a, 3.4, 3.5a, and 3.6 |
 | dtach | 0.9 |
 | Docker daemon and CLI | 29.10.2 |
@@ -131,6 +134,7 @@ The integration suite covers these features:
 | Feature | Tested with |
 |---|---|
 | Commands and output capture | tmux, dtach, and Docker sessions, each local and over SSH |
+| Interrupts | tmux and dtach sessions, each local and over SSH |
 | Jobs | tmux, dtach, and Docker sessions, each local; tmux and Docker sessions over SSH |
 | File copies | Local and SSH transports; tmux and Docker sessions |
 | Rebuild from a registry | tmux, dtach, and Docker sessions |
@@ -141,6 +145,9 @@ The integration suite covers these features:
 | `diavlos-cli`: sessions, commands, and jobs | Local tmux sessions |
 | `diavlos-cli`: file copies | tmux, dtach, and Docker sessions, each local and over SSH |
 | `diavlos-cli`: forwards and reverse forwards | tmux and Docker sessions over SSH |
+| `diavlos-cli`: interrupts and terminal output | Local tmux sessions |
+| `diavlos-cli`: mounts | Local tmux sessions |
+| `diavlos-cli`: container options, except limits, GPUs, and devices | Local Docker sessions |
 | `diavlos-cli`: forwards declared at creation | Docker sessions, local and over SSH |
 | `examples/interactive.py`, `examples/container.py` | A local Docker session |
 | `examples/commands.py`, `jobs.py`, `registry.py`, `files.py`, and `parallel.py` | Local tmux sessions |
@@ -152,8 +159,8 @@ The unit suite tests manifest sync and `reconcile()`. The integration suite runs
 
 ### Not tested
 
-- An OpenSSH client older than 10.2. The minimum version is 8.7.
-- An SSH host on another machine.
+- An SSH host on another physical machine, over a real network.
+- An OpenSSH server older than 9.6.
 - macOS outside the hosted runners of GitHub, such as on a personal Mac.
 - Docker sessions with Docker Desktop, or with macOS on arm64.
 - SSHFS mounts of the directories of a macOS caller onto Linux. The tests on macOS mount from macOS

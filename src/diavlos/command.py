@@ -6,6 +6,9 @@ from dataclasses import dataclass
 
 from diavlos.exceptions import SessionExecutionError
 
+PARTIAL_OUTPUT_BYTES = 64 * 1024
+"""Longest end of each output stream that a timed-out command reports."""
+
 
 def validate_command_scope(cwd: str | None, env: Mapping[str, str] | None) -> None:
     """Check the directory and environment of one command, before anything runs.
@@ -25,6 +28,23 @@ def validate_command_scope(cwd: str | None, env: Mapping[str, str] | None) -> No
         if not (name.isascii() and name.isidentifier()):
             msg = f"env has an invalid variable name: {name!r}"
             raise ValueError(msg)
+
+
+def partial_text(output: bytes | bytearray) -> str:
+    """Return the text of the end of an output, without the rest of a character that was cut.
+
+    Args:
+        output: The output, or at least its last `PARTIAL_OUTPUT_BYTES`.
+
+    Returns:
+        The text. Other bytes that aren't UTF-8 are replaced.
+    """
+    start = 0
+    if len(output) >= PARTIAL_OUTPUT_BYTES:
+        output = output[-PARTIAL_OUTPUT_BYTES:]
+        while start < min(3, len(output)) and output[start] & 0xC0 == 0x80:
+            start += 1
+    return output[start:].decode(errors="replace")
 
 
 class Command(ABC):

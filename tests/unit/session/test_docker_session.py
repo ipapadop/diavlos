@@ -56,7 +56,7 @@ from diavlos.transport.releasing import release_time_limit
 from tests.processes import SETSID
 from tests.unit.fakes import registry_mock
 from tests.unit.forward.fakes import MasterRunner
-from tests.unit.session.fakes import RecordingMountManager
+from tests.unit.session.fakes import RecordingMountManager, exec_client
 
 pytestmark = pytest.mark.usefixtures("shared_kernel")
 
@@ -950,6 +950,11 @@ def _docker_session(container: MagicMock) -> DockerSession:
     """A Docker session whose client hands back one prepared container."""
     client = MagicMock()
     client.containers.get.return_value = container
+    return _exec_session(client)
+
+
+def _exec_session(client: MagicMock) -> DockerSession:
+    """A Docker session on a prepared client."""
     return DockerSession(
         transport=MagicMock(spec=Transport),
         handle_id="handle",
@@ -963,43 +968,39 @@ def _docker_session(container: MagicMock) -> DockerSession:
 
 async def test_exec_cmd_separates_streams() -> None:
     """A pipeline or redirection means in Docker what it means in the other backends."""
-    container = MagicMock()
-    container.exec_run.return_value = (0, (b"out", b"err"))
+    client = exec_client(0, (b"out", b"err"))
 
-    result = await _docker_session(container).exec_cmd("echo out | cat")
+    result = await _exec_session(client).exec_cmd("echo out | cat")
 
-    container.exec_run.assert_called_once_with(
-        ["/bin/sh", "-c", "echo out | cat"], demux=True, workdir=None, environment=None
+    client.api.exec_create.assert_called_once_with(
+        "12345", ["/bin/sh", "-c", "echo out | cat"], workdir=None, environment=None
     )
     assert (result.exit_code, result.stdout, result.stderr) == (0, "out", "err")
 
 
 async def test_context_reads_home() -> None:
     """The container has a home of its own, and only a shell expands `$HOME`."""
-    container = MagicMock()
-    container.exec_run.return_value = (0, (b"/home/app", None))
+    client = exec_client(0, (b"/home/app", None))
 
-    context = await _docker_session(container).get_context()
+    context = await _exec_session(client).get_context()
 
     assert context == {"handle_id": "handle", "container_id": "12345", "home": "/home/app"}
-    (argv,), _ = container.exec_run.call_args
+    (_, argv), _ = client.api.exec_create.call_args
     assert argv[:2] == ["/bin/sh", "-c"]
 
 
 async def test_context_without_home() -> None:
     """`get_context` falls back when the container has no home."""
-    container = MagicMock()
-    container.exec_run.return_value = (2, (None, b"HOME: parameter not set"))
+    client = exec_client(2, (None, b"HOME: parameter not set"))
 
-    assert (await _docker_session(container).get_context())["home"] == "/root"
+    assert (await _exec_session(client).get_context())["home"] == "/root"
 
 
 async def test_exec_cmd_non_zero_exit() -> None:
     """Unlike run_cmd, exec_cmd leaves the verdict to the caller."""
-    container = MagicMock()
-    container.exec_run.return_value = (3, (None, b"boom"))
+    client = exec_client(3, (None, b"boom"))
 
-    result = await _docker_session(container).exec_cmd("false")
+    result = await _exec_session(client).exec_cmd("false")
 
     assert (result.exit_code, result.stdout, result.stderr) == (3, "", "boom")
     with pytest.raises(SessionExecutionError, match="exit code 3"):
@@ -1009,69 +1010,59 @@ async def test_exec_cmd_non_zero_exit() -> None:
 @pytest.mark.parametrize("timeout", [None, 5])
 async def test_exec_cmd_scope(timeout: float | None) -> None:
     """`exec_cmd` gives Docker the directory and environment."""
-    container = MagicMock()
-    container.exec_run.return_value = (0, (None, None))
+    client = exec_client(0, (None, None))
 
-    await _docker_session(container).exec_cmd(
-        "true", cwd="/work", env={"A": "x y"}, timeout=timeout
-    )
+    await _exec_session(client).exec_cmd("true", cwd="/work", env={"A": "x y"}, timeout=timeout)
 
-    container.exec_run.assert_called_once_with(
-        ["/bin/sh", "-c", "true"], demux=True, workdir="/work", environment={"A": "x y"}
+    client.api.exec_create.assert_called_once_with(
+        "12345", ["/bin/sh", "-c", "true"], workdir="/work", environment={"A": "x y"}
     )
 
 
 async def test_exec_cmd_rejects_relative_cwd() -> None:
     """`exec_cmd` refuses a relative directory before running."""
-    container = MagicMock()
+    client = exec_client(0)
 
     with pytest.raises(ValueError, match="absolute"):
-        await _docker_session(container).exec_cmd("true", cwd="work")
+        await _exec_session(client).exec_cmd("true", cwd="work")
 
-    container.exec_run.assert_not_called()
+    client.api.exec_create.assert_not_called()
 
 
 async def test_exec_cmd_reports_a_daemon_failure() -> None:
-    container = MagicMock()
-    container.exec_run.side_effect = docker.errors.APIError("down")
+    client = exec_client(0)
+    client.api.exec_create.side_effect = docker.errors.APIError("down")
 
     with pytest.raises(SessionExecutionError, match="Could not run a command"):
-        await _docker_session(container).exec_cmd("true")
+        await _exec_session(client).exec_cmd("true")
 
 
 async def test_exec_cmd_without_exit_code() -> None:
     """An unknown outcome must not pass for a success."""
-    container = MagicMock()
-    container.exec_run.return_value = (None, (b"", b""))
+    client = exec_client(None, (b"", b""))
 
     with pytest.raises(SessionExecutionError, match="no exit code"):
-        await _docker_session(container).exec_cmd("true")
+        await _exec_session(client).exec_cmd("true")
 
 
 async def test_exec_cmd_timeout() -> None:
     """A timeout reports that Diavlos stopped waiting, not that the work was stopped."""
-    running = threading.Event()
-    container = MagicMock()
-
-    def block(*_args, **_kwargs) -> tuple[int, tuple[bytes, bytes]]:
-        running.wait(5)
-        return (0, (b"", b""))
-
-    container.exec_run.side_effect = block
+    client = exec_client(0, (b"partial ", None), (b"out", b"partial err"), ends=False)
 
     try:
-        with pytest.raises(SessionTimeoutError, match="did not finish within"):
-            await _docker_session(container).exec_cmd("sleep 30", timeout=0.05)
+        with pytest.raises(SessionTimeoutError, match="did not finish within") as raised:
+            await _exec_session(client).exec_cmd("sleep 30", timeout=0.5)
     finally:
-        running.set()
+        client.daemon.close()
+
+    assert (raised.value.stdout, raised.value.stderr) == ("partial out", "partial err")
 
 
 async def test_exec_cmd_result_in_time() -> None:
     """`exec_cmd` with a timeout returns a result that arrives in time."""
-    container = MagicMock()
-    container.exec_run.return_value = (0, (b"quick", None))
+    client = exec_client(0, (b"quick", None))
 
-    result = await _docker_session(container).exec_cmd("true", timeout=5)
+    result = await _exec_session(client).exec_cmd("true", timeout=5)
 
     assert (result.exit_code, result.stdout, result.stderr) == (0, "quick", "")
 
@@ -1553,6 +1544,24 @@ async def test_reconcile_refuses_bound_mount() -> None:
         await session.reconcile_mounts()
 
     manager.reconcile.assert_not_called()
+
+
+async def test_rebuild_reports_dead_tunnel_of_uninspected_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tunnel that is gone isn't recorded open because its container can't be asked."""
+    monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", MasterRunner)
+    session = _active_docker()
+    session.registry.update_session_data(
+        "h", {"forwards": [_tunnelled("127.0.0.1", 49153).to_dict()]}
+    )
+    session.docker_client.containers.get.side_effect = OSError("daemon gone")
+
+    with pytest.raises(ForwardSetupError, match="local port 9001") as raised:
+        await session.reconcile_forwards()
+
+    assert "Could not inspect container" in str(raised.value.__cause__)
+    assert session.forwards[0].state is ResourceState.ACQUIRING
 
 
 async def test_reconcile_stopped_container(
@@ -2054,3 +2063,9 @@ async def test_cancelled_copy_leaves_no_data(
 
     await asyncio.sleep(0.2)
     assert list(staging.iterdir()) == []
+
+
+async def test_interrupt_is_not_supported() -> None:
+    """Commands in a container don't wait for each other, so there is no shell to free."""
+    with pytest.raises(SessionExecutionError, match="share no shell"):
+        await _docker_session(MagicMock()).interrupt()

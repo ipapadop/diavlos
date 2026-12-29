@@ -32,7 +32,8 @@ _PERL_VARIABLES = ("PERL5LIB", "PERL5OPT", "PERL_UNICODE")
 # root can read it for a process of another user. 202 is sysctl, and 1, 14, 1 is
 # kern.proc.pid, which every user can read. Its result starts with the start of the process by the
 # clock of the day, in seconds and microseconds. That clock can be set, so `born` tells whether two
-# looks saw the same process, but not which of two processes is older.
+# looks saw the same process, but not which of two processes is older. The signals that the process
+# catches are at byte 236, where bit 1 is SIGINT.
 _PROCESSES = r"""
 use strict; use warnings;
 $^O eq "darwin" or die "diavlos: this host has no readable /proc and is not macOS\n";
@@ -41,9 +42,12 @@ sub start {
   my $usage = "\0" x 256;
   return syscall(336, 9, $_[0] + 0, 0, 0, $usage, 0) == 0 ? unpack("x80 Q", $usage) : undef;
 }
-sub born {
+sub info {
   my ($mib, $info, $size) = (pack("i4", 1, 14, 1, $_[0]), "\0" x 648, pack("Q", 648));
-  return undef if syscall(202, $mib, 4, $info, $size, 0, 0) != 0 || !unpack("Q", $size);
+  return syscall(202, $mib, 4, $info, $size, 0, 0) != 0 || !unpack("Q", $size) ? undef : $info;
+}
+sub born {
+  my $info = info($_[0]); return undef if !defined $info;
   my ($seconds, $micros) = unpack("q l", $info); return $seconds * 1000000 + $micros;
 }
 sub boot {
@@ -93,6 +97,10 @@ for (1 .. 5) {  # again if the process ends between two looks
   select(undef, undef, undef, 0.05);
 }
 exit 1;
+"""
+
+_CATCHES_INTERRUPT = r"""
+my $info = info(shift); exit(defined $info && unpack("x236 L", $info) & 2 ? 0 : 1);
 """
 
 _TABLE = r"""
@@ -292,6 +300,19 @@ def match_process_command(pid: str, boot: str, stat: str, *, with_proc: str) -> 
     """
     program = _perl(_PROCESSES + _MATCH, pid)
     return _proc_or_set(stat, program, with_proc, f"; {boot}=${{{stat}%% *}} {stat}=${{{stat}#* }}")
+
+
+def catches_interrupt_command(pid: str, *, with_proc: str) -> str:
+    """Render a shell test for a process that catches `SIGINT`.
+
+    Args:
+        pid: Shell text for the process ID.
+        with_proc: The shell text that does the same on a host with `/proc`.
+
+    Returns:
+        The shell command, which also fails if the process can't be inspected.
+    """
+    return proc_or(with_proc, _perl(_PROCESSES + _CATCHES_INTERRUPT, pid))
 
 
 def process_table_command(group: str, session: str, table: str, *, with_proc: str) -> str:

@@ -16,10 +16,24 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli push` and `pull`, which copy files and directories to and from a session. See
   [File copies](docs/cli.md#file-copies).
 - `diavlos-cli forward`, `reverse-forward`, `forwards`, `remove-forward`, and
-  `remove-reverse-forward`, which manage the forwards of a session. A forward stays open after the
-  command exits. See [Port forwards](docs/cli.md#port-forwards).
+  `remove-reverse-forward`, which manage the forwards of a session. `forwards` shows whether each
+  one is open. A forward stays open after the command exits. See
+  [Port forwards](docs/cli.md#port-forwards).
 - `diavlos-cli create docker --forward`, which declares a port forward. A Docker session on the
   local machine takes forwards only at creation.
+- `Session.interrupt()` and `diavlos-cli interrupt`, which stop the command that keeps a tmux or
+  dtach session busy. The session and its jobs go on. See
+  [Interrupting a command](docs/sessions.md#interrupting-a-command).
+- `SessionTimeoutError.stdout` and `stderr`, which hold the end of what a timed-out `exec_cmd()`
+  command had written. `diavlos-cli exec --timeout` prints it.
+- `diavlos-cli capture`, which prints the recent output of the terminal of a session.
+- `--cwd` and `--env` for `diavlos-cli exec` and `start`.
+- `diavlos-cli create --label`. `list` shows the label and the time of creation of each session.
+- `diavlos-cli mount`, `mounts`, and `remove-mount`, which manage the SSHFS mounts of a session. See
+  [Mounts](docs/cli.md#mounts).
+- Options of `diavlos-cli create docker` for the environment, directory, user, main process,
+  network, limits, GPUs, devices, and mounts of the container. See
+  [Container options](docs/cli.md#container-options).
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
@@ -43,6 +57,15 @@ All notable changes to this project are documented in this file. The format is b
 - Code in a session can no longer make `list_jobs()` and the calls of a job wait forever, or return
   very much data, by replacing a file of a job with a FIFO or a large file.
 - Cleanup removes a container by its recorded ID only if the container has the label of the session.
+- A forward that cannot be restored no longer blocks its session. `get_session()` logs a warning
+  instead of raising `ForwardSetupError`, restores the other forwards, and lets you remove the broken
+  one. See [Tunnels, rebuilds, and release](docs/forwards.md#tunnels-rebuilds-and-release).
+- Each `ssh` command of a forward now ends after 60 seconds, so that a host that stopped answering
+  does not hold the lock of the session or the registry.
+- A cancelled call that has a time limit now returns only after the process that it waited for has
+  ended.
+- `diavlos-cli` no longer reports an error if a program such as `head` closes its output early. It
+  exits with 141.
 - A local Docker session that declares several forwards of one container port now publishes all of
   their local ports, not only the last.
 - A copy of a directory into itself, in a local tmux or dtach session, now fails with an error.

@@ -10,12 +10,14 @@ import os
 import re
 import signal
 import stat
+import subprocess
 import sys
 import threading
 from collections.abc import AsyncGenerator, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import DEFAULT, AsyncMock, MagicMock
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, call
 
 import pytest
 
@@ -23,6 +25,7 @@ from diavlos import (
     BatchSyncError,
     CleanupFailure,
     CommandResult,
+    ContainerOptions,
     Diavlos,
     ForwardCleanupError,
     ForwardConfigurationError,
@@ -32,13 +35,19 @@ from diavlos import (
     JobOutput,
     JobStatus,
     LocalTransport,
+    MountAccess,
+    MountSpec,
     ResolvedForward,
+    ResolvedMount,
     ResolvedReverseForward,
+    ResourceState,
     ReverseForwardSpec,
     Session,
     SessionExecutionError,
     SessionSetupError,
+    SessionTimeoutError,
     SessionType,
+    SSHFSConfig,
     SyncFailure,
     SyncMapping,
     TransportError,
@@ -368,7 +377,7 @@ def test_exec_does_not_hold_lock(
     session = MagicMock()
     session.__enter__.return_value = session
 
-    async def exec_cmd(command: str, *, timeout: float | None) -> CommandResult:
+    async def exec_cmd(command: str, *, timeout: float | None, **_scope: Any) -> CommandResult:
         with Path(f"{file.path}.lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return CommandResult(command, 3, "out", f"err {timeout}")
@@ -395,7 +404,14 @@ def test_exec_does_not_hold_lock(
         (
             ["docker", "alpine", "--name", "box"],
             "docker",
-            {"image": "alpine", "name": "box", "forwards": []},
+            {
+                "image": "alpine",
+                "name": "box",
+                "forwards": [],
+                "options": ContainerOptions(),
+                "late_mount_root": None,
+                "mount_config": None,
+            },
         ),
         (
             ["docker", "alpine", "--forward", "80", "--forward", "8443:443"],
@@ -407,6 +423,38 @@ def test_exec_does_not_hold_lock(
                     ForwardSpec(remote_port=80),
                     ForwardSpec(remote_port=443, local_port=8443),
                 ],
+                "options": ContainerOptions(),
+                "late_mount_root": None,
+                "mount_config": None,
+            },
+        ),
+        (
+            [
+                *("docker", "alpine", "--env", "A=1", "--env", "B=x=y", "--env", "A=2"),
+                *("--workdir", "/w", "--user", "1:2", "--command", "sleep 9", "--memory", "1g"),
+                *("--cpus", "1.5", "--gpus", "all", "--device", "/dev/fuse", "--network", "net"),
+                *("--mount-root", "/mnt", "--source-host", "me@here", "--source-port", "2222"),
+                *("--identity-file", "/k", "--known-hosts-file", "/h"),
+                *("--sshfs-option", "cache=no"),
+            ],
+            "docker",
+            {
+                "image": "alpine",
+                "name": None,
+                "forwards": [],
+                "options": ContainerOptions(
+                    environment={"A": "2", "B": "x=y"},
+                    working_dir="/w",
+                    user="1:2",
+                    command="sleep 9",
+                    mem_limit="1g",
+                    cpus=1.5,
+                    gpus="all",
+                    devices=("/dev/fuse",),
+                    network="net",
+                ),
+                "late_mount_root": "/mnt",
+                "mount_config": SSHFSConfig("me@here", 2222, "/k", "/h", ("cache=no",)),
             },
         ),
     ],
@@ -426,7 +474,9 @@ def test_create_prints_the_handle(
     created: list[tuple[str | None, str, dict[str, Any]]] = []
 
     async def create_session(self: Diavlos, kind: SessionType, **kwargs: Any) -> MagicMock:
+        assert kwargs.pop("user_data")["label"] is None
         created.append((self.host, kind, kwargs))
+        _add(self.registry, "new")
         return session
 
     monkeypatch.setattr(Diavlos, "create_session", create_session)
@@ -632,7 +682,7 @@ def test_start_prints_the_job_id(
 
     assert _run(file, "start", "h", *words) == 0
 
-    session.start_job.assert_awaited_once_with(command)
+    session.start_job.assert_awaited_once_with(command, cwd=None, env=None)
     assert capsys.readouterr().out == f"{'a' * 32}\n"
 
 
@@ -849,8 +899,8 @@ def test_forward_error_names_its_reason(
 
 
 @pytest.fixture
-def forwarding(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
-    """A session `h` whose forwards can change only while the lock of the registry is held."""
+def changing(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
+    """A session `h` whose resources change only while the lock of the registry is held."""
     session = _session_mock()
 
     async def get_session(self: Diavlos, handle_id: str) -> MagicMock:
@@ -859,6 +909,8 @@ def forwarding(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Itera
             return DEFAULT
 
         for change in (
+            session.add_mounts,
+            session.remove_mount,
             session.add_forwards,
             session.add_reverse_forwards,
             session.remove_forward,
@@ -886,16 +938,16 @@ def forwarding(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Itera
 )
 def test_forward_prints_the_local_port(
     file: cli.RegistryFile,
-    forwarding: MagicMock,
+    changing: MagicMock,
     capsys: pytest.CaptureFixture[str],
     options: list[str],
     spec: ForwardSpec,
 ) -> None:
-    forwarding.add_forwards.return_value = [ResolvedForward(spec, 8080)]
+    changing.add_forwards.return_value = [ResolvedForward(spec, 8080)]
 
     assert _run(file, "forward", *options, "h", "80") == 0
 
-    forwarding.add_forwards.assert_awaited_once_with([spec])
+    changing.add_forwards.assert_awaited_once_with([spec])
     assert capsys.readouterr().out == "8080\n"
 
 
@@ -913,28 +965,28 @@ def test_forward_prints_the_local_port(
 )
 def test_reverse_forward_prints_the_address(
     file: cli.RegistryFile,
-    forwarding: MagicMock,
+    changing: MagicMock,
     capsys: pytest.CaptureFixture[str],
     options: list[str],
     spec: ReverseForwardSpec,
     remote_host: str,
     printed: str,
 ) -> None:
-    forwarding.add_reverse_forwards.return_value = [
+    changing.add_reverse_forwards.return_value = [
         ResolvedReverseForward(spec, 4000, remote_host=remote_host)
     ]
 
     assert _run(file, "reverse-forward", *options, "h", "1883") == 0
 
-    forwarding.add_reverse_forwards.assert_awaited_once_with([spec])
+    changing.add_reverse_forwards.assert_awaited_once_with([spec])
     assert capsys.readouterr().out == f"{printed}\n"
 
 
 @pytest.mark.parametrize("command", ["remove-forward", "remove-reverse-forward"])
-def test_a_forward_is_removed(file: cli.RegistryFile, forwarding: MagicMock, command: str) -> None:
+def test_a_forward_is_removed(file: cli.RegistryFile, changing: MagicMock, command: str) -> None:
     assert _run(file, command, "h", "8080") == 0
 
-    getattr(forwarding, command.replace("-", "_")).assert_awaited_once_with(8080)
+    getattr(changing, command.replace("-", "_")).assert_awaited_once_with(8080)
 
 
 def test_an_invalid_port_is_an_error(
@@ -949,7 +1001,9 @@ def test_forwards_lists_both_directions(
 ) -> None:
     session.forwards = [
         # The tunnel to a container connects elsewhere than the port that was asked for.
-        ResolvedForward(ForwardSpec(remote_port=80), 8080, connect_host="172.17.0.2")
+        ResolvedForward(
+            ForwardSpec(remote_port=80), 8080, state=ResourceState.OWNED, connect_host="172.17.0.2"
+        )
     ]
     session.reverse_forwards = [
         ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 4000, remote_host="172.17.0.1")
@@ -957,9 +1011,9 @@ def test_forwards_lists_both_directions(
 
     assert _run(file, "forwards", "h") == 0
     assert [line.split() for line in capsys.readouterr().out.splitlines()] == [
-        ["TYPE", "LOCAL", "REMOTE"],
-        ["forward", "127.0.0.1:8080", "127.0.0.1:80"],
-        ["reverse", "127.0.0.1:1883", "172.17.0.1:4000"],
+        ["TYPE", "OPEN", "LOCAL", "REMOTE"],
+        ["forward", "yes", "127.0.0.1:8080", "127.0.0.1:80"],
+        ["reverse", "no", "127.0.0.1:1883", "172.17.0.1:4000"],
     ]
 
     assert _run(file, "forwards", "--json", "h") == 0
@@ -969,6 +1023,7 @@ def test_forwards_lists_both_directions(
         "local_port": 1883,
         "remote_host": "172.17.0.1",
         "remote_port": 4000,
+        "open": False,
     }
 
 
@@ -996,3 +1051,168 @@ def test_links_name_files_that_exist(page: str) -> None:
     assert paths
     assert [path for path in paths if not (root / path).is_file()] == []
     assert re.findall(r"\]\((?!https:)[^)]*\)", text) == []
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["--source-host", "me@here"], "need each other"),
+        (["--mount-root", "/mnt"], "need each other"),
+        (["--mount-root", "/mnt", "--source-port", "22"], "need --source-host"),
+        (["--source-port", "22"], "need --source-host"),
+        (["--cpus", "0"], "cpus must be more than zero"),
+    ],
+)
+def test_create_docker_refuses_options(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    message: str,
+) -> None:
+    hosts[None] = _host()
+
+    assert _run(file, "create", "docker", "alpine", *options) == cli.FAILURE
+
+    assert message in capsys.readouterr().err
+    assert _handles(file) == []
+
+
+@pytest.mark.parametrize("value", ["NAME", "=value"])
+def test_env_needs_a_name_and_value(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        _run(file, "exec", "--env", value, "h", "true")
+
+    assert "is not NAME=VALUE" in capsys.readouterr().err
+
+
+def test_list_shows_what_create_stored(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Data of another application, or none, is no reason for `list` to fail."""
+    hosts[None] = _host("a", "b", "c")
+
+    async def create_session(self: Diavlos, _kind: SessionType, **options: Any) -> MagicMock:
+        _add(self.registry, "a")
+        self.registry.set_user_data("a", options["user_data"])
+        session = MagicMock(handle_id="a")
+        session.__enter__.return_value = session
+        return session
+
+    monkeypatch.setattr(Diavlos, "create_session", create_session)
+    assert _run(file, "create", "tmux", "work", "/w", "--label", "mine\x1b[2K") == 0
+    with _locked(file) as registry:
+        _add(registry, "b")
+        _add(registry, "c")
+        registry.set_user_data("c", {"label": 3, "other": True})
+    capsys.readouterr()
+
+    assert _run(file, "list", "--json") == 0
+    first, *others = json.loads(capsys.readouterr().out)
+    assert first["label"] == "mine\x1b[2K"
+    age = datetime.now(UTC) - datetime.fromisoformat(first["created_at"])
+    assert timedelta() <= age < timedelta(minutes=5)
+    assert [(row["created_at"], row["label"]) for row in others] == [(None, None)] * 2
+
+    assert _run(file, "list") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].endswith(r"mine\x1b[2K")
+    assert lines[2].split() == ["b", "tmux", "active", "-", "local", "-"]
+
+
+def test_exec_and_start_pass_the_scope(file: cli.RegistryFile, session: MagicMock) -> None:
+    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    session.start_job.return_value = _job()
+    scope = {"cwd": "/w", "env": {"A": "x y"}}
+
+    for command in ("exec", "start"):
+        assert _run(file, command, "--cwd", "/w", "--env", "A=x y", "h", "true") == 0
+
+    session.exec_cmd.assert_awaited_once_with("true", timeout=None, **scope)
+    session.start_job.assert_awaited_once_with("true", **scope)
+
+
+def test_exec_timeout_prints_partial_output(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.exec_cmd.side_effect = SessionTimeoutError("too slow", stdout="out", stderr="err")
+
+    assert _run(file, "exec", "--timeout", "1", "h", "true") == cli.FAILURE
+
+    assert capsys.readouterr() == ("out", "err\ndiavlos-cli: too slow\n")
+
+
+def test_interrupt_and_capture(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.capture_output.return_value = "screen\n"
+
+    assert _run(file, "interrupt", "--timeout", "3", "h") == 0
+    assert _run(file, "capture", "--lines", "5", "h") == 0
+
+    session.interrupt.assert_awaited_once_with(timeout=3)
+    session.capture_output.assert_awaited_once_with(lines=5)
+    assert capsys.readouterr().out == "screen\n"
+
+
+def test_mount_commands(
+    file: cli.RegistryFile,
+    changing: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    spec = MountSpec(str(Path.cwd() / "src"), "/w/src", MountAccess.READ_WRITE)
+    changing.mounts = [ResolvedMount(spec, spec.target_path)]
+
+    options = ["--read-write", "--source-host", "me@here"]
+    assert _run(file, "mount", *options, "h", "src", "/w/src") == 0
+    assert _run(file, "mount", "h", "/other", "/w/other") == 0
+    assert _run(file, "remove-mount", "h", "/w/src") == 0
+
+    assert changing.add_mounts.await_args_list == [
+        call([spec], SSHFSConfig("me@here")),
+        call([MountSpec("/other", "/w/other")], None),
+    ]
+    changing.remove_mount.assert_awaited_once_with("/w/src")
+
+    assert _run(file, "mounts", "h") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].split() == ["rw", spec.source_path, "/w/src"]
+    assert _run(file, "mounts", "--json", "h") == 0
+    assert json.loads(capsys.readouterr().out) == [spec.to_dict()]
+
+
+@pytest.mark.parametrize("command", ["list", "jobs h"])
+def test_closed_output_is_quiet(file: cli.RegistryFile, command: str) -> None:
+    """A reader such as `head` that has seen enough is not an error."""
+    script = (
+        "import sys; from diavlos import cli\n"
+        "async def write(*_): print('x' * 200_000); return 0\n"
+        "cli.list_sessions = cli.list_jobs = write\n"
+        "sys.exit(cli.main(sys.argv[1:]))"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", script, "--registry", str(file.path), *command.split()],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        assert process.stdout is not None
+        process.stdout.close()
+        assert process.stderr is not None
+        assert process.stderr.read() == b""
+    assert process.returncode == cli.BROKEN_PIPE
+
+
+def test_other_broken_pipe_is_reported(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A lost connection to a host must not pass for a reader that had enough."""
+    session.interrupt.side_effect = BrokenPipeError(32, "Broken pipe")
+
+    assert _run(file, "interrupt", "h") == cli.FAILURE
+
+    assert "Broken pipe" in capsys.readouterr().err

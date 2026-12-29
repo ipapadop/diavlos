@@ -12,6 +12,7 @@ import pytest
 
 from tests import waiting
 from tests.integration import support
+from tests.integration.conftest import SSHFSEnvironment
 
 pytestmark = pytest.mark.integration
 
@@ -192,3 +193,58 @@ async def test_reverse_forward_outlives_command(
     await run("remove-reverse-forward", handle, str(local_port))
     assert await run("forwards", "--json", handle) == "[]"
     assert await run("exec", "--timeout", "20", handle, f"{read} 2>/dev/null || true") == ""
+
+
+@pytest.mark.tmux
+@pytest.mark.local
+@pytest.mark.sshfs
+async def test_mount_outlives_command(
+    request: pytest.FixtureRequest, run: Run, sshfs_environment: SSHFSEnvironment, tmp_path: Path
+) -> None:
+    """A session with no mounts takes one, keeps it between commands, and gives it back."""
+    handle = await _create(request, run, "tmux", "local_tmux_transport")
+    config, target = sshfs_environment.config, str(tmp_path / "target")
+    options = ["--source-host", config.source_host, *support.connection_options(config)]
+    for option in config.options:
+        options += ["--sshfs-option", option]
+
+    await run("mount", *options, handle, sshfs_environment.source_path, target)
+
+    assert [row["target_path"] for row in json.loads(await run("mounts", "--json", handle))] == [
+        target
+    ]
+    assert await support.mount_is_present(sshfs_environment.transport, target)
+    await run("remove-mount", handle, target)
+    assert not await support.mount_is_present(sshfs_environment.transport, target)
+    assert await run("mounts", "--json", handle) == "[]"
+    assert not Path(target).exists()
+
+
+@pytest.mark.docker
+@pytest.mark.local
+async def test_container_options(request: pytest.FixtureRequest, run: Run) -> None:
+    options = ("--env", "GREETING=hi there", "--workdir", "/tmp", "--user", "65534")
+    handle = await _create(
+        request, run, "docker", "docker_client", *options, "--network", "none", "--label", "mine"
+    )
+
+    assert await run("exec", handle, 'echo "$GREETING"; pwd; id -u') == "hi there\n/tmp\n65534"
+    assert json.loads(await run("list", "--json"))[0]["label"] == "mine"
+
+
+@pytest.mark.tmux
+@pytest.mark.local
+async def test_interrupt_and_capture(
+    request: pytest.FixtureRequest, run: Run, tmp_path: Path
+) -> None:
+    handle = await _create(request, run, "tmux", "local_tmux_transport")
+
+    status, out, err = await support.run_cli(
+        tmp_path / "sessions.json", "exec", "--timeout", "1", handle, "echo partial; sleep 60"
+    )
+    assert (status, out) == (1, "partial\n")
+    assert "did not finish within" in err
+
+    await run("interrupt", handle)
+    assert await run("exec", "--timeout", "10", handle, "echo free; echo seen >/dev/tty") == "free"
+    assert "seen" in await run("capture", "--lines", "10", handle)

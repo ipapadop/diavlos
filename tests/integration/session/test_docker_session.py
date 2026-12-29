@@ -137,8 +137,9 @@ async def test_exec_cmd(
         assert not missing.ok
         assert "ran" not in missing.stdout.split()
 
-        with pytest.raises(SessionTimeoutError):
-            await session.exec_cmd("sleep 30", timeout=0.5)
+        with pytest.raises(SessionTimeoutError) as raised:
+            await session.exec_cmd("echo out; echo err >&2; sleep 30", timeout=1)
+        assert (raised.value.stdout, raised.value.stderr) == ("out\n", "err\n")
 
         assert isinstance(await session.capture_output(lines=5), str)
     finally:

@@ -13,7 +13,6 @@ The runner records its process before it checks for a cancellation, and a cancel
 before it looks for a process. One of the two therefore always sees the other.
 """
 
-import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -26,15 +25,19 @@ from diavlos.host_fallbacks import (
     record_process_command,
 )
 from diavlos.private_directory import owned_root_command
-from diavlos.session.spool import SpoolPaths, scope_script, write_files_command
+from diavlos.session.spool import (
+    SpoolPaths,
+    is_token,
+    posix_command,
+    scope_script,
+    write_files_command,
+)
 
 REFUSED = "refused"
 """What a cancel command prints if it can't signal the job without the session's shell."""
 
 ABSENT = "absent"
 """What a probe or cancel command prints first if the files of the job are gone or unusable."""
-
-_JOB_ID = re.compile(r"[0-9a-f]{32}")
 
 _POLL_SECONDS = 0.1
 
@@ -139,18 +142,6 @@ class JobPaths(SpoolPaths):
         return str(self.directory / "cancel")
 
 
-def is_job_id(job_id: str) -> bool:
-    """Return whether a name is a job ID: 32 lowercase hexadecimal digits.
-
-    Args:
-        job_id: The name to check.
-
-    Returns:
-        `True` if it is a job ID; `False` otherwise.
-    """
-    return _JOB_ID.fullmatch(job_id) is not None
-
-
 def validate_job_id(job_id: str) -> str:
     """Return a job ID, which names a directory that a removal deletes.
 
@@ -163,7 +154,7 @@ def validate_job_id(job_id: str) -> str:
     Raises:
         ValueError: If it isn't 32 lowercase hexadecimal digits.
     """
-    if not is_job_id(job_id):
+    if not is_token(job_id):
         msg = f"Invalid job ID: {job_id!r}"
         raise ValueError(msg)
     return job_id
@@ -267,7 +258,7 @@ def probe_command(paths: JobPaths) -> str:
     Returns:
         The shell command.
     """
-    return _posix(
+    return posix_command(
         f"{_owned_directory(paths)}{_MATCH_PROCESS}"
         "job_cancelled=0 job_code=-\n"
         '[ ! -e "$job_dir/cancel" ] || job_cancelled=1\n'
@@ -286,7 +277,7 @@ def find_command(paths: JobPaths) -> str:
     Returns:
         The shell command.
     """
-    return _posix(f'{_owned_directory(paths)}base64 <"$job_dir/cmd"')
+    return posix_command(f'{_owned_directory(paths)}base64 <"$job_dir/cmd"')
 
 
 def read_command(path: str, offset: int, limit: int) -> str:
@@ -389,7 +380,7 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         "  done\n"
         "}\n"
     )
-    return _posix(
+    return posix_command(
         f"{_owned_directory(paths)}{find_processes}{end_processes}"
         '[ ! -s "$job_dir/rc" ] || exit 0\n'
         'umask 077; : >"$job_dir/cancel" || exit 1\n'
@@ -432,7 +423,7 @@ def list_command(parent: PurePosixPath) -> str:
     """
     # The command file is written once, so its time is the one at which the job was made.
     # The text is not quoted, which joins the lines that base64 wraps it into.
-    return _posix(
+    return posix_command(
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
         f"{_KEEP_FILES}"
         "ls -tr -- */cmd 2>/dev/null | { while IFS=/ read -r job_id job_rest; do\n"
@@ -464,15 +455,3 @@ def _owned_directory(paths: JobPaths) -> str:
         "fi\n"
         f'{_KEEP_FILES}keep_files "$job_dir"/*\n'
     )
-
-
-def _posix(script: str) -> str:
-    """Render a script for `sh`, because a login shell such as zsh doesn't split variables.
-
-    Args:
-        script: The script.
-
-    Returns:
-        The shell command.
-    """
-    return f"sh -c {shlex.quote(script)}"

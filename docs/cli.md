@@ -25,14 +25,16 @@ go before `COMMAND`:
 
 | Command | Arguments | Options | Effect |
 |---|---|---|---|
-| `create tmux` | `NAME WORKSPACE` | `--host HOST` | Creates a tmux session that starts in `WORKSPACE`, and prints its handle |
-| `create dtach` | `WORKSPACE` | `--host HOST`, `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
-| `create docker` | `IMAGE` | `--host HOST`, `--name NAME`, `--forward [LOCAL_PORT:]PORT` | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
-| `list` | | `--json` | Lists the sessions with their status. `--json` prints JSON |
+| `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT` | Creates a tmux session that starts in `WORKSPACE`, and prints its handle |
+| `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
+| `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
+| `list` | | `--json` | Lists the sessions with their status, time of creation, and [label](#labels). `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
-| `exec` | `HANDLE COMMAND...` | `--timeout SECONDS` | Runs a command, prints its output when it ends, and exits with its status. `--timeout` is the longest time to wait |
-| `start` | `HANDLE COMMAND...` | | Starts a command in the background, and prints the ID of its [job](#jobs) |
+| `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation. See [Reading session output](sessions.md#reading-session-output) |
+| `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE` | Runs a command, prints its output when it ends, and exits with its status. `--timeout` is the longest time to wait |
+| `interrupt` | `HANDLE` | `--timeout SECONDS` | Stops the command that keeps a tmux or dtach session busy. Jobs go on. See [Stop a command](#stop-a-command) |
+| `start` | `HANDLE COMMAND...` | `--cwd DIR`, `--env NAME=VALUE` | Starts a command in the background, and prints the ID of its [job](#jobs) |
 | `jobs` | `HANDLE` | `--json` | Lists the jobs of a session with their status, and escapes control characters in their commands. `--json` prints JSON |
 | `logs` | `HANDLE JOB` | `-f`, `--follow` | Prints what a job wrote. `--follow` goes on until the job ends |
 | `wait` | `HANDLE JOB` | `--timeout SECONDS` | Waits for a job, prints its output, and exits with its status. `--timeout` is the longest time to wait |
@@ -46,6 +48,9 @@ go before `COMMAND`:
 | `forwards` | `HANDLE` | `--json` | Lists the forwards and reverse forwards of a session. `--json` prints JSON |
 | `remove-forward` | `HANDLE LOCAL_PORT` | | Closes a forward |
 | `remove-reverse-forward` | `HANDLE LOCAL_PORT` | | Closes a reverse forward |
+| `mount` | `HANDLE SOURCE TARGET` | `--read-write`, [connection options](#mounts) | [Mounts](#mounts) a directory of this machine in a session |
+| `mounts` | `HANDLE` | `--json` | Lists the mounts of a session. `--json` prints JSON |
+| `remove-mount` | `HANDLE TARGET` | | Unmounts a directory |
 | `terminate` | `HANDLE` | `--keep-children` | Ends a session in any state and releases everything that it owns. `--keep-children` leaves the processes that outlive the terminal running, also if Diavlos cannot kill them |
 | `reconcile` | | `--dry-run`, `--incomplete` | Releases what is left of the sessions that no longer run |
 
@@ -59,6 +64,23 @@ To use only IPv4 or IPv6, see [Address family](transports.md#address-family).
 SSH must authenticate without a prompt. `diavlos-cli` reaches each session through its own host. If
 a host does not answer, `diavlos-cli` reports its sessions and keeps their records.
 
+If a program such as `head` closes the output early, `diavlos-cli` stops without an error and exits
+with 141, as other programs do.
+
+### Labels
+
+Several people or agents can share a registry file. To tell their sessions apart later, give each
+session a label:
+
+```shell
+diavlos-cli create tmux build /srv/project --label "Ada: release build"
+diavlos-cli list
+```
+
+`list` shows `-` for a session that another application created. `diavlos-cli` stores the label and
+the time of creation as [`user_data`](registry.md) in the record. Sessions never expire, so end the
+ones that you no longer need.
+
 ### The command of exec and start
 
 The command is one line of shell, or a program with its arguments:
@@ -68,10 +90,30 @@ diavlos-cli exec "$handle" 'make -j8 2>&1 | tail'
 diavlos-cli exec --timeout 60 "$handle" ls -l
 ```
 
-Put `--timeout` before the handle. Everything after the handle belongs to the command.
+Put the options before the handle. Everything after the handle belongs to the command.
+
+`--cwd` and `--env` apply to this command only. `--env` can be repeated:
+
+```shell
+diavlos-cli exec --cwd /srv/project --env CI=1 --env "NAME=two words" "$handle" ./test.sh
+```
+
+**Caution:** Other users can see the values of `--env` in the list of processes. See [Secrets in
+commands](sessions.md#secrets-in-commands).
 
 The input of the command is empty. See [Commands that read
 input](sessions.md#commands-that-read-input).
+
+### Stop a command
+
+If the timeout of `exec` elapses, `diavlos-cli` prints the end of the output so far, and exits
+with 1. The command still runs. To stop it in a tmux or dtach session, interrupt it:
+
+```shell
+diavlos-cli interrupt "$handle"
+```
+
+See [Interrupting a command](sessions.md#interrupting-a-command).
 
 ### Jobs
 
@@ -138,9 +180,10 @@ A forward stays open after the command exits, until you remove it or end the ses
 daemon, because each tunnel is an SSH process of its own. If a tunnel is gone, for example after a
 restart of this machine, the next command that uses the session opens it again on the same port.
 
-If another program has taken that local port, the tunnel cannot open. Every command that uses the
-session then fails with `Could not restore the forward of local port ...`, and `remove-forward`
-fails too. Stop the other program, or end the session.
+If the tunnel cannot open, for example because another program has taken that local port, the
+session still works. Each command then prints the warning `Could not restore the forward of local
+port ...`, and tries again. `forwards` shows `no` for it under `OPEN`. Stop the other program, or
+remove the forward.
 
 Not every session can take a forward:
 
@@ -158,6 +201,54 @@ handle=$(diavlos-cli create docker nginx --forward 8080:80 --forward 443)
 diavlos-cli forwards "$handle"
 ```
 
+### Container options
+
+These options of `create docker` configure the container. Without them, the image decides:
+
+| Option | Effect |
+|---|---|
+| `--env NAME=VALUE` | Sets an environment variable. It can be repeated |
+| `--workdir DIR` | Sets the directory that commands start in |
+| `--user USER` | Sets the user, or `UID:GID`, that runs the commands |
+| `--command LINE` | Replaces the main process of the image. The session needs a process that keeps running, such as `sleep infinity` |
+| `--network NETWORK` | Joins an existing network, or `none` |
+| `--memory SIZE`, `--cpus N` | Limits the memory, such as `2g`, and the CPUs, such as `1.5` |
+| `--gpus N` | Attaches a number of GPUs, or `all` |
+| `--device DEVICE` | Adds a device of the host. It can be repeated |
+| `--mount-root DIR` | Lets [`mount`](#mounts) mount directories under `DIR` while the container runs. It needs `--source-host` |
+
+For any other option of Docker, use the library. See [Container
+options](sessions.md#container-options).
+
+### Mounts
+
+`mount` makes a directory of this machine available in a session, over reverse SSHFS:
+
+```shell
+diavlos-cli mount --source-host me@my-machine "$handle" ./project /tmp/project
+diavlos-cli mounts "$handle"
+diavlos-cli remove-mount "$handle" /tmp/project
+```
+
+**Caution:** The session host logs in to this machine over SSH. A mount is read-only by default, but
+code in the session can use the key too, also to write. Restrict the key first. See [Restricting the
+mount key](sshfs-mounts.md#restricting-the-mount-key).
+
+These options tell the session host how to reach this machine. `mount` and `create docker` take
+them:
+
+| Option | Effect |
+|---|---|
+| `--source-host HOST` | Names this machine as the session host reaches it, such as `user@address` |
+| `--source-port PORT` | Sets the SSH port. The default is 22 |
+| `--identity-file PATH`, `--known-hosts-file PATH` | Name files on the session host, not on this machine |
+| `--sshfs-option NAME[=VALUE]` | Passes an option to SSHFS. It can be repeated |
+
+The first mount of a session needs `--source-host`. All mounts of a session use the same options, so
+you can leave them out later. A container takes mounts only if you created it with `--mount-root`,
+and each target must be directly under that directory. See [Docker
+sessions](sshfs-mounts.md#docker-sessions) for what the Docker host needs.
+
 ### Options of reconcile
 
 - `--dry-run` only prints the sessions that `reconcile` would release.
@@ -168,8 +259,9 @@ also releases a session whose record cannot be read, but `diavlos-cli reconcile`
 
 ### What the command line does not do
 
-`diavlos-cli` does not mount directories or set container options. Use the library for these tasks.
-See [SSHFS mounts](sshfs-mounts.md) and [Container options](sessions.md#container-options).
+`diavlos-cli` does not declare mounts at creation, set every option of Docker, or use a custom
+backend. Use the library for these tasks. See [SSHFS mounts](sshfs-mounts.md), [Container
+options](sessions.md#container-options), and [Custom backends](custom-backends.md).
 
 ## Registry file
 

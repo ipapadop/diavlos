@@ -27,14 +27,13 @@ from diavlos.session.job_files import (
     JobPaths,
     cancel_command,
     find_command,
-    is_job_id,
     list_command,
     probe_command,
     read_command,
     remove_command,
     validate_job_id,
 )
-from diavlos.session.spool import call_limit
+from diavlos.session.spool import call_limit, is_token
 from diavlos.transport.releasing import releasing
 
 logger = logging.getLogger(__name__)
@@ -458,7 +457,7 @@ async def find_jobs(host: JobHost) -> list[Job]:
     jobs: list[Job] = []
     for line in (await host.run(list_command(host.parent))).splitlines():
         job_id, _, encoded = line.partition(" ")
-        if is_job_id(job_id):  # Code in the session can make any other directory there.
+        if is_token(job_id):  # Code in the session can make any other directory there.
             jobs.append(Job(host, job_id, _decode_command(encoded)))
     return jobs
 

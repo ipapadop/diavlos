@@ -16,7 +16,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError, SessionStateError
-from diavlos.host_fallbacks import IS_MACOS, timeout_fallback
+from diavlos.host_fallbacks import IS_MACOS, catches_interrupt_command, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
@@ -27,6 +27,45 @@ from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
+
+_SKIP_REST = '[ -z "${BASH_SOURCE-}" ] || [ 1 -eq x ] 2>/dev/null'
+"""What bash runs before each command after an interrupt. It fails with 2 inside a script."""
+
+_INTERRUPT = (
+    '[ -z "${diavlos_running-}" ] || { [ -n "${BASH_VERSION-}" ] || return 130; '
+    f"diavlos_running=stop; shopt -s extdebug; trap {shlex.quote(_SKIP_REST)} DEBUG; }}"
+)
+
+INTERRUPT_TRAP = f" trap {shlex.quote(_INTERRUPT)} INT"
+"""The line that lets `DtachRuntime.interrupt()` end a command without ending the shell.
+
+The shell of a dtach session reads a pipe, so by default it ends on `SIGINT`. The trap acts only
+while `diavlos_running` is set, which it is for an `exec_cmd()` command. Elsewhere, a `return` would
+end a zsh.
+
+A `return` leaves only the innermost function or script, and the caller of that goes on. In bash,
+the trap therefore makes a `DEBUG` trap fail with 2, which under `extdebug` returns from each level
+in turn. `_INTERRUPT_RESET` ends that. Other shells have no such means, so they only `return`.
+"""
+
+_INTERRUPT_RESET = (
+    ' [ "${diavlos_running-}" != stop ] || { trap - DEBUG; shopt -u extdebug; }; diavlos_running='
+)
+"""The line that follows each `exec_cmd()` command, and undoes what `INTERRUPT_TRAP` did."""
+
+
+def interruptible(line: str) -> str:
+    """Render the lines that run one command so that an interrupt ends only the command.
+
+    The trap is set again each time, because an earlier command can have changed it.
+
+    Args:
+        line: The shell line that runs the command.
+
+    Returns:
+        The shell lines.
+    """
+    return f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{_INTERRUPT_RESET}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +109,8 @@ class DtachStartCommand(Command):
         Returns:
             The dtach shell command string.
         """
-        inner_command = f"tail -f {shlex.quote(self.fifo)} | {shlex.quote(self.shell)}"
+        lines = f"echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {shlex.quote(self.fifo)}"
+        inner_command = f"{{ {lines}; }} | {shlex.quote(self.shell)}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
         return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
@@ -299,20 +339,67 @@ class DtachRuntime(Runtime):
         Returns:
             The session ID; empty if the dtach process is gone.
         """
-        pgrep = cls._bounded(cls.pgrep_executable)
         processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
         output = await transport.run(
             f"{timeout_fallback(cls.timeout_executable)}"
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
             'if [ "$dtach_rc" -eq 1 ]; then exit 0; fi; '
             'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi; '
-            # On macOS, `pgrep` leaves out the shell that Diavlos itself runs in without `-a`. On
-            # Linux, `-a` prints command lines.
-            f"dtach_all=; ! {IS_MACOS} || dtach_all=-a; "
-            f'for dtach_pid in $dtach_pids; do {pgrep} $dtach_all -P "$dtach_pid"; dtach_rc=$?; '
+            f"{cls._define_children()}"
+            'for dtach_pid in $dtach_pids; do dtach_children "$dtach_pid"; dtach_rc=$?; '
             'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
         )
         return [int(pid) for pid in output.split()]
+
+    @classmethod
+    async def interrupt(cls, data: dict[str, Any], transport: Transport) -> None:
+        """Send `SIGINT` to the session's shell and to the processes that it started.
+
+        The shell is the child of the leader of the POSIX session that catches the signal. One that
+        doesn't would end, and with it the session, so nothing is signalled then. The shell gets
+        the signal first: if its command ended before that, it would go on with the next one. A
+        background process of the shell ignores the signal.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+
+        Raises:
+            TransportError: If the processes can't be inspected.
+        """
+        # Bit 1 is SIGINT.
+        from_proc = 'grep -qs "^SigCgt:.*[2367abef]$" "/proc/$shell/status"'
+        catches = catches_interrupt_command('"$shell"', with_proc=from_proc)
+        for leader in await cls._find_process_sessions(data, transport):
+            script = (
+                f"{timeout_fallback(cls.timeout_executable)}{cls._define_children()}\n"
+                f"for shell in $(dtach_children {leader}); do\n"
+                f"  {{ {catches}; }} || continue\n"
+                "  found=$shell next=$shell\n"
+                '  while [ -n "$next" ]; do\n'
+                '    next=$(dtach_children "$(echo $next | tr " " ,)")\n'
+                '    found="$found $next"\n'
+                "  done\n"
+                '  for pid in $found; do kill -s INT "$pid" 2>/dev/null; done\n'
+                "done\n"
+                ":"
+            )
+            await transport.run(f"sh -c {shlex.quote(script)}")
+
+    @classmethod
+    def _define_children(cls) -> str:
+        """Render defining `dtach_children`, which prints the children of some processes.
+
+        Its argument is their IDs, separated by commas. Put `timeout_fallback` before it in the same
+        shell.
+        """
+        pgrep = cls._bounded(cls.pgrep_executable)
+        # On macOS, `pgrep` leaves out the shell that Diavlos itself runs in without `-a`. On
+        # Linux, `-a` prints command lines.
+        return (
+            f"dtach_all=; ! {IS_MACOS} || dtach_all=-a; "
+            f'dtach_children() {{ {pgrep} $dtach_all -P "$1"; }}; '
+        )
 
     @classmethod
     async def release(

@@ -153,6 +153,10 @@ is. It also starts a job from its files, and tells whether a pending job can sti
 If the backend cannot support a method, raise `SessionExecutionError` with a message that says so.
 The example does this for `capture_output()` and `interactive_shell()`.
 
+`interrupt()` raises `SessionExecutionError` by default. If a `SpooledSession` can interrupt the
+foreground command of its shell, override the coroutine `_send_interrupt()`. The shell must survive
+the interrupt, and must not run the rest of the command.
+
 To let callers declare mounts and forwards at creation, accept `mounts`, `mount_config`, `forwards`,
 and `reverse_forwards` in `create()`. Pass them to `create_session()`, as `TmuxSession.create()`
 does.

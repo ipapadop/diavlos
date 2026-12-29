@@ -3,6 +3,8 @@
 
 import base64
 import re
+import socket
+import struct
 from collections.abc import Sequence
 from typing import Any
 from unittest.mock import MagicMock
@@ -112,3 +114,26 @@ def spooling_transport(exit_code: str = "0", stdout: str = "", stderr: str = "")
 
     transport.run.side_effect = run
     return transport
+
+
+def exec_client(
+    exit_code: int | None, *output: tuple[bytes | None, bytes | None], ends: bool = True
+) -> MagicMock:
+    """Return a Docker client whose commands write this output, and end with this exit code."""
+
+    def start(*_arguments: object, **_options: object) -> socket.socket:
+        # The SDK polls the file descriptor, so it must be a real one.
+        connection, daemon = socket.socketpair()
+        for pair in output:
+            for stream, data in zip((1, 2), pair, strict=True):
+                if data:
+                    daemon.sendall(struct.pack(">BxxxL", stream, len(data)) + data)
+        if ends:
+            daemon.close()
+        client.daemon = daemon
+        return connection
+
+    client = MagicMock()
+    client.api.exec_start.side_effect = start
+    client.api.exec_inspect.return_value = {"ExitCode": exit_code}
+    return client

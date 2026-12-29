@@ -205,7 +205,9 @@ A non-zero exit code is a result, not an error. To raise `SessionExecutionError`
 | `timeout` | Limits the wait, in seconds. If the command has not finished in that time, `exec_cmd()` raises `SessionTimeoutError`. |
 
 A timeout leaves the command running, because sessions outlive the caller by design. Its result is
-then lost to the caller. If you need the result later, start a [durable job](#durable-jobs).
+then lost to the caller. The `stdout` and `stderr` of the exception hold the end of what the command
+had written, up to 64 KiB of each. They are empty if the output cannot be read. If you need the
+result later, start a [durable job](#durable-jobs).
 
 If the session did not take the command in that time, the message of the exception says so. The
 command may then never run. If the session has ended, `exec_cmd()`, `run_cmd()`, and `start_job()`
@@ -232,6 +234,49 @@ method has these effects:
 - A command can wait for an earlier one, because the session has one shell. To limit the wait, pass
   a `timeout`.
 - `terminate()` removes the spool.
+
+### Interrupting a command
+
+In a tmux or dtach session, a command that does not end keeps the shell busy, and every later
+command waits. `interrupt()` stops it, as Ctrl+C does:
+
+```python
+try:
+    await session.exec_cmd("make", timeout=60)
+except SessionTimeoutError as error:
+    print(error.stdout)
+    await session.interrupt()
+```
+
+It returns when the shell is free. The shell keeps its directory and variables, and running jobs go
+on. The rest of an interrupted `exec_cmd()` command does not run. If the shell is still busy after
+`timeout` seconds, 10 by default, `interrupt()` raises `SessionTimeoutError`. This happens if the
+command ignores `SIGINT`.
+
+What happens to the commands depends on the session:
+
+| Command | tmux | dtach |
+|---|---|---|
+| The running `exec_cmd()` | Raises `SessionExecutionError` | Returns a non-zero exit code |
+| A later `exec_cmd()` that waits for the shell | Is dropped, and raises `SessionExecutionError` | Runs |
+| A job that has not started | Is cancelled | Starts |
+| The rest of a `run_cmd()` line | Is dropped | Can run |
+
+In tmux, the terminal drops everything that waits for the shell. If another task or process sends a
+command at that same moment, the terminal can drop it too. Give such a command a `timeout`.
+
+If you create a dtach session with a `shell` other than bash, an interrupt leaves only the function
+or sourced script that is running. The caller of that function in your command then goes on. To
+avoid this, give the command a `cwd` or `env`, so that it runs in a subshell, which ends as a whole.
+
+A local dtach session cannot be interrupted if the program that created it ignored `SIGINT`, as a
+program that a script starts with `&` does. The shell inherits that, and cannot change it.
+
+A shell that a dtach session started before this version of Diavlos can be interrupted only after
+its first `exec_cmd()`.
+
+In a Docker session, commands do not wait for each other, so `interrupt()` raises
+`SessionExecutionError`. A [custom backend](custom-backends.md) can override it.
 
 ### Commands that read input
 

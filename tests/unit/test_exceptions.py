@@ -21,6 +21,7 @@ from diavlos.exceptions import (
     SessionExecutionError,
     SessionSetupError,
     SessionStateError,
+    SessionTimeoutError,
     SyncFailure,
     TransportError,
 )
@@ -144,3 +145,13 @@ def test_errors_can_be_copied(error: Exception, fields: set[str], duplicate: Any
     assert str(copied) == str(error)
     for field in fields:
         assert repr(getattr(copied, field)) == repr(getattr(error, field))
+
+
+def test_timeout_error_keeps_output() -> None:
+    """The output survives a pickle and a copy, and stays out of the message."""
+    error = SessionTimeoutError("too slow", stdout="secret", stderr="warning")
+
+    pickled = pickle.loads(pickle.dumps(error))  # noqa: S301 - made here
+    for again in (pickled, copy.copy(error)):
+        assert (str(again), again.stdout, again.stderr) == ("too slow", "secret", "warning")
+    assert "secret" not in repr(error)

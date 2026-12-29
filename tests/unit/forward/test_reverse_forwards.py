@@ -283,15 +283,15 @@ async def test_reconcile_keeps_live_master() -> None:
     assert runner.matching(" -M ") == []
 
 
-async def test_redirect_moves_address() -> None:
-    """Redirect moves a reverse forward to a new listening address."""
+async def test_reconcile_moves_address() -> None:
+    """Reconcile moves a reverse forward to a new listening address."""
     runner = MasterRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
     await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
     runner.commands.clear()
 
-    moved = await manager.redirect(
+    moved = await manager.reconcile(
         lambda forward: ResolvedReverseForward(
             forward.spec, forward.remote_port, forward.control_path, forward.state, "172.18.0.1"
         )

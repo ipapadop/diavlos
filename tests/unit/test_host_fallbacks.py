@@ -4,6 +4,7 @@
 The tests of the sessions and jobs run them on macOS.
 """
 
+import os
 import shlex
 import shutil
 import signal
@@ -100,6 +101,22 @@ def test_installed_timeout_is_used(tmp_path: Path) -> None:
     assert done.returncode == 42
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks the kernel of macOS")
+def test_catches_interrupt() -> None:
+    """Python catches `SIGINT`, and `sleep` leaves it at its default."""
+
+    def catches(pid: int) -> bool:
+        command = host_fallbacks.catches_interrupt_command(str(pid), with_proc=":")
+        return subprocess.run(["sh", "-c", command], check=False).returncode == 0
+
+    with subprocess.Popen(["sleep", "30"]) as sleeping:
+        try:
+            assert catches(os.getpid())
+            assert not catches(sleeping.pid)
+        finally:
+            sleeping.kill()
+
+
 def test_configured_timeout_has_no_fallback() -> None:
     assert host_fallbacks.timeout_fallback("/opt/bin/timeout") == ""
 
@@ -111,6 +128,7 @@ def test_configured_timeout_has_no_fallback() -> None:
     [
         host_fallbacks.record_process_command("$$", with_proc=":"),
         host_fallbacks.match_process_command("$$", "boot", "stat", with_proc=":"),
+        host_fallbacks.catches_interrupt_command("$$", with_proc=":"),
         host_fallbacks.process_table_command("2", "2", "table", with_proc=":"),
         host_fallbacks.seen_now_command(with_proc=":"),
         host_fallbacks.still_running_command("boot", 1, "2", with_proc=":"),
