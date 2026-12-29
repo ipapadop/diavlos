@@ -354,7 +354,7 @@ def validate_forward_network(arguments: Mapping[str, Any]) -> None:
 
 def published_ports(
     forwards: Sequence[ResolvedForward], *, local: bool
-) -> dict[str, tuple[str, int | None]]:
+) -> dict[str, list[tuple[str, int | None]]]:
     """Return the port bindings a container needs for the forwards it serves.
 
     Args:
@@ -363,13 +363,17 @@ def published_ports(
             reaches a local container, so each port must be published at the forward's local port.
 
     Returns:
-        The Docker port bindings, keyed by the container port. A host port of `None` lets Docker
-        choose a free one.
+        The Docker port bindings, keyed by the container port. Several forwards can reach one
+        container port. A host port of `None` lets Docker choose a free one, which all tunnels to
+        that container port share.
     """
-    return {
-        f"{forward.spec.remote_port}/tcp": (PUBLISHED_HOST, forward.local_port if local else None)
-        for forward in forwards
-    }
+    bindings: dict[str, list[tuple[str, int | None]]] = {}
+    for forward in forwards:
+        published = bindings.setdefault(f"{forward.spec.remote_port}/tcp", [])
+        binding = (PUBLISHED_HOST, forward.local_port if local else None)
+        if binding not in published:
+            published.append(binding)
+    return bindings
 
 
 async def require_gateway_listener(

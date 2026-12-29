@@ -15,20 +15,32 @@ import threading
 from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import DEFAULT, AsyncMock, MagicMock
 
 import pytest
 
 from diavlos import (
+    BatchSyncError,
+    CleanupFailure,
     CommandResult,
     Diavlos,
+    ForwardCleanupError,
+    ForwardConfigurationError,
+    ForwardSetupError,
+    ForwardSpec,
     Job,
     JobOutput,
     JobStatus,
     LocalTransport,
+    ResolvedForward,
+    ResolvedReverseForward,
+    ReverseForwardSpec,
     Session,
     SessionExecutionError,
+    SessionSetupError,
     SessionType,
+    SyncFailure,
+    SyncMapping,
     TransportError,
     cli,
 )
@@ -380,7 +392,23 @@ def test_exec_does_not_hold_lock(
             "dtach",
             {"workspace": "/w", "keep_log": True},
         ),
-        (["docker", "alpine", "--name", "box"], "docker", {"image": "alpine", "name": "box"}),
+        (
+            ["docker", "alpine", "--name", "box"],
+            "docker",
+            {"image": "alpine", "name": "box", "forwards": []},
+        ),
+        (
+            ["docker", "alpine", "--forward", "80", "--forward", "8443:443"],
+            "docker",
+            {
+                "image": "alpine",
+                "name": None,
+                "forwards": [
+                    ForwardSpec(remote_port=80),
+                    ForwardSpec(remote_port=443, local_port=8443),
+                ],
+            },
+        ),
     ],
 )
 def test_create_prints_the_handle(
@@ -434,8 +462,19 @@ def test_attach_exit_status(
     assert capsys.readouterr().err == ""
 
 
-def test_exec_limits_rebuild_only(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exec limits the rebuild of a remote session but not the command."""
+@pytest.mark.parametrize(
+    ("arguments", "method"),
+    [
+        (["exec", "h", "sleep 1000"], "exec_cmd"),
+        (["push", "h", "big", "/big"], "sync_local_to_remote"),
+        (["pull", "h", "/big", "big"], "sync_remote_to_local"),
+        (["push-manifest", "h", "m.json"], "sync_from_manifest"),
+    ],
+)
+def test_time_limit_covers_rebuild_only(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, arguments: list[str], method: str
+) -> None:
+    """The rebuild of a remote session is limited, but not the command or copy that follows."""
     limits: list[float | None] = []
     session = MagicMock()
     session.__enter__.return_value = session
@@ -445,16 +484,16 @@ def test_exec_limits_rebuild_only(file: cli.RegistryFile, monkeypatch: pytest.Mo
         limits.append(self.transport.timeout)
         return session
 
-    async def exec_cmd(command: str, **_options: Any) -> CommandResult:
+    async def work(*_arguments: str, **_options: Any) -> CommandResult:
         limits.append(session.transport.timeout)
-        return CommandResult(command, 0, "", "")
+        return CommandResult("", 0, "", "")
 
-    session.exec_cmd = AsyncMock(side_effect=exec_cmd)
+    setattr(session, method, AsyncMock(side_effect=work))
     monkeypatch.setattr(Diavlos, "get_session", get_session)
     with _locked(file) as registry:
         _add(registry, "h", "far")
 
-    assert _run(file, "exec", "h", "sleep 1000") == 0
+    assert _run(file, *arguments) == 0
 
     assert limits == [cli.REMOTE_TIMEOUT_SECONDS, None]
 
@@ -555,13 +594,20 @@ def test_interrupted_create(
     assert _handles(file) == (["old"] if interrupts == 1 else ["old", "new"])
 
 
-@pytest.fixture
-def session(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """A session that `open_session()` returns for the handle `h`."""
+def _session_mock() -> MagicMock:
+    """Make a session that a `with` statement enters and leaves."""
     session = MagicMock(spec=Session)
     session.__enter__.return_value = session
     session.__exit__.return_value = False
+    return session
+
+
+@pytest.fixture
+def session(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """A session that `open_session()` returns for the handle `h`."""
+    session = _session_mock()
     session.get_job.return_value = None
+    session.transport = LocalTransport()
     monkeypatch.setattr(cli, "open_session", AsyncMock(return_value=session))
     return session
 
@@ -697,6 +743,233 @@ def test_an_unknown_job_is_an_error(
 ) -> None:
     assert _run(file, command, "h", "b" * 32) == cli.FAILURE
     assert capsys.readouterr().err == f"diavlos-cli: No job has the ID '{'b' * 32}'\n"
+
+
+def test_push_and_pull_name_the_source_first(file: cli.RegistryFile, session: MagicMock) -> None:
+    assert _run(file, "push", "h", "here", "/there") == 0
+    assert _run(file, "pull", "h", "/there", "here") == 0
+
+    session.sync_local_to_remote.assert_awaited_once_with("here", "/there")
+    session.sync_remote_to_local.assert_awaited_once_with("/there", "here")
+
+
+@pytest.mark.parametrize("value", ["", "http", ":80", "80:", "1:2:3", "0", "80:65536"])
+def test_create_refuses_a_malformed_forward(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    with pytest.raises(SystemExit):
+        _run(file, "create", "docker", "alpine", "--forward", value)
+
+    assert "is not [LOCAL_PORT:]PORT" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("options", "base_path", "max_workers"),
+    [([], None, None), (["--base-path", "data", "--max-workers", "1"], "data", 1)],
+)
+def test_push_manifest(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    options: list[str],
+    base_path: str | None,
+    max_workers: int | None,
+) -> None:
+    assert _run(file, "push-manifest", *options, "h", "m.json") == 0
+
+    session.sync_from_manifest.assert_awaited_once_with(
+        "m.json", base_path, max_workers=max_workers
+    )
+
+
+def test_push_manifest_names_each_failed_copy(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.sync_from_manifest.side_effect = BatchSyncError(
+        "2 transfers failed",
+        [SyncFailure(SyncMapping(name, "/d"), TransportError("no\x1b")) for name in ("a", "b\n")],
+    )
+
+    assert _run(file, "push-manifest", "h", "m.json") == cli.FAILURE
+
+    assert capsys.readouterr().err.splitlines() == [
+        "diavlos-cli: 2 transfers failed",
+        r"  not copied: a to /d: no\x1b",
+        r"  not copied: b\n to /d: no\x1b",
+    ]
+
+
+def test_failed_copy_is_an_error(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.sync_remote_to_local.side_effect = TransportError("no such file")
+
+    assert _run(file, "pull", "h", "/there", "here") == cli.FAILURE
+
+    assert capsys.readouterr() == ("", "diavlos-cli: no such file\n")
+
+
+def _caused(error: Exception, cause: Exception) -> Exception:
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            _caused(ForwardSetupError("not forwarded"), TransportError("in\x1b use")),
+            "diavlos-cli: not forwarded\n  reason: in\\x1b use\n",
+        ),
+        (
+            _caused(
+                SessionSetupError("not created: not forwarded"),
+                _caused(ForwardSetupError("not forwarded"), TransportError("in use")),
+            ),
+            "diavlos-cli: not created: not forwarded\n  reason: in use\n",
+        ),
+        (
+            _caused(ForwardSetupError("bad gateway"), ForwardConfigurationError("bad gateway")),
+            "diavlos-cli: bad gateway\n",
+        ),
+        (
+            ForwardCleanupError(
+                "not closed",
+                [CleanupFailure("forward", "forward", "8080", TransportError("still runs"))],
+            ),
+            "diavlos-cli: not closed\n  not released: forward 8080: still runs\n",
+        ),
+    ],
+)
+def test_forward_error_names_its_reason(
+    capsys: pytest.CaptureFixture[str], error: Exception, expected: str
+) -> None:
+    cli.report_error(error)
+
+    assert capsys.readouterr().err == expected
+
+
+@pytest.fixture
+def forwarding(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
+    """A session `h` whose forwards can change only while the lock of the registry is held."""
+    session = _session_mock()
+
+    async def get_session(self: Diavlos, handle_id: str) -> MagicMock:
+        def save(*_arguments: Any) -> Any:
+            self.registry.update_session_data(handle_id, {"workspace": "/changed"})
+            return DEFAULT
+
+        for change in (
+            session.add_forwards,
+            session.add_reverse_forwards,
+            session.remove_forward,
+            session.remove_reverse_forward,
+        ):
+            change.side_effect = save
+        return session
+
+    monkeypatch.setattr(Diavlos, "get_session", get_session)
+    with _locked(file) as registry:
+        _add(registry, "h")
+    yield session
+    assert file.read().get_session("h")["data"]["workspace"] == "/changed"
+
+
+@pytest.mark.parametrize(
+    ("options", "spec"),
+    [
+        ([], ForwardSpec(remote_port=80)),
+        (
+            ["--local-port", "8080", "--target-host", "db"],
+            ForwardSpec(remote_port=80, local_port=8080, target_host="db"),
+        ),
+    ],
+)
+def test_forward_prints_the_local_port(
+    file: cli.RegistryFile,
+    forwarding: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    spec: ForwardSpec,
+) -> None:
+    forwarding.add_forwards.return_value = [ResolvedForward(spec, 8080)]
+
+    assert _run(file, "forward", *options, "h", "80") == 0
+
+    forwarding.add_forwards.assert_awaited_once_with([spec])
+    assert capsys.readouterr().out == "8080\n"
+
+
+@pytest.mark.parametrize(
+    ("options", "spec", "remote_host", "printed"),
+    [
+        ([], ReverseForwardSpec(local_port=1883), "127.0.0.1", "127.0.0.1:4000"),
+        (
+            ["--remote-port", "4000", "--local-host", "broker"],
+            ReverseForwardSpec(local_port=1883, remote_port=4000, local_host="broker"),
+            "fd00::1",
+            "[fd00::1]:4000",
+        ),
+    ],
+)
+def test_reverse_forward_prints_the_address(
+    file: cli.RegistryFile,
+    forwarding: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    spec: ReverseForwardSpec,
+    remote_host: str,
+    printed: str,
+) -> None:
+    forwarding.add_reverse_forwards.return_value = [
+        ResolvedReverseForward(spec, 4000, remote_host=remote_host)
+    ]
+
+    assert _run(file, "reverse-forward", *options, "h", "1883") == 0
+
+    forwarding.add_reverse_forwards.assert_awaited_once_with([spec])
+    assert capsys.readouterr().out == f"{printed}\n"
+
+
+@pytest.mark.parametrize("command", ["remove-forward", "remove-reverse-forward"])
+def test_a_forward_is_removed(file: cli.RegistryFile, forwarding: MagicMock, command: str) -> None:
+    assert _run(file, command, "h", "8080") == 0
+
+    getattr(forwarding, command.replace("-", "_")).assert_awaited_once_with(8080)
+
+
+def test_an_invalid_port_is_an_error(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(file, "forward", "h", "0") == cli.FAILURE
+    assert "remote_port must be between" in capsys.readouterr().err
+
+
+def test_forwards_lists_both_directions(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.forwards = [
+        # The tunnel to a container connects elsewhere than the port that was asked for.
+        ResolvedForward(ForwardSpec(remote_port=80), 8080, connect_host="172.17.0.2")
+    ]
+    session.reverse_forwards = [
+        ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 4000, remote_host="172.17.0.1")
+    ]
+
+    assert _run(file, "forwards", "h") == 0
+    assert [line.split() for line in capsys.readouterr().out.splitlines()] == [
+        ["TYPE", "LOCAL", "REMOTE"],
+        ["forward", "127.0.0.1:8080", "127.0.0.1:80"],
+        ["reverse", "127.0.0.1:1883", "172.17.0.1:4000"],
+    ]
+
+    assert _run(file, "forwards", "--json", "h") == 0
+    assert json.loads(capsys.readouterr().out)[1] == {
+        "type": "reverse",
+        "local_host": "127.0.0.1",
+        "local_port": 1883,
+        "remote_host": "172.17.0.1",
+        "remote_port": 4000,
+    }
 
 
 def test_help_names_the_agent_guide(

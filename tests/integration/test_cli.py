@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -51,14 +50,7 @@ async def test_job_outlives_command(
     name = support.tmux_names(request, local_tmux_transport)[0]
 
     async def run(*arguments: str) -> tuple[int | None, str, str]:
-        process = await asyncio.create_subprocess_exec(
-            *(sys.executable, "-m", "diavlos.cli", "--registry", str(tmp_path / "sessions.json")),
-            *arguments,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await process.communicate()
-        return process.returncode, out.decode(), err.decode()
+        return await support.run_cli(tmp_path / "sessions.json", *arguments)
 
     handle = (await run("create", "tmux", name, str(tmp_path)))[1].strip()
     job = (await run("start", handle, "sleep 1; echo out; echo err >&2; exit 3"))[1].strip()

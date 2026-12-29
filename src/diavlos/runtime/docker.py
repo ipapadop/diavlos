@@ -327,7 +327,7 @@ class DockerRuntime(Runtime):
                 # docker-py takes a `None` host port, letting Docker choose one, although its
                 # stubs leave that out.
                 ports=cast(
-                    "dict[str, tuple[str, int]]",
+                    "dict[str, Any]",
                     published_ports(self.forwards, local=self.host is None),
                 ),
             )

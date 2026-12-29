@@ -50,7 +50,7 @@ from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.docker import DockerRuntime, docker_client, open_client
 from diavlos.runtime.docker_late_mounts import LateMountRoot
-from diavlos.runtime.docker_network import ContainerNetwork
+from diavlos.runtime.docker_network import ContainerNetwork, published_ports
 from diavlos.transport import LocalTransport, SSHTransport, Transport
 from diavlos.transport.releasing import release_time_limit
 from tests.processes import SETSID
@@ -1138,7 +1138,7 @@ async def test_remote_forward_port(
         forwards=[ForwardSpec(remote_port=80, local_port=9111)],
     )
 
-    assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": ("127.0.0.1", None)}
+    assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": [("127.0.0.1", None)]}
     assert opened[1].endswith("-O forward -L 127.0.0.1:9111:127.0.0.1:49153 -- user@host")
     assert session.forwards[0].target == ("127.0.0.1", 49153)
 
@@ -1158,7 +1158,20 @@ async def test_local_forward_port(
         forwards=[ForwardSpec(remote_port=80, local_port=9111)],
     )
 
-    assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": ("127.0.0.1", 9111)}
+    assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": [("127.0.0.1", 9111)]}
+
+
+@pytest.mark.parametrize(("local", "hosts"), [(True, [8080, 8081]), (False, [None])])
+def test_forwards_share_a_container_port(*, local: bool, hosts: list[int | None]) -> None:
+    """A local container publishes every local port; tunnels can share one published port."""
+    forwards = [
+        ResolvedForward(ForwardSpec(remote_port=80, local_port=port), port, "")
+        for port in (8080, 8081)
+    ]
+
+    assert published_ports(forwards, local=local) == {
+        "80/tcp": [("127.0.0.1", host) for host in hosts]
+    }
 
 
 async def test_local_forward_free_port(
@@ -1177,7 +1190,7 @@ async def test_local_forward_free_port(
         forwards=[ForwardSpec(remote_port=80)],
     )
 
-    assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": ("127.0.0.1", 41273)}
+    assert client.containers.run.call_args.kwargs["ports"] == {"80/tcp": [("127.0.0.1", 41273)]}
     assert session.forwards[0].local_port == 41273
 
 

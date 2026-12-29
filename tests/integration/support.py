@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
+import asyncio
 import os
 import re
 import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import replace
+from pathlib import Path
 
 import docker
 import pytest
@@ -25,6 +28,18 @@ def add_finalizer(
     """Await a coroutine function after the test; `request.addfinalizer` would only call it."""
     # The fixture is autouse, so it is set up already and looking it up starts no event loop.
     request.getfixturevalue("await_finalizers").append(finalizer)
+
+
+async def run_cli(registry: Path, *arguments: str) -> tuple[int | None, str, str]:
+    """Run `diavlos-cli` as a process of its own, and return its status, stdout, and stderr."""
+    process = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-m", "diavlos.cli", "--registry", str(registry)),
+        *arguments,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await process.communicate()
+    return process.returncode, out.decode(), err.decode()
 
 
 def tmux_names(request: pytest.FixtureRequest, transport: Transport) -> tuple[str, str]:
