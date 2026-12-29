@@ -45,9 +45,8 @@ def spawn() -> Generator[Spawn]:
 
 
 @pytest.fixture
-def path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+def path(tmp_path: Path) -> str:
     """A control path that Diavlos would record, with nothing there."""
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     return str(tmp_path / control_directory_name() / "fwd-h-9001")
 
 
@@ -90,6 +89,7 @@ def test_recognizes_a_master(cmdline: bytes, *, matches: bool) -> None:
     assert master_process.is_master(cmdline, "/c/fwd") is matches
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS never has /proc")
 async def test_unknown_without_proc(
     path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
@@ -122,28 +122,11 @@ async def test_socket_that_vanished(spawn: Spawn, path: str, operation: str) -> 
     assert len(runner.matching(" -M ")) == (operation == "reconcile")
 
 
-async def test_restored_in_the_current_directory(
-    spawn: Spawn, path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A logout removes the whole directory of the socket, where ssh could bind no new one."""
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "new"))
-    manager = _owned_manager(path, MasterRunner())
-    master = spawn("-M", "-S", path)
-
-    [restored] = await manager.reconcile()
-
-    assert master.wait(timeout=5) == -signal.SIGTERM
-    directory = tmp_path / "new" / control_directory_name()
-    assert restored.control_path == str(directory / "fwd-h-9001")
-    assert directory.is_dir()
-    assert manager.items == [restored]
-
-
-async def test_tunnel_is_kept_without_a_directory(
-    spawn: Spawn, path: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_tunnel_is_kept_without_a_directory(spawn: Spawn, path: str) -> None:
     """A tunnel that can't be started again must not be ended."""
-    monkeypatch.setattr("diavlos.forward.tunnel.control_directory", lambda: None)
+    directory = Path(path).parent
+    directory.mkdir()
+    directory.chmod(0o755)
     manager = _owned_manager(path, MasterRunner())
     master = spawn("-M", "-S", path)
 

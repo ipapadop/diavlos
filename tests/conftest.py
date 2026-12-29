@@ -1,5 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
+import sys
+import tempfile
+
 import pytest
+
+if sys.platform == "darwin":
+    # Before pytest makes `tmp_path`: a socket under the temporary directory of a user has too long
+    # a path there.
+    tempfile.tempdir = "/tmp"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

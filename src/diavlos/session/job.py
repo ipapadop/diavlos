@@ -352,8 +352,8 @@ class Job:
         return _Probe(status, exit_code, {"stdout": int(stdout), "stderr": int(stderr)})
 
     def _files_are_gone(self) -> SessionExecutionError:
-        """Return the error for a job whose files no longer exist."""
-        return SessionExecutionError(f"The files of job {self.id} no longer exist")
+        """Return the error for a job whose files are gone or were changed."""
+        return SessionExecutionError(f"The files of job {self.id} no longer exist or can't be used")
 
     def _readers(self) -> list["_Reader"]:
         """Return a reader at the start of each output file."""

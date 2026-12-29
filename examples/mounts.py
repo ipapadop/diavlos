@@ -76,6 +76,11 @@ async def main() -> None:
     parser.add_argument(
         "--known-hosts-file", help="Absolute path on the session host of this machine's host key"
     )
+    parser.add_argument(
+        "--allow-other",
+        action="store_true",
+        help="Let every user of the session host use the mounts, which a macOS host needs",
+    )
     args = parser.parse_args()
 
     diavlos = Diavlos(SSHTransport(args.host), SessionFactory(), host=args.host)
@@ -88,6 +93,7 @@ async def main() -> None:
                 port=args.source_port,
                 identity_file=args.identity_file,
                 known_hosts_file=args.known_hosts_file,
+                options=("allow_other",) if args.allow_other else (),
             )
             # Each target must be absent or an empty directory, so give it a unique name.
             target = f"{args.workspace.rstrip('/')}/diavlos-mount-{uuid.uuid4().hex}"

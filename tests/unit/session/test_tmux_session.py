@@ -20,6 +20,7 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.forward import ForwardSpec, ResolvedForward
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus, TmuxNewSessionCommand
@@ -890,7 +891,7 @@ async def test_probe_other_name() -> None:
 
     await TmuxRuntime.probe(TmuxConnection(transport, "h"), "$0")
 
-    assert transport.run.call_args.args[0] == (
+    assert transport.run.call_args.args[0] == timeout_fallback("timeout") + (
         "if diavlos_tmux_session=$(timeout 5 tmux display-message -p -t '=$0:' "
         "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null); "
         "then if [ \"${diavlos_tmux_session#* }\" = '$0 h' ]; "

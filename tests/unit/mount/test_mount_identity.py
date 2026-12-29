@@ -21,7 +21,10 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport
+from tests.processes import linux_commands
 from tests.unit.fakes import tmux_data
+
+pytestmark = linux_commands
 
 OURS = "diavlos-0123456789abcdef0123456789abcdef"
 NEWER = "diavlos-fedcba9876543210fedcba9876543210"

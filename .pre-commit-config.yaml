@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Runs ruff and pyright through the uv environment. The quality workflow also runs the tests.
+# Runs ruff and pyright through the uv environment. The linux workflow also runs the tests.
 repos:
   - repo: local
     hooks:

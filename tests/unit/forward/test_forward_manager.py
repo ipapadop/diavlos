@@ -977,7 +977,7 @@ async def test_hanging_master_is_not_replaced(
 ) -> None:
     """A second master would run without a socket, where nothing could close it."""
     directory = tmp_path / Path(CONTROL_DIRECTORY).name
-    directory.mkdir()
+    directory.mkdir(mode=0o700)
     path = directory / "fwd-h-9001"
     registry = tmux_registry()
     _record(registry, replace(_forward(9001, state=ResourceState.OWNED), control_path=str(path)))

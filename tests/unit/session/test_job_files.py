@@ -2,6 +2,7 @@
 """Tests of the files and shell commands of a job, run by real shells."""
 
 import base64
+import os
 import shutil
 import signal
 import stat
@@ -16,6 +17,7 @@ import pytest
 from diavlos.session.job_files import (
     JobPaths,
     cancel_command,
+    find_command,
     launch_line,
     list_command,
     probe_command,
@@ -24,6 +26,7 @@ from diavlos.session.job_files import (
     validate_job_id,
     write_job_command,
 )
+from tests.processes import end_session
 from tests.unit.fakes import SHELLS
 
 
@@ -50,7 +53,7 @@ def session_shell(request: pytest.FixtureRequest) -> Iterator[subprocess.Popen[s
         start_new_session=True,
     ) as shell:
         yield shell
-        subprocess.run(["pkill", "-KILL", "-s", str(shell.pid)], check=False)
+        end_session(shell.pid)
 
 
 def _write(paths: JobPaths, command: str, **scope: object) -> None:
@@ -260,6 +263,86 @@ def test_cancel_spares_reused_group(
     assert _probe(paths)[0] == "alive"
 
 
+@pytest.mark.parametrize("look", ["probe", "find", "list"])
+def test_look_keeps_files_from_being_cleaned(paths: JobPaths, look: str) -> None:
+    """A host deletes files from `/tmp` that nobody used, but the order of jobs must stay."""
+    _write(paths, "true")
+    files = list(Path(paths.directory).iterdir())
+    for file in files:
+        os.utime(file, (1000, 1000))
+    commands = {
+        "probe": probe_command(paths),
+        "find": find_command(paths),
+        "list": list_command(paths.directory.parent),
+    }
+
+    _sh(commands[look])
+
+    assert all(file.stat().st_atime > 1000 and file.stat().st_mtime == 1000 for file in files)
+
+
+def test_listing_keeps_the_files_of_many_jobs(paths: JobPaths) -> None:
+    """They are kept in groups, because a command can't have any number of arguments."""
+    parent = Path(paths.directory.parent)
+    directories = [parent / f"{number:032x}" for number in range(3)]
+    for directory in directories:
+        directory.mkdir(parents=True)
+        for name in ("cmd", "run", *(f"other-{number}" for number in range(600))):
+            (directory / name).touch()
+            os.utime(directory / name, (1000, 1000))
+
+    assert len(_sh(list_command(paths.directory.parent)).splitlines()) == 3
+
+    assert all(file.stat().st_atime > 1000 for file in parent.glob("*/*"))
+
+
+def test_cleaned_job_is_absent(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
+    """Only its recent output can be left, and then a cancellation must not claim success."""
+    _start(session_shell, paths, "sleep 30")
+    _wait_for(paths, "alive")
+    Path(paths.run).unlink()
+    assert _probe(paths)[0] == "alive"
+    Path(paths.process).unlink()
+
+    assert _probe(paths) == ["absent"]
+    assert _sh(cancel_command(paths, 1)).strip() == "absent"
+    assert _sh(list_command(paths.directory.parent)) == ""
+
+    Path(paths.exit_code).write_text("0")
+    assert _sh(list_command(paths.directory.parent)).split()[0] == paths.directory.name
+    assert _probe(paths)[:3] == ["pending", "0", "0"]
+
+
+@pytest.mark.parametrize("name", ["cmd", "run", "pid", "rc", "cancel", "out", "err"])
+@pytest.mark.parametrize("change", ["fifo", "symlink", "directory", "huge"])
+def test_changed_job_file(paths: JobPaths, name: str, change: str) -> None:
+    """Code in the session can change a file, so that reading it never ends or fills the memory."""
+    _write(paths, "true")
+    good = JobPaths(paths.directory.with_name("f" * 32), paths.root)
+    _write(good, "true")
+    file = Path(paths.directory) / name
+    file.unlink(missing_ok=True)
+    if change == "fifo":
+        os.mkfifo(file)
+    elif change == "symlink":
+        file.symlink_to("/dev/zero")
+    elif change == "directory":
+        file.mkdir()
+    else:
+        with file.open("w") as stream:
+            stream.truncate(2**30)
+
+    listed = [line.split()[0] for line in _sh(list_command(paths.directory.parent)).splitlines()]
+
+    if change == "huge" and name in {"out", "err"}:
+        assert listed == [paths.directory.name, good.directory.name]
+        assert str(2**30) in _probe(paths)
+        return
+    assert listed == [good.directory.name]
+    for command in (probe_command(paths), find_command(paths), cancel_command(paths, 1)):
+        assert _sh(command).strip() == "absent"
+
+
 def test_unwritable_exit_code(paths: JobPaths, session_shell: subprocess.Popen[str]) -> None:
     """On a full disk, the file for the code is made but stays empty."""
     _write(paths, "echo out")
@@ -317,7 +400,7 @@ def test_read_returns_a_byte_range(paths: JobPaths) -> None:
     Path(paths.stdout).write_bytes("aé\0b".encode())
 
     assert base64.b64decode(_sh(read_command(paths.stdout, 1, 3))) == "é\0".encode()
-    assert _sh(read_command(paths.stdout, 5, 3)) == ""
+    assert _sh(read_command(paths.stdout, 5, 3)).strip() == ""
     with pytest.raises(subprocess.CalledProcessError):
         _sh(read_command(f"{paths.stdout}-missing", 0, 3))
 

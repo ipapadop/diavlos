@@ -225,7 +225,9 @@ async def test_exec_cmd(
         await session.exec_cmd("sleep 30", timeout=0.5)
 
     await session.interrupt()
-    await support.check_interrupt(session, workspace)
+    # Before 4.0, as on macOS, bash goes on with the rest of a list after Ctrl+C.
+    version = (await session.exec_cmd('echo "${BASH_VERSION-}"', timeout=10)).stdout
+    await support.check_interrupt(session, workspace, stops_lists=not version.startswith("3."))
 
     await session.terminate()
     with pytest.raises(TransportError):

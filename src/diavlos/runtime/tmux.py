@@ -9,6 +9,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState
@@ -301,8 +302,9 @@ class TmuxRuntime(Runtime):
         owner = connection.owner
         present = shlex.quote(f"{cls._present_sentinel}\\n")
         absent = shlex.quote(f"{cls._absent_sentinel}\\n")
-        timeout = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
+        timeout = cls._bounded()
         command = (
+            f"{timeout_fallback(cls.timeout_executable)}"
             f"if {cls._resolve_session(locator, prefix=timeout)}; then "
             f"if {cls._identity_matches(locator, owner)}; then printf {present}; "
             f"else printf {absent}; fi; "

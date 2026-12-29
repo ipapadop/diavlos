@@ -5,8 +5,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_quality_workflow_contract() -> None:
-    workflow = (ROOT / ".github/workflows/quality.yml").read_text()
+def test_linux_workflow_contract() -> None:
+    workflow = (ROOT / ".github/workflows/linux.yml").read_text()
 
     for required in (
         "pull_request:",
@@ -32,6 +32,25 @@ def test_quality_workflow_contract() -> None:
     assert "id-token: write" not in workflow
     for version in ("3.11", "3.12", "3.13", "3.14"):
         assert f'"{version}"' in workflow
+
+
+def test_macos_workflow_contract() -> None:
+    workflow = (ROOT / ".github/workflows/macos.yml").read_text()
+
+    for required in (
+        "pull_request:",
+        "push:",
+        "workflow_call:",
+        "contents: read",
+        'python-version: "3.14"',
+        "uv sync --locked",
+        "uv run pytest -q",
+        '--run-integration -m "integration and not docker"',
+        "if: github.event_name != 'release'",
+        "! grep '^SKIPPED'",
+    ):
+        assert required in workflow
+    assert "id-token: write" not in workflow
 
 
 def test_actions_are_pinned() -> None:

@@ -75,7 +75,7 @@ depends on where the container runs:
 | | Remote Docker session | Local Docker session |
 |---|---|---|
 | Declared forward | Docker publishes the port on a host port that it chooses, because Diavlos checked the local port only on the caller. The forward tunnels to that host port. | Docker publishes the port at creation. There is no tunnel. |
-| Forward added later | A running container cannot publish another port, so the forward tunnels to the network address of the container. | Not possible. Declare every forward at creation. |
+| Forward added later | A running container cannot publish another port, so the forward tunnels to the network address of the container. If Docker runs containers in a virtual machine, as on macOS, its host cannot reach that address, and the addition raises `ForwardSetupError`. | Not possible. Declare every forward at creation. |
 | Release | With the session, or with `remove_forward()`. | Only with the session. |
 
 A restarted container can come back at a new address or host port. When Diavlos rebuilds a remote
@@ -105,9 +105,9 @@ reports a declared Docker mount instead of making it again. See [SSHFS mounts](s
 A control socket can vanish while its tunnel is open. A logout can remove `XDG_RUNTIME_DIR`, and a
 cleanup of old files in `/tmp` does not recognize that `ssh` uses the socket. Diavlos then finds the
 `ssh` process by the socket path in its arguments and ends it, both to release the forward and to
-restore it. A restored forward gets its socket in the current directory for control sockets. If
-there is no such directory, the tunnel is left open and stays recorded. This needs `/proc`. On a
-system without it, Diavlos logs a warning, and you must check for such a process yourself.
+restore it. If the directory of the socket cannot be made again as a private one, a restore leaves
+the tunnel open and recorded. On a system other than Linux and macOS, Diavlos cannot find the
+process. It logs a warning, and you must check for such a process yourself.
 
 Diavlos releases forwards with the session. It reports a failure to close one in the same way as a
 failure to release a mount, and keeps the record for a retry.
@@ -124,7 +124,9 @@ failure to release a mount, and keeps the record for a retry.
 >   the Docker host, not of the container, and by default Docker does not filter traffic from
 >   containers to their host. Every container on that host, on any network, and every local user of
 >   the host can connect. If the service does not authenticate its clients, give such sessions a
->   Docker host of their own.
+>   Docker host of their own. If Docker runs containers in a virtual machine, as on macOS, the
+>   reverse forward listens on the loopback of the Docker host. The same containers and users can
+>   connect.
 
 In this example, an agent in the session reports to a message broker on the caller:
 
@@ -163,10 +165,15 @@ would carry them.
 A container has a loopback of its own, so a reverse forward of a remote Docker session listens on
 the gateway of the container. `remote_host` names that address.
 
+Docker can run containers in a virtual machine, as it does on macOS, and sshd cannot listen on their
+gateway then. The reverse forward listens on the loopback of the Docker host, and `remote_host` is
+`host.docker.internal`, the name by which a container reaches it. The default configuration of sshd
+works there, and Diavlos refuses a listener on every interface, as `GatewayPorts yes` makes.
+
 > **Caution:** `GatewayPorts clientspecified` lets every user of that sshd choose where a reverse
 > forward listens. Set it in a `Match User` block for the user of the transport only.
 
-The Docker host needs this configuration:
+Without a virtual machine, as is usual on Linux, the Docker host needs this configuration:
 
 1. In the sshd configuration, set `GatewayPorts clientspecified` for the user of the transport.
 2. If the Docker host has a firewall, let the container reach the port.
@@ -180,8 +187,9 @@ success:
 | `yes` | every interface | The whole network of the Docker host could reach the port of the caller. |
 | `clientspecified` | the gateway | The container can reach the port. |
 
-Diavlos therefore checks the listeners of the Docker host with `ss`. It fails a reverse forward that
-listens anywhere but the gateway, with a message that names the setting it needs.
+Diavlos therefore checks the listeners of the Docker host with `ss`, or with `netstat` on a host
+without `ss`. It fails a reverse forward that listens anywhere but the gateway, or the loopback if
+there is a virtual machine, with a message that names the setting it needs.
 
 ## Related pages
 

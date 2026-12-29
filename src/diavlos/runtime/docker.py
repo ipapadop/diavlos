@@ -15,7 +15,7 @@ from docker.types import DeviceRequest
 
 from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, settled
 from diavlos.container_options import ContainerOptions
-from diavlos.exceptions import SessionSetupError
+from diavlos.exceptions import MountSetupError, SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
@@ -31,6 +31,7 @@ from .docker_network import (
     bind_declared,
     published_ports,
     require_gateway_listener,
+    runs_in_virtual_machine,
 )
 from .runtime import Runtime, RuntimeStatus, recorded_stop_timeout
 
@@ -161,6 +162,22 @@ class DockerRuntime(Runtime):
         self.late_mount_root = late_mount_root
         self.late_mount_source: str | None = None
         self.options = options if options is not None else ContainerOptions()
+
+    async def check_staged_mounts(self) -> None:
+        """Reject mounts if Docker runs containers in a virtual machine of its host.
+
+        The container would see an empty directory, because the virtual machine doesn't see what is
+        mounted on the host.
+
+        Raises:
+            MountSetupError: If Docker runs containers in a virtual machine, or the daemon or its
+                host can't be asked.
+        """
+        if await runs_in_virtual_machine(self.client, self.transport, MountSetupError):
+            msg = (
+                "Docker runs containers in a virtual machine here, so they can't take SSHFS mounts"
+            )
+            raise MountSetupError(msg)
 
     def bind_forwards(self, forwards: Sequence[ResolvedForward]) -> list[ResolvedForward]:
         """Take the forwards whose ports the container must publish.
@@ -326,7 +343,7 @@ class DockerRuntime(Runtime):
     @property
     def _network(self) -> ContainerNetwork:
         """The network of the container, once it has started."""
-        return ContainerNetwork(self.client, self.container_id, self.host)
+        return ContainerNetwork(self.client, self.container_id, self.host, self.transport)
 
     def activation_data(self) -> dict[str, Any]:
         """Return the container ID learned while starting the container.
@@ -468,8 +485,8 @@ class DockerRuntime(Runtime):
     ) -> None:
         """Release the container recorded for a session, by ID or by claimed name.
 
-        A recorded ID is authoritative. Without one, a container is removed only if it has
-        exactly the claimed name and carries this handle's label; any other is left alone.
+        A container is removed only if it has exactly the recorded ID, or the claimed name if no ID
+        is recorded, and carries this handle's label; any other is left alone.
 
         Args:
             transport: Not used; Docker is reached through its SDK.
@@ -496,39 +513,40 @@ class DockerRuntime(Runtime):
                     container_id or runtime.locator,
                     handle_id,
                 )
-                if container_id:
-                    await cls.kill(connection, container_id, stop_timeout=stop_timeout)
-                else:
-                    find = partial(owned_container, connection, runtime.locator, handle_id)
-                    await cls._remove(find, stop_timeout)
+                reference = container_id or runtime.locator
+                find = partial(owned_container, connection, reference, handle_id)
+                await cls._remove(find, stop_timeout)
         cls.persist(registry, handle_id, runtime.released())
 
 
-def owned_container(client: docker.DockerClient, name: str, handle_id: str) -> Container | None:
-    """Return the container a session created under a name, if there is one.
+def owned_container(
+    client: docker.DockerClient, reference: str, handle_id: str
+) -> Container | None:
+    """Return the container a session created under an ID or a name, if there is one.
 
     Docker resolves a reference by name or by ID prefix, so the container found must have
-    exactly that name, and carry the session's label to prove the session created it.
+    exactly that ID or name, and carry the session's label to prove the session created it.
 
     Args:
         client: The Docker SDK client.
-        name: The container name the session claimed.
+        reference: The recorded container ID, or the container name the session claimed.
         handle_id: The owning session handle.
 
     Returns:
-        The container, or `None` if no container the session owns has the name.
+        The container, or `None` if no container the session owns has the ID or name.
     """
     try:
-        container = client.containers.get(name)
+        container = client.containers.get(reference)
     except NotFound:
-        logger.debug("Container %r of session %r does not exist", name, handle_id)
+        logger.debug("Container %r of session %r does not exist", reference, handle_id)
         return None
     config: dict[str, Any] = container.attrs.get("Config") or {}
     labels: dict[str, str] = config.get("Labels") or {}
-    if container.name != name or labels.get(OWNER_LABEL) != handle_id:
+    is_exact = reference in {container.id, container.name}
+    if not is_exact or labels.get(OWNER_LABEL) != handle_id:
         logger.warning(
-            "Leaving container %r in place: its name or owner label does not match session %r",
-            name,
+            "Leaving container %r in place: its ID, name, or label does not match session %r",
+            reference,
             handle_id,
         )
         return None

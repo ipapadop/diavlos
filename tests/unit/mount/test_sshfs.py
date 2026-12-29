@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for destination-host SSHFS mount operations."""
 
+import contextlib
 import logging
 import shutil
 import signal
@@ -20,11 +21,21 @@ from diavlos.exceptions import (
 from diavlos.mount import MountAccess, MountHealth, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.mount.sshfs import SSHFSProvider
 from diavlos.transport import Transport
+from tests.processes import end_session, linux_commands
 from tests.unit.fakes import SHELLS
 
 TAG = "diavlos-0123456789abcdef0123456789abcdef"
 OTHER_TAG = "diavlos-fedcba9876543210fedcba9876543210"
 # A remote login shell may be any of these; the ones not installed are skipped.
+
+
+def _linux_part(transport: MagicMock) -> str:
+    """Return the part of the last mount command that a host with `fusermount` runs."""
+    return transport.run.call_args.args[0].rpartition("; else ")[2].removesuffix("; fi")
+
+
+def _capabilities(*programs: str) -> str:
+    return "".join(f"__DIAVLOS_CAPABILITY__:{program}\n" for program in programs)
 
 
 async def test_mount_command() -> None:
@@ -45,7 +56,7 @@ async def test_mount_command() -> None:
         ResolvedMount(MountSpec("/src path", "/target path"), "/target path", tag=TAG)
     )
 
-    assert transport.run.call_args.args[0] == (
+    assert _linux_part(transport) == (
         "sshfs -o BatchMode=yes -o StrictHostKeyChecking=yes "
         "-o NoHostAuthenticationForLocalhost=no -o VerifyHostKeyDNS=no "
         "-o IdentityFile=/keys/id -o IdentitiesOnly=yes "
@@ -62,7 +73,7 @@ async def test_mount_checks_host_key() -> None:
 
     await provider.mount(ResolvedMount(MountSpec("/source", "/target"), "/target", tag=TAG))
 
-    assert transport.run.call_args.args[0] == (
+    assert _linux_part(transport) == (
         "sshfs -o BatchMode=yes -o StrictHostKeyChecking=yes "
         "-o NoHostAuthenticationForLocalhost=no -o VerifyHostKeyDNS=no "
         f"-p 22 -o ro -o fsname={TAG} alice@caller:/source /target"
@@ -84,7 +95,7 @@ async def test_mount_brackets_ipv6_source_host(source_host: str, operand: str) -
 
     await provider.mount(ResolvedMount(MountSpec("/source", "/target"), "/target"))
 
-    assert transport.run.call_args.args[0].endswith(f" {operand} /target")
+    assert _linux_part(transport).endswith(f" {operand} /target")
 
 
 async def test_mount_renders_read_write_access() -> None:
@@ -173,6 +184,77 @@ async def test_required_capabilities() -> None:
     assert "__DIAVLOS_CAPABILITY__" in transport.run.call_args.args[0]
 
 
+async def test_mount_without_fusermount_needs_consent() -> None:
+    """Every user of a Mac can read a FUSE-T mount, even a file that only its owner can read."""
+    transport = MagicMock(spec=Transport)
+    transport.run.return_value = _capabilities(
+        "sshfs", "timeout", "findmnt", "stat", "/sbin/umount"
+    )
+    config = SSHFSConfig("alice@caller", options=("allow_root",))
+
+    with pytest.raises(MountSetupError, match="allow_other"):
+        await SSHFSProvider(transport, config).check_capabilities()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    ("system", "programs", "missing"),
+    [
+        ("Darwin", ["sshfs"], None),
+        ("Darwin", [], "sshfs"),
+        ("Linux", ["sshfs", "findmnt", "fusermount"], None),
+        ("Linux", ["sshfs", "fusermount"], "findmnt"),
+        # Only on macOS can a user unmount with `umount`.
+        ("Linux", ["sshfs", "findmnt"], "unmount"),
+    ],
+)
+async def test_capabilities_have_replacements(
+    tmp_path: Path, shell: str, system: str, programs: list[str], missing: str | None
+) -> None:
+    """A program can be missing only if its replacement works on that host."""
+    (tmp_path / "uname").write_text(f"#!/bin/sh\necho {system}\n")
+    for name in ("uname", "stat", "timeout", *programs):
+        (tmp_path / name).touch()
+        (tmp_path / name).chmod(0o700)
+    transport = MagicMock(spec=Transport)
+    transport.run.side_effect = lambda command: (
+        subprocess.run(
+            [str(shutil.which(shell)), "-c", command],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={"PATH": str(tmp_path)},
+        ).stdout
+    )
+    provider = SSHFSProvider(transport, SSHFSConfig("alice@caller", options=("allow_other",)))
+
+    with pytest.raises(MountSetupError, match=missing) if missing else contextlib.nullcontext():
+        await provider.check_capabilities()
+
+
+async def test_mount_without_fusermount() -> None:
+    """FUSE-T names a mount by its volume name, and its sshfs hangs if it can't connect."""
+    transport = MagicMock(spec=Transport)
+    provider = SSHFSProvider(transport, SSHFSConfig("alice@caller"))
+
+    await provider.mount(ResolvedMount(MountSpec("/source", "/target"), "/target", tag=TAG))
+
+    command = transport.run.call_args.args[0]
+    assert "; timeout 30 sshfs -o BatchMode=yes " in command
+    assert f" -o volname={TAG} alice@caller:/source /target && if [ " in command
+
+
+async def test_unmount_without_fusermount_retries_while_busy() -> None:
+    transport = MagicMock(spec=Transport)
+    busy = TransportError("umount(/target): Resource busy -- try 'diskutil unmount'")
+    transport.run.side_effect = [busy, ""]
+
+    await SSHFSProvider(transport).unmount("/target", TAG)
+
+    assert transport.run.call_count == 2
+    assert "else /sbin/umount -- /target; fi" in transport.run.call_args.args[0]
+
+
 async def test_prefers_fusermount3() -> None:
     """Catch choosing the legacy unmount tool when fusermount3 is available."""
     transport = MagicMock(spec=Transport)
@@ -192,7 +274,9 @@ async def test_prefers_fusermount3() -> None:
     await provider.check_capabilities()
     await provider.unmount("/target path", TAG)
 
-    assert "; then fusermount3 -u -- '/target path'; else " in transport.run.call_args.args[0]
+    assert (
+        "]; then fusermount3 -u -- '/target path'; else printf" in transport.run.call_args.args[0]
+    )
 
 
 async def test_fusermount3_alone_is_enough() -> None:
@@ -214,7 +298,7 @@ async def test_fusermount3_alone_is_enough() -> None:
     await provider.unmount("/target", TAG)
 
     assert transport.run.call_args_list[0].args[0].endswith("; :")
-    assert "; then fusermount3 -u -- /target; else " in transport.run.call_args.args[0]
+    assert "]; then fusermount3 -u -- /target; else printf" in transport.run.call_args.args[0]
 
 
 @pytest.mark.parametrize(
@@ -374,6 +458,7 @@ def _fake_programs(tmp_path: Path, findmnt_output: str, findmnt_exit: int) -> Pa
     return log
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize(
     ("findmnt_output", "findmnt_exit", "unmounted"),
@@ -446,6 +531,7 @@ async def test_unmount_other_failure() -> None:
     assert transport.run.call_count == 1
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize(
     ("findmnt_output", "findmnt_exit", "expected"),
@@ -469,6 +555,7 @@ def test_state_command_output(
     assert result.stdout == expected
 
 
+@linux_commands
 @pytest.mark.parametrize("shell", SHELLS)
 def test_stop_ends_own_processes(tmp_path: Path, shell: str) -> None:
     """Even one that ignores SIGTERM: left running, it could still make the mount."""
@@ -503,3 +590,34 @@ def test_stop_ends_own_processes(tmp_path: Path, shell: str) -> None:
         for process in [*stopped, *others]:
             process.kill()
             process.communicate()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_stop_without_proc(tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process that only names the tag, as in a path, isn't one that makes the mount."""
+    monkeypatch.setattr("diavlos.host_fallbacks.HAS_PROC", "false")
+    ssh = shutil.copy(Path("/bin/sh").resolve(), tmp_path / "ssh")
+    tag = ResolvedMount.new_tag()
+    commands = [
+        ("/bin/sh", f"fsname={tag}"),
+        ("/bin/sh", f"--volname {tag}"),
+        ("/bin/sh", f"/mounts/{tag}"),
+        (str(ssh), f"fsname={tag}"),
+    ]
+    processes = [
+        subprocess.Popen([program, "-c", f"sleep 30; : {text}"], start_new_session=True)
+        for program, text in commands
+    ]
+    try:
+        subprocess.run(
+            [shell, "-c", SSHFSProvider(MagicMock(spec=Transport))._stop_command(tag)],
+            check=True,
+            timeout=20,
+        )
+
+        stopped = [-signal.SIGTERM, -signal.SIGTERM, None, None]
+        assert [process.poll() for process in processes] == stopped
+    finally:
+        for process in processes:
+            end_session(process.pid)
+            process.wait()

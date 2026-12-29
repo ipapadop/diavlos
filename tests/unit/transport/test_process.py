@@ -2,8 +2,10 @@
 """Tests for running a child process on the event loop."""
 
 import asyncio
+import contextlib
 import os
 import pty
+import shlex
 import shutil
 import signal
 import subprocess
@@ -16,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from diavlos.transport.process import run_process
+from tests.processes import OWN_GROUP, SETSID, end_session, is_running
 
 
 async def test_captures_streams_and_status() -> None:
@@ -65,11 +68,7 @@ async def test_unstartable_program() -> None:
 
 def _exited(pid_file: Path) -> bool:
     """Return whether the process that wrote its ID to a file is gone."""
-    try:
-        os.kill(int(pid_file.read_text()), 0)
-    except ProcessLookupError:
-        return True
-    return False
+    return not is_running(int(pid_file.read_text()))
 
 
 def _sleeper(pid_file: Path) -> list[str]:
@@ -120,7 +119,7 @@ async def test_open_pipe_does_not_block() -> None:
     [
         'sleep 60 & echo "$!" > {}; wait',
         'sleep 60 & echo "$!" > {}; exit 0',
-        "timeout 60 sh -c 'echo $$ > {}; exec sleep 60'; true",
+        OWN_GROUP + " sh -c 'echo $$ > {}; exec sleep 60'; true",
     ],
     ids=["running-shell", "exited-shell", "group-of-its-own"],
 )
@@ -151,6 +150,18 @@ async def test_timeout_of_unkillable_child(
     assert time.monotonic() - started < 1
 
 
+def test_ended_leader_is_no_error() -> None:
+    with subprocess.Popen(["true"], start_new_session=True, stdout=subprocess.PIPE) as leader:
+        assert leader.stdout is not None
+        leader.stdout.read()
+        time.sleep(0.5)  # it has ended, and nothing has reaped it
+        if sys.platform == "darwin":
+            with pytest.raises(PermissionError):
+                os.killpg(leader.pid, signal.SIGKILL)
+
+        end_session(leader.pid)
+
+
 async def test_timeout_during_cancellation() -> None:
     """As a rollback after a cancellation runs; `asyncio.timeout` fails this before 3.11.3."""
 
@@ -178,10 +189,11 @@ async def test_grouped_child_has_empty_input() -> None:
 
 
 async def test_detached_child_leads_session() -> None:
-    result = await run_process("ps -o sid= -p $$; echo $$", capture_output=True, detach=True)
+    script = "import os; print(os.getsid(0), os.getpid())"
+    result = await run_process([sys.executable, "-c", script], capture_output=True, detach=True)
 
-    session, shell = result.stdout.split()
-    assert session == shell
+    session, child = result.stdout.split()
+    assert session == child
 
 
 async def test_only_detached_child_is_killed(tmp_path: Path) -> None:
@@ -199,7 +211,7 @@ async def test_only_detached_child_is_killed(tmp_path: Path) -> None:
 async def test_reused_group_is_spared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The child is reaped and its group empty, but a process outside it holds the pipe."""
     pid_file = tmp_path / "pid"
-    command = f"setsid sh -c 'echo $$ > {pid_file}; exec sleep 5' & exit 0"
+    command = f"{SETSID} sh -c 'echo $$ > {pid_file}; exec sleep 5' & exit 0"
     killpg = MagicMock()
     monkeypatch.setattr(os, "killpg", killpg)
     monkeypatch.setattr("diavlos.transport.process._in_use", lambda _pid: True)
@@ -234,8 +246,32 @@ async def test_cancelled_start_kills_group(tmp_path: Path, turns: int) -> None:
     assert not pid_file.exists() or not pid_file.read_text() or _exited(pid_file)
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash to turn echo off")
-@pytest.mark.parametrize("command", ["exec bash -c 'read -s -p ready: x'", "exec bash --norc -i"])
+_ECHO_OFF = """
+import signal, sys, termios, time
+before, without = termios.tcgetattr(0), termios.tcgetattr(0)
+without[3] &= ~termios.ECHO
+def restore(*_):
+    termios.tcsetattr(0, termios.TCSANOW, before)
+    sys.exit()
+signal.signal(signal.SIGHUP, restore)
+termios.tcsetattr(0, termios.TCSANOW, without)
+time.sleep(60)
+"""
+
+_needs_bash = pytest.mark.skipif(
+    shutil.which("bash") is None or sys.platform == "darwin",
+    reason="needs a bash that restores the terminal on SIGHUP, unlike version 3.2 of macOS",
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(shlex.join(["exec", sys.executable, "-c", _ECHO_OFF]), id="python"),
+        pytest.param("exec bash -c 'read -s -p ready: x'", marks=_needs_bash, id="read"),
+        pytest.param("exec bash --norc -i", marks=_needs_bash, id="interactive"),
+    ],
+)
 def test_cancelled_child_restores_terminal(command: str) -> None:
     """It would leave the terminal of its caller without echo if it were killed at once."""
     script = f"""
@@ -247,9 +283,12 @@ async def main():
     await asyncio.sleep(1)
     task.cancel()
     await asyncio.wait([task])
+    if sys.platform == "darwin":  # it takes the terminal away once its session leader has ended
+        await asyncio.sleep(0.5)
 asyncio.run(main())
 """
     master, slave = pty.openpty()
+    os.set_blocking(master, False)
     try:
         caller = subprocess.Popen(
             [sys.executable, "-c", script],
@@ -258,12 +297,18 @@ asyncio.run(main())
             stderr=slave,
             start_new_session=True,
         )
-        echo_was_off = False
+        echo_was_off, echo = False, True
         while caller.poll() is None:
-            echo_was_off |= not termios.tcgetattr(slave)[3] & termios.ECHO
+            with contextlib.suppress(BlockingIOError):
+                os.read(master, 65536)  # a process on macOS ends only once its output is read
+            with contextlib.suppress(termios.error):
+                echo = bool(termios.tcgetattr(slave)[3] & termios.ECHO)
+            echo_was_off |= not echo
             time.sleep(0.01)
+        with contextlib.suppress(termios.error):
+            echo = bool(termios.tcgetattr(slave)[3] & termios.ECHO)
         assert echo_was_off
-        assert termios.tcgetattr(slave)[3] & termios.ECHO
+        assert echo
         assert caller.returncode == 0
     finally:
         os.close(master)

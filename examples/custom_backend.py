@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """A custom backend: a shell that reads its commands from a FIFO.
 
-`docs/custom-backends.md` explains each part. The backend needs only POSIX tools, `pgrep`,
-`timeout`, and Linux `/proc`, so this example runs on the local machine.
+`docs/custom-backends.md` explains each part. The backend needs only POSIX tools and
+`pgrep`, and `timeout` and `/proc` on Linux, so this example runs on the local machine.
 """
 
 import asyncio
@@ -23,6 +23,7 @@ from diavlos import (
     SessionSetupError,
     register_session,
 )
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import OwnedResource, SessionResourceData
@@ -370,6 +371,7 @@ class FifoShellSession(SpooledSession):
         fifo = shlex.quote(str(runtime.fifo_path(self.handle_id)))
         write = shlex.quote(f"printf '%s\\n' {shlex.quote(line)} >> {fifo}")
         await self.transport.run(
+            f"{timeout_fallback(runtime.timeout_executable)}"
             f"{shlex.quote(runtime.timeout_executable)} {runtime._send_seconds} "
             f"{shlex.quote(runtime.executable)} -c {write}"
         )

@@ -20,7 +20,7 @@ from diavlos.session import SessionFactory
 from diavlos.session.session import Session
 from diavlos.session_type import SessionType
 from diavlos.transport import SSHTransport, Transport
-from tests import waiting
+from tests import processes, waiting
 
 from .. import support
 from ..conftest import SSHFSEnvironment
@@ -40,7 +40,7 @@ BACKENDS = [
 
 NOHUP = "nohup {} >/dev/null 2>&1 &"
 IGNORES_HUP_AND_TERM = "sh -c 'trap \"\" HUP TERM; {}; :' >/dev/null 2>&1 &"
-SETSID = "setsid {} >/dev/null 2>&1 &"
+SETSID = f"{processes.SETSID} {{}} >/dev/null 2>&1 &"
 
 
 class _Child:

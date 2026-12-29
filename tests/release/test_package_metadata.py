@@ -30,7 +30,8 @@ def test_publishable_project_metadata() -> None:
     }
     for version in ("3.11", "3.12", "3.13", "3.14"):
         assert f"Programming Language :: Python :: {version}" in project["classifiers"]
-    assert "Operating System :: POSIX" in project["classifiers"]
+    for system in ("MacOS", "POSIX", "POSIX :: Linux"):
+        assert f"Operating System :: {system}" in project["classifiers"]
     build_system = document["build-system"]
     assert build_system["build-backend"] == "uv_build"
     # Dependabot changes the versions, but an upper limit must remain.

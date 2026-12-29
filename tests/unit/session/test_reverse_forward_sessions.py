@@ -3,7 +3,7 @@
 
 import os
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -24,6 +24,8 @@ from tests.unit.fakes import tmux_data
 from tests.unit.forward.fakes import MasterRunner
 
 GATEWAY = "172.17.0.1"
+
+pytestmark = pytest.mark.usefixtures("shared_kernel")
 
 
 @pytest.fixture
@@ -66,7 +68,7 @@ def _listening(address: str) -> MagicMock:
     """A Docker-host transport whose `ss` reports one listener at `address`."""
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = lambda command: (
-        f"LISTEN 0 128 {address}:40621 0.0.0.0:*\n" if str(command).startswith("ss ") else ""
+        f"LISTEN 0 128 {address}:40621 0.0.0.0:*\n" if "; then ss " in str(command) else ""
     )
     return transport
 
@@ -183,8 +185,14 @@ async def test_rebuild_restarts_tunnel(runner: MasterRunner) -> None:
 
 def _remote_docker(monkeypatch: pytest.MonkeyPatch, attrs: dict[str, Any]) -> MagicMock:
     client = MagicMock()
-    client.containers.run.return_value = MagicMock(id="container-id")
-    client.containers.get.return_value = MagicMock(attrs=attrs)
+    container = MagicMock(id="container-id", attrs=dict(attrs))
+
+    def run(*_args: Any, labels: dict[str, str], **_kwargs: Any) -> MagicMock:
+        container.attrs["Config"] = {"Labels": labels}
+        return container
+
+    client.containers.run.side_effect = run
+    client.containers.get.return_value = container
     monkeypatch.setattr("diavlos.runtime.docker.docker.DockerClient", lambda **_kwargs: client)
     return client
 
@@ -286,7 +294,8 @@ async def test_listener_check_executable(
 
     await DockerRuntime.check_reverse_forward(transport, forward)
 
-    transport.run.assert_called_once_with("/usr/sbin/ss -ltnH 'sport = :40621'")
+    transport.run.assert_called_once()
+    assert "; then /usr/sbin/ss -ltnH 'sport = :40621'; else" in transport.run.call_args.args[0]
 
 
 async def test_local_docker_is_refused(
@@ -363,13 +372,28 @@ async def test_rebuild_moves_to_new_gateway(
     runner.commands.clear()
     session.docker_client.containers.get.return_value = MagicMock(attrs=_docker_attrs("172.18.0.1"))
     session.transport.run.side_effect = lambda command: (
-        "LISTEN 0 128 172.18.0.1:40621 0.0.0.0:*\n" if str(command).startswith("ss ") else ""
+        "LISTEN 0 128 172.18.0.1:40621 0.0.0.0:*\n" if "; then ss " in str(command) else ""
     )
 
     await session.reconcile_reverse_forwards()
 
     assert session.reverse_forwards[0].remote_host == "172.18.0.1"
     assert runner.matching("-R 172.18.0.1:40621:127.0.0.1:1883")
+
+
+async def test_reconcile_in_virtual_machine(runner: MasterRunner, shared_kernel: AsyncMock) -> None:
+    """The recorded name stays right, so the Docker host isn't asked again."""
+    shared_kernel.return_value = True
+    session = _active_docker("user@host", _listening("127.0.0.1"), _docker_attrs())
+    await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883)])
+    shared_kernel.reset_mock()
+    session.docker_client.reset_mock()
+
+    await session.reconcile_reverse_forwards()
+
+    assert session.reverse_forwards[0].remote_host == "host.docker.internal"
+    shared_kernel.assert_not_called()
+    session.docker_client.containers.get.assert_not_called()
 
 
 async def test_interrupted_creation_cleanup(

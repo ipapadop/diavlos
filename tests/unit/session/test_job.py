@@ -14,6 +14,7 @@ from diavlos.session import job as job_module
 from diavlos.session.job import Job, JobHost, JobOutput, JobStatus, find_jobs
 from diavlos.session.job_files import JobPaths, write_job_command
 from diavlos.transport import LocalTransport
+from tests.processes import end_session
 from tests.waiting import wait_for_status, wait_until
 
 
@@ -43,7 +44,7 @@ class LocalJobHost(JobHost):
     async def close(self) -> None:
         for process in self._jobs:
             if process.returncode is None:
-                await asyncio.create_subprocess_exec("pkill", "-KILL", "-s", str(process.pid))
+                end_session(process.pid)
             await process.wait()
 
 

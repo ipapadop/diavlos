@@ -17,7 +17,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.session import SessionFactory
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
-from tests import waiting
+from tests import processes, waiting
 
 from .. import support
 
@@ -78,10 +78,7 @@ async def test_a_cancelled_local_attach_ends(
         """Whether the caller's terminal has another process than the caller."""
         with contextlib.suppress(BlockingIOError):
             os.read(master, 65536)  # so that the program is not blocked writing to it
-        output = subprocess.run(
-            ["pgrep", "-s", str(caller.pid)], capture_output=True, text=True, check=False
-        ).stdout
-        return len(output.split()) > 1
+        return len(processes.session_members(caller.pid)) > 1
 
     try:
         await waiting.wait_until(attached, description="the attach")
@@ -94,6 +91,6 @@ async def test_a_cancelled_local_attach_ends(
         assert caller.poll() is None
     finally:
         caller.kill()
+        os.close(master)  # first, because a process on macOS ends only once its output is read
         caller.wait()
-        os.close(master)
         os.close(slave)

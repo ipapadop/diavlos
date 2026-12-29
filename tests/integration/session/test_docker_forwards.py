@@ -6,7 +6,7 @@ import uuid
 import docker
 import pytest
 
-from diavlos import ForwardSpec
+from diavlos import ForwardSetupError, ForwardSpec
 from diavlos.registry import SessionRegistry
 from diavlos.session import DockerSession, SessionFactory
 from diavlos.session_type import SessionType
@@ -63,6 +63,8 @@ async def test_forward_added_to_remote(
     ssh_docker_client: docker.DockerClient,
     docker_image: str,
     isolated_registry: SessionRegistry,
+    *,
+    docker_in_virtual_machine: bool,
 ) -> None:
     """A running container cannot publish a port, so the tunnel goes to its address."""
     token = uuid.uuid4().hex
@@ -81,6 +83,10 @@ async def test_forward_added_to_remote(
             f"while true; do printf 'HTTP/1.0 200 OK\r\n\r\nserved-{token}' | nc -l -p 80; done"
         )
         (await session.exec_cmd(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
+        if docker_in_virtual_machine:
+            with pytest.raises(ForwardSetupError, match="virtual machine"):
+                await session.add_forwards([ForwardSpec(remote_port=80)])
+            return
         forward = (await session.add_forwards([ForwardSpec(remote_port=80)]))[0]
         await waiting.wait_until(
             lambda: f"served-{token}" in support.fetch(forward.local_port),

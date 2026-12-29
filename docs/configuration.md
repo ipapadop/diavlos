@@ -68,6 +68,16 @@ its own `PATH`, and no class variable names them: `sh`, `mkdir`, `rmdir`, `rm`, 
 `printf`, `head`, `tail`, `tee`, `wc`, `ls`, `mkfifo`, `find`, `sleep`, `id`, `sed`, `cut`, `grep`,
 and `base64`. All except `base64` are POSIX utilities.
 
+If a host lacks one of these programs, as macOS does, Diavlos uses a replacement:
+
+| Variable | Replacement |
+|---|---|
+| `timeout_executable` | `/usr/bin/perl`. A path that you set gets no replacement. |
+| `findmnt_executable` | `/usr/bin/perl`, on macOS only |
+| `unmount_executables` | `/sbin/umount`, on macOS only |
+| `ss_executable` | `netstat` |
+| `pkill_executable` | `/usr/bin/perl`, on macOS only. tmux sessions still need `pkill`. |
+
 The directory checks for mounts also take `timeout` from `PATH`. `timeout_executable` applies only
 to the probes of `SSHFSProvider` and the runtimes.
 

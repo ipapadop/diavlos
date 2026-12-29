@@ -209,6 +209,29 @@ values:
 
 See [Ending a session](sessions.md#ending-a-session).
 
+### macOS hosts
+
+A command tests for the program or file that it needs, not for the system, and only the session host
+can run that test. If a replacement works on one system only, it checks the system itself. A test that
+cannot tell must choose the safe answer. A host without `fusermount`, for example, needs
+`allow_other` for a mount.
+
+Diavlos identifies a process by the ID of the boot, its start time, and its POSIX session. Linux
+gives these in `/proc`. On macOS, no program prints the session, or a precise start time. The programs
+in `host_fallbacks.py` therefore make the system calls with the Perl that macOS includes. These rules
+apply:
+
+- The commands use `/proc` if the host has it, so the commands for Linux are the same on every Linux host.
+- The programs refuse to run on a host that is not macOS, because the numbers of its system calls
+  differ.
+- A program that cannot identify a process fails. Diavlos then reports an error and does not signal
+  the process, and does not call it gone.
+- A recorded start time is in the unit of its host. Compare it only with another start time from the
+  same boot of the same host.
+- On macOS, the start of a job comes from the clock of the day, which every user can read but which
+  can be set. It shows only whether two processes are the same one. The start of a session comes from
+  a clock that is never set, so it also shows which of two processes is older. Never compare the two.
+
 ### Runtime ownership
 
 - **tmux**: When Diavlos creates a tmux session, it tags the session with its handle in the user
@@ -356,9 +379,11 @@ runs without it could write to the wrong place.
 
 - Late forwards are tunneled to the network address of the container.
 - A rebuild of the session moves any tunnel whose container target changed.
-- Reverse forwards listen on the gateway of the container.
-- Diavlos accepts such a reverse forward only after `ss` confirms that sshd bound it to the
-  gateway. sshd can ignore the requested address and still report success.
+- Reverse forwards listen on the gateway of the container. If the daemon reports another kernel than
+  that of its host, as on macOS, the gateway is in a virtual machine. They then listen on the loopback
+  of the Docker host, which containers reach as `host.docker.internal`.
+- Diavlos accepts such a reverse forward only after `ss`, or `netstat` without it, confirms that
+  sshd bound it to that address. sshd can ignore the requested address and still report success.
 
 ## Asyncio and cancellation
 
@@ -485,6 +510,7 @@ or of the lock.
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |
+| `host_fallbacks.py` | Commands that stand in for `/proc`, `timeout`, and `findmnt` on a session host without them, such as macOS. The shell chooses on the host. See [macOS hosts](#macos-hosts). |
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
 | `private_directory.py` | Creates a private directory under a fixed `/tmp` root on the session host. Refuses a root that another user could control. Used for the session root and everything made in it. |
 | `session_root.py` | `SessionRoot`: the private root of a session, its record field, and the names of the subdirectories that each backend keeps in it. |
@@ -597,6 +623,7 @@ See [Command line](cli.md).
 | `integration/` | Opt-in tests against real tmux, dtach, Docker, SSH, and SSHFS. See [Integration testing](integration-testing.md). |
 | `release/` | Contract tests for distribution metadata and workflows. |
 | `test_examples.py` | Runs the interactive example and the forward example against fake sessions. `integration/test_examples.py` runs all examples except the forward example and the custom backend on real sessions. |
+| `processes.py` | Finds and ends POSIX sessions on Linux and macOS, and marks the tests of Linux commands. |
 | `waiting.py` | Waits for a condition or a job status, for the unit and integration tests. |
 
 ### Examples: `examples/`
@@ -620,10 +647,11 @@ See [Command line](cli.md).
 
 | Path | Purpose |
 |---|---|
-| `workflows/quality.yml` | Locked lint, format, type, and unit-test checks on Python 3.11 to 3.14, with a coverage minimum. Other jobs check the spelling and the workflows, test the lowest supported dependencies, and build and smoke-test the wheel. |
+| `workflows/linux.yml` | Locked lint, format, type, and unit-test checks on Python 3.11 to 3.14, with a coverage minimum. Other jobs check the spelling and the workflows, test the lowest supported dependencies, and build and smoke-test the wheel. |
+| `workflows/macos.yml` | The unit tests on macOS with Python 3.14, and the integration tests that do not need Docker. |
 | `workflows/integration.yml` | All integration tests, with SSH and SSHFS, on a hosted runner. |
 | `workflows/security.yml` | CodeQL, and dependency review of pull requests. Both run only while the repository is public. |
-| `workflows/release.yml` | PyPI publication, based on OIDC. It runs the quality workflow first. |
+| `workflows/release.yml` | PyPI publication, based on OIDC. It runs the linux and macos workflows first. |
 | `dependabot.yml` | Weekly updates for the Actions pins and the `uv` lock. |
 | `ISSUE_TEMPLATE/`, `pull_request_template.md` | Templates for contributors. |
 | `CODEOWNERS` | Review routing. |

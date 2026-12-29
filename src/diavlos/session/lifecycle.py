@@ -372,6 +372,8 @@ async def _prepare_mounts(
         The mounts, owned.
     """
     late = runtime.takes_late_mounts
+    if specs or late:
+        await runtime.check_staged_mounts()
     mounts = await manager.prepare(specs, staged=runtime.stages_mounts, late=late)
     if late:
         runtime.bind_late_mounts(manager.late_directory)

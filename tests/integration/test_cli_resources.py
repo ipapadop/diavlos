@@ -129,6 +129,8 @@ async def test_forward_declared_at_creation(
 async def test_forward_outlives_command(
     request: pytest.FixtureRequest, run: Run, kind: str, needs: str
 ) -> None:
+    if kind == "docker" and request.getfixturevalue("docker_in_virtual_machine"):
+        pytest.skip("a container in a virtual machine takes forwards only at creation")
     handle = await _create(request, run, kind, needs)
     token = uuid.uuid4().hex
     port = support.free_port()
@@ -211,8 +213,9 @@ async def test_mount_outlives_command(
     assert [row["target_path"] for row in json.loads(await run("mounts", "--json", handle))] == [
         target
     ]
-    assert "fuse.sshfs" in await run("exec", handle, f"findmnt -n -o FSTYPE {shlex.quote(target)}")
+    assert await support.mount_is_present(sshfs_environment.transport, target)
     await run("remove-mount", handle, target)
+    assert not await support.mount_is_present(sshfs_environment.transport, target)
     assert await run("mounts", "--json", handle) == "[]"
     assert not Path(target).exists()
 

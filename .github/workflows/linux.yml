@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-name: quality
+name: linux
 
 on:
   pull_request:
@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A literal name, because in a called workflow `github.workflow` names the caller.
+  group: linux-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

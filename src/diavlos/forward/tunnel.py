@@ -44,6 +44,8 @@ from diavlos.transport.ssh_transport import (
     SSHTransport,
     control_directory,
     control_directory_name,
+    is_private,
+    make_private,
     ssh_argv,
     validate_host,
 )
@@ -79,10 +81,6 @@ class Tunnel(Protocol):
     @property
     def tunnelled(self) -> bool:
         """Whether the tunnel is carried by an SSH master of its own."""
-        ...
-
-    def at_control_path(self, control_path: str) -> Self:
-        """Return the same tunnel with its control socket at another path."""
         ...
 
     def in_state(self, state: ResourceState) -> Self:
@@ -263,11 +261,8 @@ class TunnelManager(ABC, Generic[_T]):
                     if not tunnel.tunnelled or (healthy and not moved):
                         current[index] = target.in_state(ResourceState.OWNED)
                         continue
-                    # The recorded directory can be gone, or another user's by now. A tunnel that
-                    # has no other for its socket couldn't be started again, so it isn't closed.
-                    if (directory := self._control_directory()) is not None:
-                        path = self._control_path(directory, tunnel.local_port)
-                        target = target.at_control_path(path)
+                    # First: a tunnel that couldn't be started again isn't closed.
+                    self._require_private_directory(tunnel)
                     # Also if no master answered: one that hangs would keep the socket, and the new
                     # master would run without one, where nothing could close it.
                     await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
@@ -416,6 +411,8 @@ class TunnelManager(ABC, Generic[_T]):
             The tunnel, updated with anything learned while starting it.
 
         Raises:
+            ForwardSetupError: If the directory of the control socket can't be made or isn't
+                private.
             BaseException: Whatever starting the master or adding its forwarding raised. A
                 failure or a cancellation after the master starts closes the master first,
                 since a master left without its forwarding would still answer a health check.
@@ -427,6 +424,7 @@ class TunnelManager(ABC, Generic[_T]):
             self._noun,
             tunnel.local_port,
         )
+        self._require_private_directory(tunnel)
         try:
             # A start that a cancellation stopped waiting for could still leave a master,
             # after a release has looked for its socket.
@@ -442,6 +440,22 @@ class TunnelManager(ABC, Generic[_T]):
         except BaseException:
             await self._close_unopened(tunnel)
             raise
+
+    def _require_private_directory(self, tunnel: _T) -> None:
+        """Make the directory of a tunnel's control socket if it is gone.
+
+        A recorded tunnel can outlive it: a restart of this machine empties `/tmp`.
+
+        Args:
+            tunnel: The tunnel.
+
+        Raises:
+            ForwardSetupError: If the directory can't be made or isn't private.
+        """
+        directory = Path(tunnel.control_path).parent
+        if not make_private(directory):
+            msg = f"SSH control directory {str(directory)!r} is not a private directory"
+            raise ForwardSetupError(msg)
 
     async def _close_unopened(self, tunnel: _T) -> None:
         """Close the master of a tunnel that couldn't be opened, logging a failure to.
@@ -607,10 +621,13 @@ class TunnelManager(ABC, Generic[_T]):
             tunnel: The tunnel to check.
 
         Returns:
-            The observed health. A tunnel that owns no master is always healthy.
+            The observed health. A tunnel that owns no master is always healthy. One whose control
+            socket isn't in a private directory is absent, since another user could answer there.
         """
         if not tunnel.tunnelled:
             return ForwardHealth.HEALTHY
+        if not is_private(Path(tunnel.control_path).parent):
+            return ForwardHealth.ABSENT
         try:
             await self._run_ssh(self._control_command(tunnel, "check"))
         except TransportError as exc:
@@ -857,6 +874,8 @@ class TunnelManager(ABC, Generic[_T]):
 def _own_socket_at(path: str) -> bool:
     """Return whether a socket of this user is at a path, without following a symlink.
 
+    A directory of another user holds none. That user made it after the one of the master was gone.
+
     Args:
         path: A control socket path.
 
@@ -867,6 +886,8 @@ def _own_socket_at(path: str) -> bool:
         ForwardConfigurationError: If anything else is there.
     """
     try:
+        if Path(path).parent.lstat().st_uid != os.getuid():
+            return False
         info = Path(path).lstat()
     except FileNotFoundError:
         return False

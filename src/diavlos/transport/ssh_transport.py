@@ -18,13 +18,22 @@ from .transport import Transport
 
 logger = logging.getLogger(__name__)
 
+_MAX_SOCKET_PATH = 103
+"""The longest path of a Unix socket on macOS, in bytes. Linux allows four more."""
+
+_SOCKET_NAME_LENGTH = 65
+"""The most bytes that follow the directory of a control socket.
+
+They are the separator, `rfwd-<handle>-<port>` with a UUID as the handle, and the 17 characters that
+ssh appends while it makes the socket. The name with `%C`, which stands for 40, is shorter."""
+
 
 def control_directory_name() -> str:
     """Return the name of this user's SSH control-socket directory.
 
-    The directory's parent is an absolute `XDG_RUNTIME_DIR` or the temporary directory, so it
-    depends on the environment. The name doesn't, so a process with another environment can still
-    recognize a recorded control socket as one Diavlos made.
+    The directory's parent is an absolute `XDG_RUNTIME_DIR`, the temporary directory, or `/tmp`,
+    so it depends on the environment. The name doesn't, so a process with another
+    environment can still recognize a recorded control socket as one Diavlos made.
 
     Returns:
         The directory name, which embeds the user ID.
@@ -45,20 +54,61 @@ def control_directory() -> Path | None:
     """
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     # A relative or unnormalized base would name sockets a later process refuses to close.
-    base = runtime_dir if runtime_dir and Path(runtime_dir).is_absolute() else tempfile.gettempdir()
+    if runtime_dir and Path(runtime_dir).is_absolute():
+        base = runtime_dir
+    else:
+        base = tempfile.gettempdir()
+        longest = len(os.fsencode(Path(base, control_directory_name()))) + _SOCKET_NAME_LENGTH
+        if longest > _MAX_SOCKET_PATH:
+            # As on macOS. The checks below make a shared parent safe.
+            base = "/tmp"
     directory = Path(os.path.normpath(base)) / control_directory_name()
+    return directory if make_private(directory) else None
+
+
+def make_private(directory: Path) -> bool:
+    """Make a control-socket directory if it is absent, and check that only this user can reach it.
+
+    Args:
+        directory: The directory.
+
+    Returns:
+        `True` if it is private; `False`, after a logged warning, otherwise.
+    """
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = directory.lstat()
     except OSError as exc:
         logger.warning("SSH control directory %s is unusable: %s", directory, exc)
-        return None
+        return False
+    return is_private(directory)
+
+
+def is_private(directory: Path) -> bool:
+    """Check that only this user can reach a control-socket directory.
+
+    A host can delete the directory from `/tmp`, and another user can then make it again. So check
+    it before each connection to a socket in it.
+
+    Args:
+        directory: The directory.
+
+    Returns:
+        `True` if it is private; `False` if it is absent or, after a logged warning, if it isn't
+        private.
+    """
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("SSH control directory %s is unusable: %s", directory, exc)
+        return False
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         logger.warning(
             "SSH control directory %s is not a private directory of this user", directory
         )
-        return None
-    return directory
+        return False
+    return True
 
 
 NO_FORWARDING_OPTIONS: tuple[str, ...] = (
@@ -80,7 +130,7 @@ given with them, agent and X11 forwarding, and `LocalCommand`.
 _ADDRESS_FAMILY_TAGS = {None: "", "inet": "4", "inet6": "6"}
 """What marks the control sockets of each address family, because `%C` doesn't depend on it."""
 
-_GLOB_SPECIAL = re.compile(r"[\\*?\[]")
+_GLOB_ESCAPES = str.maketrans({character: f"\\{character}" for character in r"\*?["})
 _MAX_COMMAND_EXIT_CODE = 254
 """The highest exit code that ssh passes on; it exits with 255 for failures of its own too."""
 
@@ -110,7 +160,7 @@ def _remote_operand(path: str, *, globbed: bool) -> str:
     if not path or path.startswith("~"):
         msg = f"Remote path must be non-empty and not start with '~': {path!r}"
         raise ValueError(msg)
-    return _GLOB_SPECIAL.sub(r"\\\g<0>", path) if globbed else path
+    return path.translate(_GLOB_ESCAPES) if globbed else path
 
 
 def binding_address(address: str) -> str:
@@ -412,12 +462,17 @@ class SSHTransport(Transport):
         ssh_config here, because `%C` in the path depends on the host name, port, and user that
         it sets. `LogLevel` overrides one that would hide why ssh failed.
 
+        Nothing is asked if the directory of the socket is gone or isn't private any more. No later
+        call uses a master there, and one that still runs ends once idle.
+
         Args:
             control_path: The master's control socket.
 
         Raises:
             TransportError: If the master may still take calls.
         """
+        if not is_private(Path(control_path).parent):
+            return
         options = ["-o", "LogLevel=ERROR", "-S", control_path, "-O", "stop"]
         try:
             result = await run_process(
@@ -444,13 +499,18 @@ class SSHTransport(Transport):
     def _multiplex_options(self, control_path: str | None) -> list[str]:
         """Build the options that share the master at a control path.
 
+        The directory of the socket is made and checked each time. A host can delete it from `/tmp`
+        if it is empty for some days. ssh would then fail, or use a socket that another user put
+        there.
+
         Args:
             control_path: The master's control socket, or `None` if multiplexing is off.
 
         Returns:
-            The SSH `-o` option arguments, empty when multiplexing is off.
+            The SSH `-o` option arguments, empty when multiplexing is off or the directory of the
+            socket isn't private any more.
         """
-        if control_path is None:
+        if control_path is None or not make_private(Path(control_path).parent):
             return []
         return [
             "-o",

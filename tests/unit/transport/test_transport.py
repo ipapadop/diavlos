@@ -220,7 +220,7 @@ async def test_ssh_rejects_empty_local_path(mock_run: MagicMock, method: str) ->
 async def test_local_wraps_start_failure(method: str) -> None:
     """A command that is too long can't be started at all."""
     with pytest.raises(TransportError, match="Argument list too long"):
-        await getattr(LocalTransport(), method)("true " + "x" * 200_000)
+        await getattr(LocalTransport(), method)("true " + "x" * 2_000_000)
 
 
 @pytest.mark.parametrize(
@@ -565,6 +565,50 @@ def test_ssh_private_control_directory(tmp_path, monkeypatch) -> None:
 
     directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+def test_ssh_control_directory_with_long_path(monkeypatch) -> None:
+    """The temporary directory of a macOS user leaves too few characters for a socket."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: "/var/folders/xx/" + "y" * 30 + "/T")
+
+    control_path = SSHTransport(host="remote-host", address_family="inet").control_path
+
+    assert control_path is not None
+    assert Path(control_path).parent == Path(f"/tmp/diavlos-ssh-{os.getuid()}")
+    # ssh appends 17 characters while it makes the socket, and `%C` stands for 40.
+    assert len(control_path) - len("%C") + 40 + 17 < 104
+
+
+def test_ssh_control_directory_is_made_again(tmp_path, monkeypatch) -> None:
+    """The cleaning of `/tmp` can remove it, and ssh fails without it."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
+    transport = SSHTransport(host="remote-host")
+    directory.rmdir()
+
+    shared = transport._ssh_options()
+
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert f"ControlPath={transport.control_path}" in shared
+    directory.chmod(0o755)  # as if another user had made it
+    assert transport._ssh_options() == UNSHARED
+
+
+@patch("diavlos.transport.ssh_transport.run_process")
+async def test_ssh_close_checks_control_directory(mock_run, tmp_path, monkeypatch) -> None:
+    """Another user can make a deleted directory again, with a socket that never answers."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    transport = SSHTransport(host="remote-host")
+    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
+
+    directory.chmod(0o755)  # as if another user had made it
+    await transport.close()
+    directory.rmdir()
+    await transport.close()
+
+    mock_run.assert_not_called()
+    assert not directory.exists()
 
 
 def test_ssh_exposed_control_directory(tmp_path, monkeypatch, caplog) -> None:

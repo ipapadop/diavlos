@@ -15,6 +15,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session import Session
 from diavlos.transport import LocalTransport
 from diavlos.transport.releasing import release_time_limit
+from tests.processes import end_session
 from tests.unit.fakes import cancelled_during, tmux_data
 from tests.waiting import wait_until
 
@@ -61,8 +62,7 @@ async def session(local_session_root: Path) -> AsyncGenerator[LocalShellSession]
         "bash", stdin=asyncio.subprocess.PIPE, start_new_session=True
     )
     yield session
-    kill = await asyncio.create_subprocess_exec("pkill", "-KILL", "-s", str(session.shell.pid))
-    await kill.wait()
+    end_session(session.shell.pid)
     await session.shell.wait()
 
 
