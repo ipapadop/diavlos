@@ -261,7 +261,10 @@ class TunnelManager(ABC, Generic[_T]):
                     if not tunnel.tunnelled or (healthy and not moved):
                         current[index] = target.in_state(ResourceState.OWNED)
                         continue
-                    # First: a tunnel that couldn't be started again isn't closed.
+                    # First: without the directory, no master could start, so the tunnel stays open.
+                    # If ssh can't connect again, the tunnel is lost. The old master can't stay
+                    # until the new one runs: a crash would leave two for one control path, and a
+                    # release closes only the one that answers.
                     self._require_private_directory(tunnel)
                     # Also if no master answered: one that hangs would keep the socket, and the new
                     # master would run without one, where nothing could close it.
