@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from diavlos.exceptions import SessionTimeoutError, TransportError
+from diavlos.exceptions import (
+    SessionExecutionError,
+    SessionSetupError,
+    SessionTimeoutError,
+    TransportError,
+)
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxRuntime
@@ -395,3 +400,117 @@ async def test_untagged_session_is_spared(
 
     assert await tmux("has-session -t", session_name) == ""
     assert isolated_registry.get_session(session.handle_id) is None
+
+
+async def _session(
+    request: pytest.FixtureRequest, transport: Transport, registry: SessionRegistry
+) -> TmuxSession:
+    """Create a session in a new workspace, with a shell that has started."""
+    session_name, workspace = support.tmux_names(request, transport)
+    await transport.run(f"mkdir -p {workspace}")
+    session = await TmuxSession.create(
+        transport, registry, session_name=session_name, workspace=workspace
+    )
+    await session.exec_cmd("true", timeout=20)
+    return session
+
+
+@pytest.mark.parametrize(
+    "transport_fixture",
+    [
+        pytest.param("local_tmux_transport", marks=pytest.mark.local, id="local"),
+        pytest.param("ssh_tmux_transport", marks=pytest.mark.ssh, id="ssh"),
+    ],
+)
+@pytest.mark.parametrize("busy", [False, True])
+async def test_typed_text_does_not_run(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    *,
+    busy: bool,
+) -> None:
+    """Text that a user typed without Enter is dropped, in a prompt and behind a command."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    session = await _session(request, transport, isolated_registry)
+    pane = f"={session.session_name}:"
+    if busy:
+        await session.run_cmd("sleep 2")
+    await transport.run(f"tmux send-keys -t {pane} -l 'touch typed '")
+    await transport.run(f"tmux send-keys -t {pane} Left Left Left")
+
+    result = await session.exec_cmd("printf mine; (exit 3)", timeout=20)
+
+    assert (result.exit_code, result.stdout) == (3, "mine")
+    await transport.run(f"tmux send-keys -t {pane} -l 'touch typed '")
+    job = await session.start_job("printf job")
+    assert (await job.wait(timeout=20)).stdout == "job"
+    assert (await session.exec_cmd("ls", timeout=20)).stdout == ""
+
+
+@pytest.mark.local
+async def test_work_stays_in_the_original_pane(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """A split, or another window, takes neither commands nor an interrupt."""
+    session = await _session(request, local_tmux_transport, isolated_registry)
+    await session.exec_cmd("original=yes", timeout=20)
+    pane = f"={session.session_name}:"
+    await local_tmux_transport.run(f"tmux split-window -t {pane} -c /")
+    await local_tmux_transport.run(f"tmux new-window -t {pane} -c /")
+
+    result = await session.exec_cmd("echo $original $PWD", timeout=20)
+    original, directory = result.stdout.split()
+    assert original == "yes"
+    assert directory.endswith(session.workspace)  # macOS resolves /tmp to /private/tmp.
+    await session.run_cmd("echo shown-here")
+
+    async def shown() -> bool:
+        return "shown-here" in await session.capture_output()
+
+    await waiting.wait_until(shown, description="output of the original pane")
+    await session.run_cmd("sleep 60")
+    await session.interrupt(timeout=10)
+
+
+@pytest.mark.local
+async def test_closed_original_pane(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other pane keeps the tmux session, but Diavlos doesn't use it."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.2)
+    session = await _session(request, local_tmux_transport, isolated_registry)
+    await local_tmux_transport.run(f"tmux split-window -t ={session.session_name}:")
+
+    with pytest.raises(SessionExecutionError, match="ended"):
+        await session.exec_cmd("exit", timeout=20)
+    with pytest.raises(TransportError, match="original pane"):
+        await session.exec_cmd("true", timeout=20)
+
+    assert await session.runtime_status() is RuntimeStatus.PRESENT
+    await session.terminate()
+    assert isolated_registry.list_sessions() == []
+
+
+@pytest.mark.local
+async def test_missing_workspace(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """The session doesn't start in another directory instead."""
+    session_name, workspace = support.tmux_names(request, local_tmux_transport)
+
+    with pytest.raises(SessionSetupError, match=workspace):
+        await TmuxSession.create(
+            local_tmux_transport, isolated_registry, session_name=session_name, workspace=workspace
+        )
+
+    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    with pytest.raises(TransportError):
+        await local_tmux_transport.run(f"tmux has-session -t ={session_name}")

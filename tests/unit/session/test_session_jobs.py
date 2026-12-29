@@ -30,6 +30,9 @@ class LocalShellSession(TmuxSession):
     async def runtime_status(self) -> RuntimeStatus:
         return RuntimeStatus.PRESENT
 
+    async def _is_alive(self) -> bool:
+        return await self.runtime_status() is RuntimeStatus.PRESENT
+
     async def _send_line(self, line: str) -> None:
         self.lines.append(line)
         if self.held:

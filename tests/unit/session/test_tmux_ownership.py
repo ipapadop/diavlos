@@ -45,7 +45,7 @@ def by_target(target):
         name = target[1:].removesuffix(":")
         return name if name in sessions else None
     for name, session in sessions.items():
-        if session["id"] == target.removesuffix(":"):
+        if target.removesuffix(":") in (session["id"], session["pane"]):
             return name
     return None
 
@@ -71,9 +71,12 @@ for argv in commands:
         name = args[args.index("-s") + 1]
         if name in sessions:
             fail("duplicate session: " + name)
-        sessions[name] = {"id": "$" + str(state["next_id"]), "tag": ""}
+        number = str(state["next_id"])
+        sessions[name] = {"id": "$" + number, "pane": "%" + number, "tag": "", "pane_tag": ""}
         state["next_id"] += 1
         save()
+        if "-P" in args:
+            print(sessions[name]["pane"])
         continue
     name = by_target(target)
     if name is None:
@@ -83,9 +86,7 @@ for argv in commands:
     session = sessions[name]
     if verb == "set-option":
         option, value = args[-2:]
-        if option != "@diavlos-handle":
-            fail("invalid option: " + option)
-        session["tag"] = value
+        session[{"@diavlos-handle": "tag", "@diavlos-pane": "pane_tag"}[option]] = value
         save()
     elif verb == "display-message":
         print(
@@ -94,6 +95,8 @@ for argv in commands:
             .replace("#{session_name}", name)
             .replace("#{@diavlos-handle}", session["tag"])
         )
+    elif verb == "list-panes" and "pane_id" in args[-1]:
+        print(session["pane_tag"], session["pane"], "0")
     else:
         state["acted"].append([verb, session["id"]])
         if verb == "kill-session":
@@ -129,6 +132,8 @@ class FakeTmuxHost(LocalTransport):
         tmux = shlex.quote(str(self.tmux_path))
         await self.run(f"{tmux} new-session -d -s {shlex.quote(name)}")
         if tag:
+            pane = self.state["sessions"][name]["pane"]
+            await self.run(f"{tmux} set-option -t ={shlex.quote(name)}: @diavlos-pane {pane}")
             await self.run(f"{tmux} set-option -t ={shlex.quote(name)}: @diavlos-handle {tag}")
         return self.state["sessions"][name]["id"]
 
@@ -178,7 +183,7 @@ async def test_create_tags_session(host: FakeTmuxHost) -> None:
     """Create tags the session in the command that starts it."""
     registry = SessionRegistry()
 
-    session = await TmuxSession.create(host, registry, session_name="work", workspace="/w")
+    session = await TmuxSession.create(host, registry, session_name="work", workspace="/")
 
     assert host.state["sessions"]["work"]["tag"] == session.handle_id
     assert await session.runtime_status() is RuntimeStatus.PRESENT
@@ -288,7 +293,7 @@ async def test_old_tmux_is_refused(make_host: Callable[[str], FakeTmuxHost], ver
     registry = SessionRegistry()
 
     with pytest.raises(SessionSetupError, match=r"tmux 2\.1 or later"):
-        await TmuxSession.create(host, registry, session_name="work", workspace="/w")
+        await TmuxSession.create(host, registry, session_name="work", workspace="/")
 
     assert host.state["sessions"] == {}
     assert registry.list_sessions(include_incomplete=True) == []
@@ -298,6 +303,6 @@ async def test_old_tmux_is_refused(make_host: Callable[[str], FakeTmuxHost], ver
 async def test_new_tmux_is_accepted(make_host: Callable[[str], FakeTmuxHost], version: str) -> None:
     host = make_host(version)
 
-    session = await TmuxSession.create(host, SessionRegistry(), session_name="work", workspace="/w")
+    session = await TmuxSession.create(host, SessionRegistry(), session_name="work", workspace="/")
 
     assert host.state["sessions"]["work"]["tag"] == session.handle_id

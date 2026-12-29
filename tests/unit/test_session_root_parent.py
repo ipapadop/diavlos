@@ -178,7 +178,7 @@ async def test_tmux_refuses_a_parent_too_long_for_a_terminal(longest: str, too_l
     root = session.session_root
     spool = SpoolPaths(root / "exec" / ("0" * 32), root)
     job = JobPaths(root / "jobs" / ("0" * 32), root)
-    assert max(len(_wrapper_line(spool, spool.scope)), len(launch_line(job))) < 1024
+    assert max(len(_wrapper_line(spool)), len(launch_line(job))) < 1024
     transport.commands.clear()
 
     with pytest.raises(ValueError, match="too long"):

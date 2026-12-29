@@ -147,6 +147,7 @@ async def test_taken_port_does_not_block_session(
     """A session whose forward can't be restored still runs commands, and can remove it."""
     transport = ssh_tmux_transport
     session_name, workspace = support.tmux_names(request, transport)
+    await transport.run(f"mkdir -p {workspace}")
     session = await SessionFactory().create(
         SessionType.TMUX,
         transport,
@@ -194,6 +195,7 @@ async def test_tunnel_without_its_socket_is_closed(
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_directory))
     transport = ssh_tmux_transport
     session_name, workspace = support.tmux_names(request, transport)
+    await transport.run(f"mkdir -p {workspace}")
     with socket.create_server(("127.0.0.1", 0)) as service:
         session = await SessionFactory().create(
             SessionType.TMUX,

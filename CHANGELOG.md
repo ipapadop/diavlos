@@ -54,9 +54,20 @@ All notable changes to this project are documented in this file. The format is b
 - A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.
 - A Docker host without `ss` can have reverse forwards if it has `netstat`.
 - SSH control sockets are in `/tmp` if the path of the temporary directory is too long for them.
+- Creation of a tmux session fails if its workspace does not exist or cannot be entered. Before, the
+  session started in the home directory without a warning.
+- A tmux session that an earlier version created, and that still runs, takes no more commands,
+  because it does not name its first pane. To go on with it, run
+  `tmux set-option -t =NAME: @diavlos-pane "$(tmux display-message -p -t =NAME: '#{pane_id}')"` on its
+  host while its original pane is active.
 
 ### Fixed
 
+- `exec_cmd()`, `run_cmd()`, and `start_job()` in a tmux session no longer run text that a user has
+  typed without Enter. They delete it. Before, `exec_cmd()` could run that text in place of the
+  command and return its exit code. It now raises `SessionExecutionError` if the command did not run.
+- A tmux session uses only its first pane. Before, commands went to the active pane, which has another
+  directory and other variables after a user splits the window.
 - A look at a job keeps the host from deleting its files from `/tmp`. If they are deleted, `cancel()`
   raises `SessionExecutionError`. Before, it could report success for a job that kept running.
 - An `SSHTransport` makes its directory for control sockets again if the host deleted it. Before,

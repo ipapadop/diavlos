@@ -30,6 +30,7 @@ from diavlos.session.spool import (
 )
 from diavlos.session_root import session_root_path
 from diavlos.transport import LocalTransport, Transport
+from tests.unit.fakes import SHELLS
 
 SENTINEL_PATTERN = re.compile(r"__DIAVLOS_EXEC_[0-9a-f]{32}__")
 
@@ -125,11 +126,11 @@ async def test_sends_one_line() -> None:
     line = transport.lines[0]
     assert "\n" not in line
     assert line.startswith(" . /tmp/diavlos-session-handle/exec/")
-    directory = line.removeprefix(" . ").split("/cmd", 1)[0]
+    directory = line.removeprefix(" . ").split("/scope", 1)[0]
     assert line == (
-        f" . {directory}/cmd < /dev/null >| {directory}/out 2>| {directory}/err; "
+        f" . {directory}/scope < /dev/null >| {directory}/out 2>| {directory}/err; "
         f"printf '%s' $? >| {directory}/rc.part; "
-        f"mv -- {directory}/rc.part {directory}/rc"
+        f"mv -- {directory}/rc.part {directory}/rc; : "
     )
 
 
@@ -226,7 +227,9 @@ async def test_unreadable_file_keeps_spool(local_session_root, name: str) -> Non
         await run_spooled(LocalTransport(), send, session_root=_root(), command="printf ok")
 
     (directory,) = spool.iterdir()
-    assert {path.name for path in directory.iterdir()} == {"cmd", "out", "err", "rc"}
+    assert {path.name for path in directory.iterdir()} == {
+        *("cmd", "scope", "started", "out", "err", "rc")
+    }
 
 
 async def test_timeout_keeps_spool() -> None:
@@ -527,11 +530,12 @@ async def test_spool_is_private(local_session_root, monkeypatch) -> None:
     )
 
     assert (result.exit_code, result.stdout, result.stderr) == (0, "secret", "e")
+    names = ("cmd", "scope", "started", "out", "err", "rc")
     assert modes == {
         ".": 0o700,
         "exec": 0o700,
         f"exec/{token.name}": 0o700,
-        **{f"exec/{token.name}/{name}": 0o600 for name in ("cmd", "out", "err", "rc")},
+        **{f"exec/{token.name}/{name}": 0o600 for name in names},
     }
 
 
@@ -573,6 +577,38 @@ async def test_symlinked_root_is_refused(local_session_root) -> None:
 
     assert lines == []
     assert list(target.iterdir()) == []
+
+
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("typed", ["true", "false", "echo a &&"])
+async def test_result_of_other_text_is_refused(shell: str, typed: str) -> None:
+    """Text before the line, which a terminal could not clear, runs in place of the command."""
+
+    async def send(line: str) -> None:
+        subprocess.run([shell, "-c", f"{typed}{line}"], check=True)
+
+    running = run_spooled(LocalTransport(), send, session_root=_root(), command="printf mine")
+    if typed.endswith("&&"):
+        assert (await running).stdout == "mine"
+        return
+    with pytest.raises(SessionExecutionError, match="did not run: printf mine"):
+        await running
+
+
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize("shell", SHELLS)
+async def test_words_after_the_line_are_ignored(shell: str) -> None:
+    """The vi mode of a shell keeps what is after the cursor."""
+
+    async def send(line: str) -> None:
+        subprocess.run([shell, "-c", f"{line}rest of it"], check=True)
+
+    result = await run_spooled(
+        LocalTransport(), send, session_root=_root(), command="exit_code() { return 4; }; exit_code"
+    )
+
+    assert result.exit_code == 4
 
 
 @pytest.mark.usefixtures("permissive_umask")

@@ -25,7 +25,7 @@ go before `COMMAND`:
 
 | Command | Arguments | Options | Effect |
 |---|---|---|---|
-| `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files) | Creates a tmux session that starts in `WORKSPACE`, and prints its handle |
+| `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files) | Creates a tmux session that starts in `WORKSPACE`, which must exist, and prints its handle |
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
 | `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
 | `list` | | `--json` | Lists the sessions with their status, time of creation, and [label](#labels). `--json` prints JSON |

@@ -7,7 +7,8 @@ same way:
 
 1. Diavlos writes the command text to a script file in a spool directory of its own.
 2. The session shell sources that script with its output redirected into the directory, and with
-   an empty input.
+   an empty input. A second script does the sourcing, and first notes that it runs: an exit code
+   without that note belongs to something else, such as text that already waited at the prompt.
 3. The caller polls for the exit-code file, which the wrapper line writes last.
 
 Sourcing rather than executing the script keeps the command in the session's own shell, so
@@ -44,6 +45,9 @@ Module scope because the tests patch it to drive the liveness path without waiti
 
 INTERRUPTED = "interrupted"
 """What stands in place of the exit code of a command that an interrupt dropped."""
+
+_NOT_RUN = "not-run"
+"""What follows the exit code if the command never started."""
 
 MINIMUM_CALL_SECONDS = 5.0
 """Time that a call to the host gets, even if less of the caller's timeout is left.
@@ -90,12 +94,21 @@ class SpoolPaths:
 
     @property
     def scope(self) -> str:
-        """The file holding the subshell that sources the script, if the command has a scope.
+        """The file holding what sources the script, in a subshell if the command has a scope.
 
         Returns:
             The scope path.
         """
         return str(self.directory / "scope")
+
+    @property
+    def started(self) -> str:
+        """The file that is empty until the command starts.
+
+        Returns:
+            The path of the file.
+        """
+        return str(self.directory / "started")
 
     @property
     def stdout(self) -> str:
@@ -134,27 +147,27 @@ class SpoolPaths:
         return str(self.directory / "rc.part")
 
 
-def _wrapper_line(paths: SpoolPaths, script: str) -> str:
-    """Render the line that sources a script and records its exit code.
+def _wrapper_line(paths: SpoolPaths) -> str:
+    """Render the line that sources the command and records its exit code.
 
     The exit code is written to a temporary name and moved into place, so a poller
     that reads the file never sees a half-written code. The redirections use `>|`
     because the spool files already exist, and a shell with `noclobber` set refuses
     `>` onto an existing file. The line starts with a space, which keeps it out of the history of
-    a shell that ignores such lines, as bash does with `HISTCONTROL=ignorespace`.
+    a shell that ignores such lines, as bash does with `HISTCONTROL=ignorespace`. The `:` at its end
+    takes words that a terminal could not clear after the cursor as its arguments.
 
     Args:
         paths: The spool files of the command.
-        script: The spool file to source.
 
     Returns:
         The shell line.
     """
     return (
-        f" . {shlex.quote(script)} < /dev/null "
+        f" . {shlex.quote(paths.scope)} < /dev/null "
         f">| {shlex.quote(paths.stdout)} 2>| {shlex.quote(paths.stderr)}; "
         f"printf '%s' $? >| {shlex.quote(paths.partial_exit_code)}; "
-        f"mv -- {shlex.quote(paths.partial_exit_code)} {shlex.quote(paths.exit_code)}"
+        f"mv -- {shlex.quote(paths.partial_exit_code)} {shlex.quote(paths.exit_code)}; : "
     )
 
 
@@ -199,8 +212,8 @@ async def run_spooled(
         SessionTimeoutError: If the command doesn't finish, or the host doesn't answer, before
             `timeout` elapses. It keeps running, unless the session didn't take it in that time,
             and its spool directory is left for `terminate()` to sweep.
-        SessionExecutionError: If the session ends before reporting, or if the recorded exit code
-            can't be read as an integer.
+        SessionExecutionError: If the session ends before reporting, runs something else in place of
+            the command, or records an exit code that can't be read as an integer.
         TransportError: If the spool can't be written, or the result can't be read in full. Output
             that wasn't read is left in the spool directory.
     """
@@ -208,7 +221,8 @@ async def run_spooled(
     paths = SpoolPaths(session_root / SPOOL_DIRECTORY / token, session_root)
     sentinel = f"__DIAVLOS_EXEC_{token}__"
 
-    scope = scope_script(paths.script, cwd, env)
+    source = scope_script(paths.script, cwd, env) or f". {shlex.quote(paths.script)}"
+    scope = f"printf 1 >| {shlex.quote(paths.started)}\n{source}"
 
     # Started before the guard, because waiting to enter it counts against the timeout.
     deadline = None if timeout is None else time.monotonic() + timeout
@@ -225,7 +239,7 @@ async def run_spooled(
             )
             raise SessionTimeoutError(msg) from None
     # Outside the guard, because a write to a dtach FIFO can block.
-    line = _wrapper_line(paths, paths.script if scope is None else paths.scope)
+    line = _wrapper_line(paths)
     await send_in_time(
         send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
     )
@@ -483,22 +497,20 @@ def scope_script(script: str, cwd: str | None, env: Mapping[str, str] | None) ->
     return "\n".join(["(", *setup, f". {shlex.quote(script)}", ")"])
 
 
-def _write_script_command(paths: SpoolPaths, command: str, scope: str | None, token: str) -> str:
-    """Build the command creating the spool directory and the script to source.
+def _write_script_command(paths: SpoolPaths, command: str, scope: str, token: str) -> str:
+    """Build the command creating the spool directory and the scripts.
 
     Args:
         paths: The spool files for this command.
         command: The command text to store.
-        scope: The text of the scope script, or `None` if the command has none.
+        scope: The text of the script that sources the command.
         token: The per-command token the heredoc delimiter is derived from.
 
     Returns:
         The shell command creating the spool directory and scripts.
     """
-    scripts = {paths.script: command}
-    if scope is not None:
-        scripts[paths.scope] = scope
-    outputs = (paths.stdout, paths.stderr, paths.partial_exit_code)
+    scripts = {paths.script: command, paths.scope: scope}
+    outputs = (paths.started, paths.stdout, paths.stderr, paths.partial_exit_code)
     return write_files_command(paths.directory, paths.root, outputs, scripts, token)
 
 
@@ -556,13 +568,15 @@ async def _collect(
         The result, or `None` if the command is still running.
 
     Raises:
-        SessionExecutionError: If the recorded exit code can't be read as an integer.
+        SessionExecutionError: If the command was interrupted or never started, or the recorded exit
+            code can't be read as an integer.
         TransportError: If any of the three files can't be read in full; the directory is kept.
     """
     quoted_sentinel = shlex.quote(sentinel)
     collect_command = (
         f"if [ -f {shlex.quote(paths.exit_code)} ]; then "
         f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
+        f"{{ [ -s {shlex.quote(paths.started)} ] || printf ' %s' {_NOT_RUN}; }} && "
         f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stdout)} && "
         f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stderr)} "
         f"&& {{ rm -rf -- {shlex.quote(str(paths.directory))} 2>/dev/null || :; }}; fi"
@@ -572,10 +586,17 @@ async def _collect(
         return None
 
     _, raw_exit_code, stdout, stderr = output.split(sentinel, 3)
-    if raw_exit_code.strip() == INTERRUPTED:
+    recorded, not_run, _ = raw_exit_code.partition(_NOT_RUN)
+    if recorded.strip() == INTERRUPTED:
         msg = (
             "The session was interrupted before it reported the outcome of the command, "
             f"which may not have run at all: {command}"
+        )
+        raise SessionExecutionError(msg)
+    if not_run:
+        msg = (
+            "The session ran something else in place of the command, such as text that waited at "
+            f"its prompt. The command did not run: {command}"
         )
         raise SessionExecutionError(msg)
     try:

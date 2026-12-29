@@ -262,6 +262,16 @@ is empty, because the shell reads its next line from the same terminal. The comm
 session's own shell, or in a subshell if the call gives `cwd` or `env`. See [Running
 commands](sessions.md#running-commands).
 
+The terminal of a tmux session is shared with the people who attach to it. Two rules keep a command
+and its result together:
+
+- **One pane.** The creation records the ID of the first pane in the user option `@diavlos-pane` of
+  the tmux session. Commands, interrupts, and output use only that pane. If the option is missing or
+  the pane is closed, they fail, because the shell of another pane has another state.
+- **Proof of the start.** Diavlos deletes what waits on the input line, but cannot do so in every
+  state of a shell. The script that sources the command therefore first writes the file `started`. An
+  exit code without it belongs to something else, and `exec_cmd()` raises an error.
+
 ### Interrupts in tmux and dtach
 
 `SpooledSession.interrupt()` frees a shell that a command keeps busy. The rules are:

@@ -231,7 +231,7 @@ def launch_line(paths: JobPaths) -> str:
     `cancel_command`. It is tried in a subshell first, because without a terminal it ends a zsh that
     runs it. The check of the file keeps `.` from ending a shell such as dash if the job was removed
     before the line ran. The leading space keeps the line out of the history of a shell that
-    ignores such lines.
+    ignores such lines. The `:` at the end takes words that a terminal could not clear.
 
     Args:
         paths: The files of the job.
@@ -241,7 +241,7 @@ def launch_line(paths: JobPaths) -> str:
     """
     run = shlex.quote(paths.run)
     monitor = "( set -m ) 2>/dev/null && set -m 2>/dev/null"
-    return f" [ ! -f {run} ] || ( {monitor}; ( . {run} ) & )"
+    return f" [ ! -f {run} ] || ( {monitor}; ( . {run} ) & ); : "
 
 
 def probe_command(paths: JobPaths) -> str:
