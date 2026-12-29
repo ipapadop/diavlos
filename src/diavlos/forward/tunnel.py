@@ -228,7 +228,9 @@ class TunnelManager(ABC, Generic[_T]):
         master starts, and a master to a stale endpoint still answers a health check.
 
         One tunnel that can't be restarted doesn't keep the others from it. It stays recorded,
-        but no longer as owned, so the next call tries again and `remove` can drop it.
+        so the next call tries again and `remove` can drop it. It is no longer recorded owned,
+        unless its master still runs to an endpoint that isn't known to have moved: one failed
+        check must not have the next call close a tunnel that works.
 
         Args:
             retarget: A function that returns a recorded tunnel pointed at its current endpoint, or
@@ -248,6 +250,7 @@ class TunnelManager(ABC, Generic[_T]):
             healths = await self.health_all(current)
             failed: list[tuple[int, Exception]] = []
             for index, (tunnel, health) in enumerate(zip(list(current), healths, strict=True)):
+                moved = False
                 try:
                     target = tunnel if retarget is None else retarget(tunnel)
                     moved = self._endpoint(target) != self._endpoint(tunnel)
@@ -264,7 +267,8 @@ class TunnelManager(ABC, Generic[_T]):
                     self._persist(current)
                     opened = await self._open(current[index])
                 except Exception as exc:
-                    current[index] = current[index].in_state(ResourceState.ACQUIRING)
+                    if moved or not self._still_runs(tunnel, health):
+                        current[index] = current[index].in_state(ResourceState.ACQUIRING)
                     failed.append((tunnel.local_port, exc))
                     continue
                 # Saved with the next change: until then the record only causes another restart.
@@ -642,6 +646,19 @@ class TunnelManager(ABC, Generic[_T]):
                 Path(path).unlink(missing_ok=True)  # noqa: ASYNC240
             return
         await self._run_ssh(self._control_command(tunnel, "exit"))
+
+    def _still_runs(self, tunnel: _T, health: ForwardHealth) -> bool:
+        """Return whether a tunnel's master runs, although ssh may have failed to check it.
+
+        Args:
+            tunnel: The tunnel, whose control socket is inspected.
+            health: The health that ssh reported.
+        """
+        path = tunnel.control_path
+        try:
+            return health is ForwardHealth.HEALTHY or (_own_socket_at(path) and _answers(path))
+        except ForwardConfigurationError:
+            return False
 
     async def _run_ssh(self, command: str) -> str:
         """Run one `ssh` command on the caller's machine for a limited time.

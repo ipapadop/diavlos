@@ -91,10 +91,9 @@ the host. It carries only the forward that Diavlos adds through its control sock
 A forward holds no state, so a session rebuilt from the registry restarts each forward whose tunnel
 is gone. If one cannot be restarted, for example because another program uses its local port, the
 session is rebuilt without it. Diavlos logs a warning, and the `state` of that forward is no longer
-`owned`. The next rebuild tries again. `remove_forward()` or `remove_reverse_forward()` drops it. To
-get the error, call `reconcile_forwards()` or `reconcile_reverse_forwards()`. Both try every forward
-before they raise `ForwardSetupError`. If the container of a Docker session cannot be inspected, they
-raise it at once, and the states do not change.
+`owned`, unless its tunnel still runs. The next rebuild tries again. `remove_forward()` or
+`remove_reverse_forward()` drops it. To get the error, call `reconcile_forwards()` or
+`reconcile_reverse_forwards()`. Both try every forward before they raise `ForwardSetupError`.
 
 Each `ssh` command that opens, checks, or closes a tunnel is stopped after 60 seconds. The limits of
 the `SSHTransport` do not apply to it. A `ConnectTimeout` in your ssh_config does. An open tunnel has

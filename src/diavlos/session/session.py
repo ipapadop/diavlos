@@ -407,8 +407,7 @@ class Session(ABC):
 
         Raises:
             ForwardConfigurationError: If the recorded forwards are malformed.
-            ForwardSetupError: If a forward can't be restarted. The others are restarted first,
-                unless the backend can't be asked where its ports are.
+            ForwardSetupError: If a forward can't be restarted. The others are restarted first.
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():
@@ -435,7 +434,7 @@ class Session(ABC):
         Raises:
             ForwardConfigurationError: If the recorded reverse forwards are malformed.
             ForwardSetupError: If a reverse forward can't be restarted. The others are restarted
-                first, unless the backend can't be asked where it reaches its host.
+                first.
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():

@@ -41,6 +41,8 @@ All notable changes to this project are documented in this file. The format is b
   one. See [Tunnels, rebuilds, and release](docs/forwards.md#tunnels-rebuilds-and-release).
 - Each `ssh` command of a forward now ends after 60 seconds, so that a host that stopped answering
   does not hold the lock of the session or the registry.
+- A cancelled call that has a time limit now returns only after the process that it waited for has
+  ended.
 - `diavlos-cli` no longer reports an error if a program such as `head` closes its output early. It
   exits with 141.
 - A local Docker session that declares several forwards of one container port now publishes all of

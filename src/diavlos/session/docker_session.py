@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, closing
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Self, cast
+from typing import Any, NoReturn, Self, cast
 
 import docker
 from docker.utils import socket as docker_socket
@@ -497,14 +497,16 @@ class DockerSession(Session):
         new host ports, while a tunnel to the old target still looks healthy.
 
         Returns:
-            The function, or `None` if no forward has a tunnel.
-
-        Raises:
-            ForwardSetupError: If the container can't be inspected.
+            The function, or `None` if no forward has a tunnel. It raises if the container can't
+            be inspected, so that the tunnels are still checked.
         """
         if not any(forward.tunnelled for forward in self.forwards):
             return None
-        return partial(self._current_target, retarget=await self._network.retarget())
+        try:
+            retarget = await self._network.retarget()
+        except ForwardSetupError as exc:
+            return partial(_refuse_to_retarget, reason=str(exc))
+        return partial(self._current_target, retarget=retarget)
 
     async def _reverse_forward_retarget(
         self,
@@ -512,14 +514,15 @@ class DockerSession(Session):
         """Return how to make a reverse forward listen on the container's current gateway.
 
         Returns:
-            The function, or `None` if no reverse forward has a tunnel.
-
-        Raises:
-            ForwardSetupError: If the container can't be inspected or has no gateway.
+            The function, or `None` if no reverse forward has a tunnel. It raises if the container
+            can't be inspected or has no gateway, so that the tunnels are still checked.
         """
         if not any(forward.tunnelled for forward in self.reverse_forwards):
             return None
-        return await self._network.reverse_retarget()
+        try:
+            return await self._network.reverse_retarget()
+        except ForwardSetupError as exc:
+            return partial(_refuse_to_retarget, reason=str(exc))
 
     async def _bind_late_reverse_forwards(
         self, forwards: list[ResolvedReverseForward]
@@ -930,6 +933,20 @@ class DockerSession(Session):
         """
         result = await self.exec_cmd(self._HOME_COMMAND)
         return result.stdout.strip() if result.ok else ""
+
+
+def _refuse_to_retarget(
+    _tunnel: ResolvedForward | ResolvedReverseForward, *, reason: str
+) -> NoReturn:
+    """Stand in for a retarget function of a container that can't be asked.
+
+    Args:
+        reason: Why it can't be asked.
+
+    Raises:
+        ForwardSetupError: Always.
+    """
+    raise ForwardSetupError(reason)
 
 
 def _running_file(staging: PurePosixPath) -> str:

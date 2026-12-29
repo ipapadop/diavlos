@@ -1518,6 +1518,24 @@ async def test_reconcile_refuses_bound_mount() -> None:
     manager.reconcile.assert_not_called()
 
 
+async def test_rebuild_reports_dead_tunnel_of_uninspected_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tunnel that is gone isn't recorded open because its container can't be asked."""
+    monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", MasterRunner)
+    session = _active_docker()
+    session.registry.update_session_data(
+        "h", {"forwards": [_tunnelled("127.0.0.1", 49153).to_dict()]}
+    )
+    session.docker_client.containers.get.side_effect = OSError("daemon gone")
+
+    with pytest.raises(ForwardSetupError, match="local port 9001") as raised:
+        await session.reconcile_forwards()
+
+    assert "Could not inspect container" in str(raised.value.__cause__)
+    assert session.forwards[0].state is ResourceState.ACQUIRING
+
+
 async def test_reconcile_stopped_container(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

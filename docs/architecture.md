@@ -508,7 +508,7 @@ See [Command line](cli.md).
 - `call_in_thread` runs a blocking call in a daemon thread of its own.
 - `settled` awaits work to its end, for a while even when its caller is cancelled.
 - `was_abandoned` reports whether a step that `settled` gave up may still take effect.
-- `within` limits a wait.
+- `within` limits a wait. It returns only after what it waited for has ended.
 
 ### Forwards: `src/diavlos/forward/`
 

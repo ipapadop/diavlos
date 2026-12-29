@@ -928,9 +928,10 @@ async def test_reconcile_restores_the_others() -> None:
     assert [forward.local_port for forward in await manager.remove(9001)] == [9002, 9003]
 
 
-async def test_reconcile_without_an_endpoint() -> None:
-    """A tunnel whose endpoint is unknown isn't reopened to the recorded one."""
-    runner = FakeRunner()
+@pytest.mark.parametrize(("alive", "state"), [(True, "owned"), (False, "acquiring")])
+async def test_reconcile_without_an_endpoint(*, alive: bool, state: str) -> None:
+    """A tunnel whose endpoint is unknown is left as it is, and one that is gone isn't open."""
+    runner = FakeRunner(alive=alive)
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
     manager = _manager(registry=registry, runner=runner)
@@ -942,8 +943,8 @@ async def test_reconcile_without_an_endpoint() -> None:
     with pytest.raises(ForwardSetupError, match="Could not restore"):
         await manager.reconcile(retarget)
 
-    assert runner.opened == []
-    assert manager.items[0].state is ResourceState.ACQUIRING
+    assert len(runner.commands) == 1
+    assert manager.items[0].state.value == state
 
 
 @pytest.mark.parametrize("hanging", [" -M ", "-O forward"])
@@ -981,13 +982,19 @@ async def test_hanging_master_is_not_replaced(
     registry = tmux_registry()
     _record(registry, replace(_forward(9001, state=ResourceState.OWNED), control_path=str(path)))
     runner = FakeRunner(alive=False)
+    manager = _manager(registry=registry, runner=runner)
 
     with socket.socket(socket.AF_UNIX) as listener:
         monkeypatch.chdir(directory)  # The full path can be too long for a socket.
         listener.bind(path.name)
         listener.listen()
         with pytest.raises(ForwardSetupError, match="Could not restore"):
-            await _manager(registry=registry, runner=runner).reconcile()
+            await manager.reconcile()
 
     # Checked once, because each check of a hanging master takes the whole time limit.
     assert [command.split(" -O ")[1] for command in runner.commands] == ["check -- user@host"]
+
+    # The check can fail once for a tunnel that works, so the next one must not close it.
+    runner.alive = True
+    await manager.reconcile()
+    assert not any("-O exit" in command or " -M " in command for command in runner.commands)

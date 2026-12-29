@@ -210,7 +210,7 @@ class Diavlos:
             runtime is gone, the remaining resources are released and the record is deleted before
             `None` is returned. A record whose handle isn't a safe path component, or whose data
             can't be used, is logged and ignored. So is a forward that can't be restored; its
-            `state` is then no longer `owned`.
+            `state` is then no longer `owned`, unless its tunnel still runs.
 
         Raises:
             SessionHostError: If the session is on another host.

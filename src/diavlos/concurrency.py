@@ -203,7 +203,8 @@ async def within(awaitable: Awaitable[_T], timeout: float | None) -> _T:
     Python before 3.11.3 too, as a rollback after a cancellation is.
 
     Args:
-        awaitable: The awaitable to wait for. It is cancelled if it doesn't end in time.
+        awaitable: The awaitable to wait for. If it doesn't end in time, or this call is
+            cancelled, it is cancelled, and this call waits for its end.
         timeout: The number of seconds to wait, or `None` to wait indefinitely.
 
     Returns:
@@ -217,13 +218,22 @@ async def within(awaitable: Awaitable[_T], timeout: float | None) -> _T:
     try:
         done, _ = await asyncio.wait([task], timeout=timeout)
     except asyncio.CancelledError:
-        task.cancel()
+        await _end(task)
         raise
     if not done:
-        task.cancel()
-        await asyncio.wait([task])
-        if not task.cancelled():
-            # Asked for, so that the loop doesn't report a failure as lost, with its traceback.
-            task.exception()
+        await _end(task)
         raise TimeoutError
     return task.result()
+
+
+async def _end(task: asyncio.Future[Any]) -> None:
+    """Cancel a task and wait for its end, so that nothing it runs outlives its caller.
+
+    Args:
+        task: The task.
+    """
+    task.cancel()
+    await asyncio.wait([task])
+    if not task.cancelled():
+        # Asked for, so that the loop doesn't report a failure as lost, with its traceback.
+        task.exception()
