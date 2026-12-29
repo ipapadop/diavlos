@@ -267,7 +267,7 @@ class TunnelManager(ABC, Generic[_T]):
                     # release closes only the one that answers.
                     self._require_private_directory(tunnel)
                     # Also if no master answered: one that hangs would keep the socket, and the new
-                    # master would run without one, where nothing could close it.
+                    # master would run without one, where ssh couldn't close it.
                     await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
                     # A master that starts but never gets its forwarding must not stay
                     # recorded owned, or the next reconcile trusts it.
@@ -668,7 +668,7 @@ class TunnelManager(ABC, Generic[_T]):
         present = _own_socket_at(path)
         if absent or await self._health_of(tunnel) is ForwardHealth.ABSENT:
             if present and _answers(path):
-                # Without its socket, nothing could close the master any more.
+                # Its socket stays: without it, ssh could never ask the master to exit.
                 msg = f"The SSH master at {path!r} still runs, but ssh can't check it"
                 raise TransportError(msg)
             # Nothing listens there, but a master that lost its socket may still run.

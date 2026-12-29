@@ -49,9 +49,8 @@ On macOS, only root can read the start of another user's process by the clock th
 only such processes are left of a session, as from `sudo`, a retry of its cleanup fails until they
 end.
 
-To close a forward whose control socket is gone, the caller reads the arguments of its own
-processes. It needs no program for that on Linux with `/proc` or on macOS. See [Tunnels, rebuilds,
-and release](forwards.md#tunnels-rebuilds-and-release).
+On Linux, the caller also needs `/proc`, to close a forward [whose control socket is
+gone](forwards.md#tunnels-rebuilds-and-release).
 
 ### macOS session hosts
 
