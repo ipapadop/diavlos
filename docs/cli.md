@@ -180,9 +180,10 @@ A forward stays open after the command exits, until you remove it or end the ses
 daemon, because each tunnel is an SSH process of its own. If a tunnel is gone, for example after a
 restart of this machine, the next command that uses the session opens it again on the same port.
 
-If another program has taken that local port, the tunnel cannot open. Every command that uses the
-session then fails with `Could not restore the forward of local port ...`, and `remove-forward`
-fails too. Stop the other program, or end the session.
+If the tunnel cannot open, for example because another program has taken that local port, the
+session still works. Each command then prints the warning `Could not restore the forward of local
+port ...`, and tries again. `forwards` shows `no` for it under `OPEN`. Stop the other program, or
+remove the forward.
 
 Not every session can take a forward:
 

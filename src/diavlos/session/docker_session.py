@@ -502,10 +502,11 @@ class DockerSession(Session):
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():
-            if any(forward.tunnelled for forward in self.forwards):
-                retarget = await self._network.retarget()
-                await self._forward_manager.redirect(lambda f: self._current_target(f, retarget))
-            await super().reconcile_forwards()
+            if not any(forward.tunnelled for forward in self.forwards):
+                await super().reconcile_forwards()
+                return
+            retarget = await self._network.retarget()
+            await self._forward_manager.reconcile(lambda f: self._current_target(f, retarget))
 
     async def reconcile_reverse_forwards(self) -> None:
         """Move each reverse forward whose container gateway changed, then restart any gone.
@@ -516,9 +517,11 @@ class DockerSession(Session):
             SessionStateError: If the session isn't active.
         """
         async with self._while_active():
-            if any(forward.tunnelled for forward in self.reverse_forwards):
-                await self._reverse_forward_manager.redirect(await self._network.reverse_retarget())
-            await super().reconcile_reverse_forwards()
+            if not any(forward.tunnelled for forward in self.reverse_forwards):
+                await super().reconcile_reverse_forwards()
+                return
+            retarget = await self._network.reverse_retarget()
+            await self._reverse_forward_manager.reconcile(retarget)
 
     async def _bind_late_reverse_forwards(
         self, forwards: list[ResolvedReverseForward]

@@ -146,7 +146,7 @@ class ForwardManager(TunnelManager[ResolvedForward]):
         """
         target_host, target_port = tunnel.target
         binding = f"127.0.0.1:{tunnel.local_port}:{binding_address(target_host)}:{target_port}"
-        await self.runner.run(self._control_command(tunnel, "forward", "-L", binding))
+        await self._run_ssh(self._control_command(tunnel, "forward", "-L", binding))
         return tunnel
 
     def _endpoint(self, tunnel: ResolvedForward) -> object:

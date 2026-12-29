@@ -7,11 +7,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from diavlos import ForwardSpec, MountSpec, SSHFSConfig, TmuxSession
+from diavlos import ForwardSpec, MountSpec, ReverseForwardSpec, SSHFSConfig, TmuxSession
 from diavlos.exceptions import (
     ForwardConfigurationError,
+    ForwardSetupError,
     MountConfigurationError,
     SessionStateError,
+    TransportError,
 )
 from diavlos.mount import MountHealth, ResolvedMount
 from diavlos.registry import SessionRecordState, SessionRegistry
@@ -227,6 +229,43 @@ async def test_stale_reconcile_keeps_forward(
 
     assert [r["local_port"] for r in _recorded(registry, "forwards")] == [9001, 9002]
     assert [forward.local_port for forward in stale.forwards] == [9001, 9002]
+
+
+async def test_rebuild_with_a_broken_forward(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Otherwise only a termination could end a forward whose local port was taken."""
+
+    class TakenPort(RecordingRunner):
+        """The master of local port 9001 is gone, and another program has the port."""
+
+        async def run(self, command: str) -> str:
+            await super().run(command)
+            if "fwd-h-9001 -O" in command and "-O exit" not in command:
+                msg = "secret"
+                raise TransportError(msg)
+            return ""
+
+    registry = SessionRegistry()
+    monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", RecordingRunner)
+    session = _session(registry)
+    await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
+    await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883, remote_port=4000)])
+    monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", TakenPort)
+
+    rebuilt = await TmuxSession.from_registry_data(
+        registry.get_session("h")["data"], _transport(), registry
+    )
+
+    assert [forward.state.value for forward in rebuilt.forwards] == ["acquiring"]
+    assert [forward.state.value for forward in rebuilt.reverse_forwards] == ["owned"]
+    assert caplog.messages == [
+        "Session 'h': Could not restore the forward of local port 9001: TransportError"
+    ]
+    with pytest.raises(ForwardSetupError, match="Could not restore"):
+        await rebuilt.reconcile_forwards()
+    await rebuilt.remove_forward(9001)
+    assert rebuilt.forwards == []
 
 
 async def test_stale_terminate_releases_all(

@@ -185,7 +185,7 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
             f"{binding_address(spec.local_host)}:{spec.local_port}"
         )
         # Asked for port 0, the master prints the port the session's host chose.
-        reported = await self.runner.run(self._control_command(tunnel, "forward", "-R", binding))
+        reported = await self._run_ssh(self._control_command(tunnel, "forward", "-R", binding))
         remote_port = tunnel.remote_port
         if remote_port is None:
             try:

@@ -13,8 +13,9 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli push` and `pull`, which copy files and directories to and from a session. See
   [File copies](docs/cli.md#file-copies).
 - `diavlos-cli forward`, `reverse-forward`, `forwards`, `remove-forward`, and
-  `remove-reverse-forward`, which manage the forwards of a session. A forward stays open after the
-  command exits. See [Port forwards](docs/cli.md#port-forwards).
+  `remove-reverse-forward`, which manage the forwards of a session. `forwards` shows whether each
+  one is open. A forward stays open after the command exits. See
+  [Port forwards](docs/cli.md#port-forwards).
 - `diavlos-cli create docker --forward`, which declares a port forward. A Docker session on the
   local machine takes forwards only at creation.
 - `Session.interrupt()` and `diavlos-cli interrupt`, which stop the command that keeps a tmux or
@@ -35,6 +36,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A forward that cannot be restored no longer blocks its session. `get_session()` logs a warning
+  instead of raising `ForwardSetupError`, restores the other forwards, and lets you remove the broken
+  one. See [Tunnels, rebuilds, and release](docs/forwards.md#tunnels-rebuilds-and-release).
+- Each `ssh` command of a forward now ends after 60 seconds, so that a host that stopped answering
+  does not hold the lock of the session or the registry.
 - `diavlos-cli` no longer reports an error if a program such as `head` closes its output early. It
   exits with 141.
 - A local Docker session that declares several forwards of one container port now publishes all of

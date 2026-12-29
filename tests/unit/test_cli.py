@@ -1000,7 +1000,7 @@ def test_forwards_lists_both_directions(
 ) -> None:
     session.forwards = [
         # The tunnel to a container connects elsewhere than the port that was asked for.
-        ResolvedForward(ForwardSpec(remote_port=80), 8080, connect_host="172.17.0.2")
+        ResolvedForward(ForwardSpec(remote_port=80), 8080, state="owned", connect_host="172.17.0.2")
     ]
     session.reverse_forwards = [
         ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 4000, remote_host="172.17.0.1")
@@ -1008,9 +1008,9 @@ def test_forwards_lists_both_directions(
 
     assert _run(file, "forwards", "h") == 0
     assert [line.split() for line in capsys.readouterr().out.splitlines()] == [
-        ["TYPE", "LOCAL", "REMOTE"],
-        ["forward", "127.0.0.1:8080", "127.0.0.1:80"],
-        ["reverse", "127.0.0.1:1883", "172.17.0.1:4000"],
+        ["TYPE", "OPEN", "LOCAL", "REMOTE"],
+        ["forward", "yes", "127.0.0.1:8080", "127.0.0.1:80"],
+        ["reverse", "no", "127.0.0.1:1883", "172.17.0.1:4000"],
     ]
 
     assert _run(file, "forwards", "--json", "h") == 0
@@ -1020,6 +1020,7 @@ def test_forwards_lists_both_directions(
         "local_port": 1883,
         "remote_host": "172.17.0.1",
         "remote_port": 4000,
+        "open": False,
     }
 
 

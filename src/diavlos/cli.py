@@ -942,6 +942,7 @@ async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
                 "local_port": item.local_port,
                 "remote_host": item.spec.target_host,
                 "remote_port": item.spec.remote_port,
+                "open": item.state == "owned",
             }
             for item in session.forwards
         ] + [
@@ -951,18 +952,19 @@ async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
                 "local_port": item.local_port,
                 "remote_host": item.remote_host,
                 "remote_port": item.remote_port,
+                "open": item.state == "owned",
             }
             for item in session.reverse_forwards
         ]
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    layout = "{:<7}  {:<21}  {}"
-    print(layout.format("TYPE", "LOCAL", "REMOTE"))
+    layout = "{:<7}  {:<4}  {:<21}  {}"
+    print(layout.format("TYPE", "OPEN", "LOCAL", "REMOTE"))
     for row in rows:
         local = address(row["local_host"], row["local_port"])
         remote = address(row["remote_host"], row["remote_port"])
-        print(layout.format(row["type"], local, remote))
+        print(layout.format(row["type"], "yes" if row["open"] else "no", local, remote))
     return 0
 
 

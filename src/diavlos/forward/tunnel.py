@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import ClassVar, Generic, Protocol, Self, TypeVar
 
-from diavlos.concurrency import map_bounded, settled
+from diavlos.concurrency import map_bounded, settled, within
 from diavlos.exceptions import (
     CleanupFailure,
     ForwardCleanupError,
@@ -48,6 +48,13 @@ from diavlos.transport.ssh_transport import (
 )
 
 logger = logging.getLogger(__name__)
+
+SSH_TIMEOUT_SECONDS = 60.0
+"""Seconds that each `ssh` command of a tunnel gets, so that a silent host can't block a session.
+
+Starting a master includes the connection and the authentication, but not the time it then runs.
+Module scope because the tests patch it.
+"""
 
 
 class Tunnel(Protocol):
@@ -210,112 +217,84 @@ class TunnelManager(ABC, Generic[_T]):
         """
         return await map_bounded(self.DEFAULT_HEALTH_WORKERS, self._health_of, tunnels)
 
-    async def reconcile(self) -> list[_T]:
-        """Restart any recorded tunnel whose master is gone.
+    async def reconcile(self, retarget: Callable[[_T], _T] | None = None) -> list[_T]:
+        """Restart any recorded tunnel whose master is gone or whose endpoint has moved.
 
         A tunnel holds no state, so restarting one is safe in a way remounting isn't. A
         tunnel still planned was never started, and one released was being removed when
         its removal was interrupted, so both are dropped rather than restarted. A live
         master whose record doesn't prove it carries its tunnel is closed and started
-        afresh.
+        afresh. So is one whose endpoint on the session's host has changed: it is fixed when the
+        master starts, and a master to a stale endpoint still answers a health check.
+
+        One tunnel that can't be restarted doesn't keep the others from it. It stays recorded,
+        but no longer as owned, so the next call tries again and `remove` can drop it.
+
+        Args:
+            retarget: A function that returns a recorded tunnel pointed at its current endpoint, or
+                `None` if endpoints don't move. It may raise for a tunnel that has none.
 
         Returns:
             The tunnels, all owned.
 
         Raises:
-            ForwardSetupError: If a tunnel can't be restarted.
+            ForwardSetupError: If any tunnel can't be restarted. The cause is the first failure.
         """
         async with self._lock:
             recorded = self.items
             if not recorded:
                 return []
-            tunnels = [tunnel for tunnel in recorded if tunnel.state.needs_release]
-            healths = await self.health_all(tunnels)
-            restored: list[_T] = []
-            restarted: list[int] = []
-            for index, (tunnel, health) in enumerate(zip(tunnels, healths, strict=True)):
-                healthy = health is ForwardHealth.HEALTHY
-                if not tunnel.tunnelled or (healthy and self._proven_open(tunnel)):
-                    restored.append(tunnel.in_state(ResourceState.OWNED))
-                    continue
+            current = [tunnel for tunnel in recorded if tunnel.state.needs_release]
+            healths = await self.health_all(current)
+            restarted: list[tuple[str, int]] = []
+            failed: list[tuple[int, Exception]] = []
+            for index, (tunnel, health) in enumerate(zip(list(current), healths, strict=True)):
                 try:
-                    if healthy:
-                        await self._close(tunnel)
+                    target = tunnel if retarget is None else retarget(tunnel)
+                    moved = self._endpoint(target) != self._endpoint(tunnel)
+                    healthy = health is ForwardHealth.HEALTHY and self._proven_open(tunnel)
+                    if not tunnel.tunnelled or (healthy and not moved):
+                        current[index] = target.in_state(ResourceState.OWNED)
+                        continue
+                    # Also if no master answered: one that hangs would keep the socket, and the new
+                    # master would run without one, where nothing could close it.
+                    await self._close(tunnel)
                     # A master that starts but never gets its forwarding must not stay
                     # recorded owned, or the next reconcile trusts it.
-                    acquiring = tunnel.in_state(ResourceState.ACQUIRING)
-                    self._persist([*restored, acquiring, *tunnels[index + 1 :]])
-                    opened = await self._open(tunnel)
-                except Exception as exc:
-                    msg = f"Could not restore the {self._noun} of local port {tunnel.local_port}"
-                    raise ForwardSetupError(msg) from exc
-                restored.append(opened.in_state(ResourceState.OWNED))
-                restarted.append(tunnel.local_port)
-            self._persist(restored)
-            if len(tunnels) != len(recorded):
-                logger.debug(
-                    "Session %r: dropped %d interrupted %s records",
-                    self.handle_id,
-                    len(recorded) - len(tunnels),
-                    self._noun,
-                )
-            for local_port in restarted:
-                logger.info(
-                    "Session %r: restored the %s of local port %d",
-                    self.handle_id,
-                    self._noun,
-                    local_port,
-                )
-            return restored
-
-    async def redirect(self, retarget: Callable[[_T], _T]) -> list[_T]:
-        """Move each recorded tunnel whose endpoint on the session's host has changed.
-
-        A tunnel's endpoint is fixed when its master starts, and a master to a stale
-        endpoint still reports healthy, so a moved tunnel is closed and started again.
-        The old tunnel is closed before the new endpoint is recorded. A crash between the
-        two steps leaves the old endpoint recorded with nothing running, and the next
-        redirect moves that tunnel again.
-
-        Args:
-            retarget: A function that returns a recorded tunnel pointed at its current endpoint.
-
-        Returns:
-            The tunnels, each recorded at its current endpoint.
-
-        Raises:
-            ForwardSetupError: If a moved tunnel can't be closed or started again.
-        """
-        async with self._lock:
-            current = self.items
-            restarted: list[int] = []
-            for index, tunnel in enumerate(list(current)):
-                moved = retarget(tunnel)
-                if self._endpoint(moved) == self._endpoint(tunnel):
-                    continue
-                if not (tunnel.tunnelled and tunnel.state.needs_release):
-                    # Nothing runs to the old endpoint, so only the record changes.
-                    current[index] = moved.in_state(tunnel.state)
-                    self._persist(current)
-                    continue
-                try:
-                    await self._close(tunnel)
-                    current[index] = moved.in_state(ResourceState.ACQUIRING)
+                    current[index] = target.in_state(ResourceState.ACQUIRING)
                     self._persist(current)
                     opened = await self._open(current[index])
                 except Exception as exc:
-                    msg = f"Could not move the {self._noun} of local port {tunnel.local_port}"
-                    raise ForwardSetupError(msg) from exc
+                    current[index] = current[index].in_state(ResourceState.ACQUIRING)
+                    failed.append((tunnel.local_port, exc))
+                    continue
                 current[index] = opened.in_state(ResourceState.OWNED)
                 self._persist(current)
-                restarted.append(tunnel.local_port)
-            for local_port in restarted:
-                logger.info(
-                    "Session %r: moved the %s of local port %d to its new target",
+                restarted.append(("moved" if moved else "restored", tunnel.local_port))
+            self._persist(current)
+            if len(current) != len(recorded):
+                logger.debug(
+                    "Session %r: dropped %d interrupted %s records",
                     self.handle_id,
+                    len(recorded) - len(current),
+                    self._noun,
+                )
+            for change, local_port in restarted:
+                logger.info(
+                    "Session %r: %s the %s of local port %d",
+                    self.handle_id,
+                    change,
                     self._noun,
                     local_port,
                 )
+            if failed:
+                ports = ", ".join(str(local_port) for local_port, _ in failed)
+                msg = (
+                    f"Could not restore the {self._noun} of local port {ports}"
+                    if len(failed) == 1
+                    else f"Could not restore the {self._noun}s of local ports {ports}"
+                )
+                raise ForwardSetupError(msg) from failed[0][1]
             return current
 
     async def release_all(self) -> None:
@@ -443,7 +422,7 @@ class TunnelManager(ABC, Generic[_T]):
         try:
             # A start that a cancellation stopped waiting for could still leave a master,
             # after a release has looked for its socket.
-            await settled(self.runner.run(self._master_command(tunnel)))
+            await settled(self._run_ssh(self._master_command(tunnel)))
         except asyncio.CancelledError:
             await self._close_unopened(tunnel)
             # Not marked as abandoned: a start given up is killed on this machine, so it
@@ -625,7 +604,7 @@ class TunnelManager(ABC, Generic[_T]):
         if not tunnel.tunnelled:
             return ForwardHealth.HEALTHY
         try:
-            await self.runner.run(self._control_command(tunnel, "check"))
+            await self._run_ssh(self._control_command(tunnel, "check"))
         except TransportError as exc:
             logger.debug(
                 "Session %r: no SSH master answers for the %s of local port %d: %s",
@@ -666,7 +645,25 @@ class TunnelManager(ABC, Generic[_T]):
                 # One local system call; a worker thread would cost more than it frees.
                 Path(path).unlink(missing_ok=True)  # noqa: ASYNC240
             return
-        await self.runner.run(self._control_command(tunnel, "exit"))
+        await self._run_ssh(self._control_command(tunnel, "exit"))
+
+    async def _run_ssh(self, command: str) -> str:
+        """Run one `ssh` command on the caller's machine for a limited time.
+
+        Args:
+            command: The command.
+
+        Returns:
+            Its standard output.
+
+        Raises:
+            TransportError: If the command fails, or doesn't end in time. It is then killed.
+        """
+        try:
+            return await within(self.runner.run(command), SSH_TIMEOUT_SECONDS)
+        except TimeoutError:
+            msg = f"ssh did not end within {SSH_TIMEOUT_SECONDS:g} seconds"
+            raise TransportError(msg) from None
 
     def _require_host(self) -> str:
         """Return the host a tunnel runs to.

@@ -337,6 +337,16 @@ A master clears the forwardings of the caller's ssh_config. Diavlos then gives t
 forwarding through the control socket. One command cannot do both, because the option that clears
 the configured forwardings also clears those on the command line.
 
+Each `ssh` command that manages a tunnel has a time limit, because it runs while the lock of the
+session is held. The CLI also holds the lock of its registry then.
+
+### Forwards that cannot be restored
+
+A rebuild tries every tunnel once. One that fails is logged, not raised: commands do not need it, and
+only a rebuilt session can remove it. It stays recorded as `acquiring`, so that the next rebuild
+closes what may be left of it and tries again. A mount that fails does raise, because a command that
+runs without it could write to the wrong place.
+
 ### Docker sessions on a remote host
 
 - Late forwards are tunneled to the network address of the container.
