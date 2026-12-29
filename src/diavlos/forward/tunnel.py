@@ -32,6 +32,7 @@ from diavlos.exceptions import (
     ForwardSetupError,
     TransportError,
 )
+from diavlos.forward.master_process import end_masters
 from diavlos.forward.models import ForwardHealth
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
@@ -618,7 +619,8 @@ class TunnelManager(ABC, Generic[_T]):
         """Ask one tunnel's master to exit, accepting a master that is already gone.
 
         The control socket is on the caller's machine, where this process runs, so it is
-        inspected and removed directly rather than through `runner`.
+        inspected and removed directly rather than through `runner`. A master that runs without
+        its socket is found by its arguments and ended by a signal.
 
         Args:
             tunnel: The tunnel to close.
@@ -629,8 +631,8 @@ class TunnelManager(ABC, Generic[_T]):
             ForwardConfigurationError: If something other than a socket of this user is
                 at the control path.
             ForwardSetupError: If ssh could read the session's host as something else.
-            TransportError: If the master can't be checked although it still runs, or doesn't
-                accept the exit request.
+            TransportError: If the master can't be checked although it still runs, doesn't
+                accept the exit request, or runs without its socket and can't be ended.
         """
         path = tunnel.control_path
         # Checked first: a master isn't asked to exit through anything but its own socket.
@@ -640,7 +642,16 @@ class TunnelManager(ABC, Generic[_T]):
                 # Without its socket, nothing could close the master any more.
                 msg = f"The SSH master at {path!r} still runs, but ssh can't check it"
                 raise TransportError(msg)
-            # Nothing is listening on the control socket, so there is no master to ask.
+            # Nothing listens there, so there is no master to ask. One that lost its socket still
+            # carries the tunnel, though.
+            if await end_masters(path):
+                logger.info(
+                    "Session %r: ended the SSH master of the %s of local port %d, whose control "
+                    "socket was gone",
+                    self.handle_id,
+                    self._noun,
+                    tunnel.local_port,
+                )
             if present:
                 # One local system call; a worker thread would cost more than it frees.
                 Path(path).unlink(missing_ok=True)  # noqa: ASYNC240
