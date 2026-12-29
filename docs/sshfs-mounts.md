@@ -296,7 +296,8 @@ gives this access to every user on the session host, and is rarely the correct c
 ### Staged mounts
 
 Diavlos makes each declared mount at `<session root>/mounts/<tag>`, in a private staging directory
-on the session host. The session root is `/tmp/diavlos-session-<handle_id>`, and `<tag>` is the tag
+on the session host. The [session root](sessions.md#directory-of-the-session-root) is
+`/tmp/diavlos-session-<handle_id>` by default, and `<tag>` is the tag
 of the mount.
 
 No other user can create the session root or the staging directory first:

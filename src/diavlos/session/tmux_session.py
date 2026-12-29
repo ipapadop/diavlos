@@ -126,6 +126,7 @@ class TmuxSession(SpooledSession):
         mount_config: SSHFSConfig | None = None,
         forwards: Sequence[ForwardSpec] = (),
         reverse_forwards: Sequence[ReverseForwardSpec] = (),
+        session_root_parent: str | None = None,
     ) -> Self:
         """Create a new tmux session and initialize the remote environment.
 
@@ -139,6 +140,9 @@ class TmuxSession(SpooledSession):
             mount_config: The SSHFS configuration, required when `mounts` is non-empty.
             forwards: The ports of the session to make reachable on the caller's machine.
             reverse_forwards: The ports of the caller's machine to make reachable from the session.
+            session_root_parent: The absolute directory on the session host that will hold the
+                session root, or `None` for `/tmp`. It must exist, and other users must not be able
+                to replace what is in it. At most 64 bytes, with the quotes that a shell needs.
 
         Returns:
             A newly created and initialized `TmuxSession` instance.
@@ -149,7 +153,9 @@ class TmuxSession(SpooledSession):
             ForwardSetupError: If no local port or control socket is available for a forward.
             MountConfigurationError: If mounted creation has untyped configuration, or two
                 targets are duplicate or nested.
-            SessionSetupError: If the session name is invalid or occupied, or setup fails.
+            SessionSetupError: If the session name is invalid or occupied, the parent directory of
+                the session root isn't safe, or setup fails.
+            ValueError: If `session_root_parent` isn't a usable absolute path.
         """
         runtime = TmuxRuntime(
             transport,
@@ -157,6 +163,7 @@ class TmuxSession(SpooledSession):
             session_name=session_name,
             workspace=workspace,
             host=host,
+            session_root_parent=session_root_parent,
         )
         handle_id = await create_session(
             runtime,

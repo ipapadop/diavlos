@@ -132,6 +132,7 @@ class DockerRuntime(Runtime):
         late_mount_root: str | None = None,
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
         options: ContainerOptions | None = None,
+        session_root_parent: str | None = None,
     ) -> None:
         """Initialize the Docker runtime for one session.
 
@@ -147,12 +148,15 @@ class DockerRuntime(Runtime):
             stop_timeout: The number of seconds the container has to exit on `SIGTERM` before Docker
                 kills it, recorded so that every later release uses them.
             options: The options that configure the container, or `None` to let the image decide.
+            session_root_parent: The directory on the Docker host that will hold the session root,
+                or `None` for `/tmp`.
 
         Raises:
-            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more.
+            ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more, or
+                `session_root_parent` isn't a usable absolute path.
         """
         self.stop_timeout = validate_stop_timeout(stop_timeout)
-        super().__init__(transport, registry)
+        super().__init__(transport, registry, session_root_parent=session_root_parent)
         self.image = image
         self.host = host
         self.name = name or ""

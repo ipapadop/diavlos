@@ -103,7 +103,7 @@ See [Executables](configuration.md#executables) for how to set them.
 ## Session root
 
 Every working file that a session keeps on the session host is under one directory, the session
-root: `/tmp/diavlos-session-<handle>`. It holds these subdirectories:
+root: `diavlos-session-<handle>`, in `/tmp` or in the `session_root_parent` of the caller. It holds these subdirectories:
 
 | Subdirectory | Content |
 |---|---|
@@ -118,6 +118,15 @@ on the session host names the handle. As a result, no other user can create the 
 in it, first. Creation refuses an existing path that is not a directory of the session user with
 mode 0700. The record names the root in `session_root`, and Diavlos records each step before
 it takes the step.
+
+Only the creation computes the path of the root. Everything after it takes the path from the record,
+with `recorded_session_root()`. That function accepts only a normalized absolute path whose last part
+is `diavlos-session-<handle>`, so a damaged record cannot point the removal at anything else.
+
+Before the creation records anything, it checks a `session_root_parent`. The directory must belong to
+the session user or root, and other users must not be able to write to it, unless it has the sticky
+bit. Otherwise, another user could rename the root and put a directory of their own in its place.
+Diavlos does not check `/tmp` if the caller chose nothing, or the directories above the parent.
 
 Cleanup removes the session root last, after it releases the runtime, the forwards, and the mounts:
 
@@ -238,7 +247,7 @@ apply:
   option `@diavlos-handle`. Every command acts only on the session with the recorded name and that
   tag.
 - **dtach**: A dtach session keeps its socket, its FIFO, and its optional output log in
-  `<session root>/dtach`. This path comes from the handle. The session owns that directory and its
+  `<session root>/dtach`. This path comes from the session root. The session owns that directory and its
   process. The check for that process and the signals to it ignore the processes of other users, even
   if their command line matches. Before a release removes the files, it confirms that the process has
   exited. If the process still runs after the recorded grace period, measured in elapsed time, the
@@ -513,8 +522,8 @@ or of the lock.
 | `host_fallbacks.py` | Commands that stand in for `/proc`, `timeout`, and `findmnt` on a session host without them, such as macOS. The shell chooses on the host. See [macOS hosts](#macos-hosts). |
 | `local_processes.py` | The process IDs and process arguments of the machine that runs Diavlos, on Linux and macOS. |
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
-| `private_directory.py` | Creates a private directory under a fixed `/tmp` root on the session host. Refuses a root that another user could control. Used for the session root and everything made in it. |
-| `session_root.py` | `SessionRoot`: the private root of a session, its record field, and the names of the subdirectories that each backend keeps in it. |
+| `private_directory.py` | Creates a private directory under a fixed root on the session host. Refuses a root that another user could control, and a parent directory in which another user could replace the root. Used for the session root and everything made in it. |
+| `session_root.py` | `SessionRoot`: the private root of a session, the rules for its path, its record field, and the names of the subdirectories that each backend keeps in it. |
 | `session_type.py` | The built-in session types, and the rule for the name of a session type. |
 | `py.typed` | Marks the package as typed. |
 

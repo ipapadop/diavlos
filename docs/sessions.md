@@ -32,7 +32,8 @@ specific to each type.
 
 Every session keeps its working files on the session host in one private directory, the session
 root: `/tmp/diavlos-session-<handle>`. Only the session user can access it. Termination removes it.
-See [Session root](architecture.md#session-root).
+See [Session root](architecture.md#session-root). To keep it outside `/tmp`, see [Directory of the
+session root](#directory-of-the-session-root).
 
 A session can also own [forwards](forwards.md) and SSHFS mounts of caller directories. See
 [SSHFS mounts](sshfs-mounts.md).
@@ -63,7 +64,7 @@ user started after the Diavlos session ended. Diavlos never types into it, captu
 
 ### dtach
 
-Diavlos derives every path of a dtach session from the handle. The socket, the FIFO, and any log are
+Diavlos derives every path of a dtach session from its session root. The socket, the FIFO, and any log are
 in `<session root>/dtach`.
 
 The session runs `/bin/bash`. If the session host does not have it, pass another shell to
@@ -92,6 +93,46 @@ for the full timeout. To avoid the wait, set the timeout to zero:
 ```python
 session = await diavlos.create_session(SessionType.DOCKER, image="alpine:3.20", stop_timeout=0)
 ```
+
+### Directory of the session root
+
+By default, the session root is in `/tmp`. To put it in another directory of the session host, pass
+`session_root_parent`:
+
+```python
+session = await diavlos.create_session(
+    SessionType.TMUX,
+    session_name="build",
+    workspace="/srv/project",
+    session_root_parent="/home/me/.diavlos",
+)
+```
+
+Use it in these cases:
+
+- **The session runs long jobs.** The host can delete old files from `/tmp`. See the [limits of
+  jobs](#limits-of-jobs).
+- **The host has no `/tmp` that you can write to.**
+
+The directory must meet these rules, or creation raises `ValueError` or `SessionSetupError`:
+
+- The path is absolute, and has no `..`, `:`, or control character. Diavlos does not expand `~`.
+- The directory exists, and belongs to you or root. Diavlos does not create it.
+- Other users and its group cannot write to it, unless it has the sticky bit, as `/tmp` has. To make
+  such a directory, run `mkdir -m 700 ~/.diavlos` on the session host.
+- For a dtach session, the path has at most 37 bytes, because the path of a Unix socket is limited.
+- For a tmux session, the path has at most 64 bytes, because the terminal limits the length of a line.
+  If the path has a character that a shell must quote, such as a space, the quotes count too.
+
+The record stores the path, so later processes find the session without the option. Nothing removes
+the session root after a restart of the host, as many hosts do in `/tmp`. To remove it, call
+`reconcile()` or `cleanup_session()`.
+
+If the directory does not exist at that time, for example because its file system is not mounted yet,
+the cleanup fails and keeps the record. Try again when the directory is back. If it is gone for good,
+make an empty one in its place first. Do not use a mount point itself as the directory, but a
+directory below it. Diavlos cannot tell an unmounted mount point from an empty directory, and would
+delete the record.
 
 ### Custom types
 
@@ -373,8 +414,8 @@ job. Its input is empty.
 - If the disk of the session is full when a job ends, the exit code is lost, and the job is `LOST`.
   You can still read its output and remove it. A job that starts on a full disk does not run, and is
   `LOST` too.
-- The files of a job are in `/tmp`, where the host can delete files that nobody used for some days:
-  macOS after three, and systemd after ten by default. Each call of `status()`, `wait()`,
+- By default, the files of a tmux or dtach job are in `/tmp`, where the host can delete files that
+  nobody used for some days: macOS after three, and systemd after ten by default. Each call of `status()`, `wait()`,
   `stream()`, `get_job()`, or `list_jobs()` counts as use, so look at a long job at least every two
   days. If the files are gone, the job keeps running, but its methods raise `SessionExecutionError`,
   and `get_job()` and `list_jobs()` do not find it. The same applies if a program in the session

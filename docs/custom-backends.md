@@ -207,7 +207,7 @@ step.
 
 1. It checks the declared mounts and forwards, then calls `runtime.preflight()`.
 2. It chooses the handle and stores the record from `runtime.plan()` in the state `creating`.
-3. It creates the session root, `/tmp/diavlos-session-<handle>`, with mode 0700.
+3. It creates the session root, `runtime.session_root(handle_id)`, with mode 0700.
 4. It makes the declared mounts.
 5. It records the runtime as `ACQUIRING`, then calls `runtime.acquire()`.
 6. It starts the declared forwards and reverse forwards.
@@ -260,6 +260,11 @@ concurrency](architecture.md#locking-and-concurrency).
 5. **Make release repeatable.** Release can run again after a failure. Removing a file that is gone
    must succeed.
 6. **Keep working files in the session root.** No other user can create anything in it.
+   - To let callers choose [its directory](sessions.md#directory-of-the-session-root), take
+     `session_root_parent` in `create()` and pass it to `Runtime.__init__()`. Then get the root from
+     `self.session_root(handle_id)` during the creation, from `recorded_session_root(data,
+     handle_id)` in the class methods, and from `session.session_root` in the session. The example
+     does not support this, so it uses `session_root_path`.
    - Make a directory there with `private_directory_command`, which first checks that the root is
      private. This command sets `umask 077` for its shell, so start the runtime in a separate
      command.
@@ -280,7 +285,7 @@ concurrency](architecture.md#locking-and-concurrency).
 | `SpooledSession`, `create_session` | `diavlos.session` |
 | `Runtime` | `diavlos.runtime` |
 | `SessionResourceData`, `OwnedResource` | `diavlos.registry` |
-| `session_root_path` | `diavlos.session_root` |
+| `session_root_path`, `recorded_session_root` | `diavlos.session_root` |
 | `private_directory_command`, `owned_root_command` | `diavlos.private_directory` |
 
 ## Limits of the example

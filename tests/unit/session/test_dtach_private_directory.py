@@ -39,7 +39,7 @@ from diavlos.session_root import SESSION_ROOT_FIELD, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.processes import linux_commands
-from tests.unit.fakes import SHELLS
+from tests.unit.fakes import SHELLS, active_record
 
 ROOT = "/tmp/diavlos-session"
 """Prefix of every session root."""
@@ -79,20 +79,20 @@ def _record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
 
 def test_socket_path_fits() -> None:
     """AF_UNIX paths are limited to 104 bytes on macOS and 108 on Linux."""
-    paths = DtachRuntime.session_paths("h" * MAX_HANDLE_ID_LENGTH, keep_log=True)
+    paths = DtachRuntime.session_paths(session_root_path("h" * MAX_HANDLE_ID_LENGTH), keep_log=True)
 
     assert len(paths.socket.encode()) < 104 - 20
 
 
 def test_paths_derive_from_handle() -> None:
-    paths = DtachRuntime.session_paths("handle", keep_log=True)
+    paths = DtachRuntime.session_paths(session_root_path("handle"), keep_log=True)
 
     assert (paths.socket, paths.fifo, paths.log) == (
         f"{ROOT}-handle/dtach/socket",
         f"{ROOT}-handle/dtach/fifo",
         f"{ROOT}-handle/dtach/log",
     )
-    assert DtachRuntime.session_paths("handle", keep_log=False).log is None
+    assert DtachRuntime.session_paths(session_root_path("handle"), keep_log=False).log is None
 
 
 async def test_sessions_have_own_directories() -> None:
@@ -198,7 +198,9 @@ async def test_retry_removes_directory() -> None:
 
     await DtachRuntime.release(transport, registry, session.handle_id, data)
 
-    assert transport.commands == [DtachRuntime._remove_root_command(session.handle_id)]
+    assert transport.commands == [
+        DtachRuntime._remove_root_command(session_root_path(session.handle_id))
+    ]
 
 
 async def test_log_is_captured() -> None:
@@ -506,7 +508,7 @@ async def test_probe_needs_process_owner(
 @pytest.mark.usefixtures("matched_by_another_user")
 async def test_children_of_other_users(shell: str) -> None:
     """The children of process 1 are not processes that the session started."""
-    data = {"handle_id": "no-such-session"}
+    data = {"handle_id": "no-such-session", **active_record("no-such-session")["data"]}
 
     assert await DtachRuntime.process_sessions(data, ShellTransport(shell)) == []
 

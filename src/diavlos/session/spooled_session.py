@@ -2,6 +2,7 @@
 import logging
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import PurePosixPath
 
 from diavlos.command import CommandResult, validate_command_scope
 from diavlos.concurrency import map_bounded
@@ -15,7 +16,7 @@ from diavlos.session.spool import (
     send_in_time,
     unreported_commands,
 )
-from diavlos.session_root import JOBS_DIRECTORY, session_root_path
+from diavlos.session_root import JOBS_DIRECTORY
 from diavlos.transport import Transport
 
 from .session import Session
@@ -38,7 +39,7 @@ class _ShellJobHost(JobHost):
     def __init__(
         self,
         transport: Transport,
-        handle_id: str,
+        session_root: PurePosixPath,
         send: Callable[[str], Awaitable[None]],
         is_alive: Callable[[], Awaitable[bool]],
     ) -> None:
@@ -46,11 +47,11 @@ class _ShellJobHost(JobHost):
 
         Args:
             transport: The transport reaching the session host.
-            handle_id: The unique handle identifier for the session.
+            session_root: The session root, which holds the jobs.
             send: A callback handing one line of shell to the session's shell.
             is_alive: A check for whether the session can still answer.
         """
-        self.root = session_root_path(handle_id)
+        self.root = session_root
         self.parent = self.root / JOBS_DIRECTORY
         self._transport = transport
         self._send = send
@@ -121,7 +122,7 @@ class SpooledSession(Session):
         return await run_spooled(
             self.transport,
             self._send_command_line,
-            handle_id=self.handle_id,
+            session_root=self.session_root,
             command=command,
             cwd=cwd,
             env=env,
@@ -147,7 +148,7 @@ class SpooledSession(Session):
             TransportError: If the session host can't be reached.
         """
         async with self._while_active(timeout):
-            unreported = await unreported_commands(self.transport, self.handle_id)
+            unreported = await unreported_commands(self.transport, self.session_root)
             jobs = await self.list_jobs()
             statuses = await map_bounded(_JOB_WORKERS, Job.status, jobs)
         pending = [
@@ -161,7 +162,7 @@ class SpooledSession(Session):
             msg = f"The session's shell is still busy {timeout} seconds after the interrupt"
             raise SessionTimeoutError(msg) from None
         # The shell takes its lines in order, so what has not reported by now never will.
-        await drop_commands(self.transport, self.handle_id, unreported)
+        await drop_commands(self.transport, self.session_root, unreported)
         await map_bounded(_JOB_WORKERS, _cancel_pending, pending)
         logger.info("Session %r: interrupted its shell", self.handle_id)
 
@@ -171,7 +172,7 @@ class SpooledSession(Session):
         Returns:
             The access to the jobs.
         """
-        return _ShellJobHost(self.transport, self.handle_id, self._send_line, self._is_alive)
+        return _ShellJobHost(self.transport, self.session_root, self._send_line, self._is_alive)
 
     async def _deliver(self, command: str) -> None:
         """Hand a command to the session's shell, unless the session has ended.

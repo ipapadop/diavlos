@@ -187,6 +187,9 @@ for handle_id in diavlos.list_sessions(include_incomplete=True):
 3. The mounts, and the directories made for them.
 4. The session root.
 
+If the [directory that you chose for the session
+root](sessions.md#directory-of-the-session-root) does not exist, steps 3 and 4 fail.
+
 If a resource cannot be released, `cleanup_session()` raises `SessionCleanupError`. Its
 `failures` holds a `CleanupFailure` for each one, with a `phase`, a `resource_type`, a `locator`,
 and an `error`. The record stays, so you can try again later. For an active session,

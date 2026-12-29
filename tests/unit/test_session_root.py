@@ -26,7 +26,7 @@ from diavlos.session import Session
 from diavlos.session_root import SESSION_ROOT_FIELD, SessionRoot, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import SHELLS, make_lifecycle
+from tests.unit.fakes import SHELLS, RecordingTransport, make_lifecycle
 
 HANDLE = "handle"
 
@@ -199,6 +199,9 @@ class FakeRoot:
     def __init__(self, events: list[str]) -> None:
         self.events = events
 
+    async def check_parent(self) -> None:
+        pass
+
     async def release(self) -> None:
         self.events.append("root")
 
@@ -289,27 +292,6 @@ async def test_crashed_creation_cleanup(
     assert registry.get_session(HANDLE) is None
 
 
-class RecordingTransport(Transport):
-    """Transport recording every command and reporting each dtach process absent."""
-
-    def __init__(self) -> None:
-        self.commands: list[str] = []
-
-    async def run(self, command: str | Command) -> str:
-        rendered = command.render() if isinstance(command, Command) else command
-        self.commands.append(rendered)
-        return "__DIAVLOS_DTACH_ABSENT__" if "__DIAVLOS_DTACH_PRESENT__" in rendered else ""
-
-    async def interactive(self, command: str) -> None:
-        raise NotImplementedError
-
-    async def push(self, local_path: str, remote_path: str) -> None:
-        raise NotImplementedError
-
-    async def pull(self, remote_path: str, local_path: str) -> None:
-        raise NotImplementedError
-
-
 async def test_create_makes_root_first() -> None:
     """The root comes first, so nobody who sees the handle can create it ahead of us."""
     transport = RecordingTransport()
@@ -394,7 +376,7 @@ async def test_vanished_root_is_not_recreated(
     manager = _mount_manager(registry, LocalTransport())
 
     with pytest.raises(MountSetupError):
-        await manager._directories.create(manager.late_directory)
+        await manager._directories.create(manager.late_directory, manager._session_root())
 
     assert not Path(f"{local_session_root}{HANDLE}").exists()
 
@@ -412,7 +394,7 @@ async def test_mount_point_needs_verified_root(
     manager = _mount_manager(registry, LocalTransport())
 
     with pytest.raises(MountSetupError):
-        await manager._directories.create(manager.late_directory)
+        await manager._directories.create(manager.late_directory, manager._session_root())
 
     assert list((target / "mounts").iterdir()) == []
 

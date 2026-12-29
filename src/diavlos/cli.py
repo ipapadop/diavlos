@@ -385,6 +385,8 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
             options["session_name"] = args.name
         else:
             options["keep_log"] = args.keep_log
+    if args.session_root_parent is not None:
+        options["session_root_parent"] = args.session_root_parent
     options["user_data"] = {
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "label": args.label,
@@ -1602,6 +1604,12 @@ def build_parser() -> argparse.ArgumentParser:
     host = argparse.ArgumentParser(add_help=False)
     host.add_argument("--host", help="SSH host, such as user@address; the default is this machine")
     host.add_argument("--label", metavar="TEXT", help="note that list shows, such as your name")
+    host.add_argument(
+        "--session-root-parent",
+        metavar="DIR",
+        help="absolute path of the directory on the session host for the session's files; "
+        "the default is /tmp",
+    )
     tmux = types.add_parser("tmux", parents=[host], help="a tmux session")
     tmux.add_argument("name", help="name of the tmux session")
     tmux.add_argument("workspace", help="directory the session starts in")

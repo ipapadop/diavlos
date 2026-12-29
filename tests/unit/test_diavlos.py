@@ -25,6 +25,7 @@ from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import DockerSession, DtachSession, Session, SessionFactory, TmuxSession
+from diavlos.session_root import session_root_path
 from diavlos.transport import LocalTransport, SSHTransport
 from tests.unit.fakes import PerSessionTransport, ScriptedTransport, registry_mock, tmux_data
 
@@ -541,7 +542,7 @@ async def test_cleanup_dtach_record() -> None:
     await Diavlos(transport, SessionFactory(), registry).cleanup_session("d")
 
     assert registry.get_session("d") is None
-    assert transport.commands == [DtachRuntime._remove_root_command("d")]
+    assert transport.commands == [DtachRuntime._remove_root_command(session_root_path("d"))]
 
 
 def _registry(*handles: tuple[str, SessionRecordState]) -> SessionRegistry:

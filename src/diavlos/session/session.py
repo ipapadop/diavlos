@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import PurePosixPath
 from types import TracebackType
 from typing import Any, ClassVar, Self
 
@@ -32,6 +33,7 @@ from diavlos.mount.manager import MountManager
 from diavlos.mount.models import MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.resource_lock import ResourceLock
+from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.runtime.process_sessions import (
     PROCESS_SESSIONS_FIELD,
@@ -42,7 +44,12 @@ from diavlos.runtime.runtime import Runtime, RuntimeStatus, recorded_stop_timeou
 from diavlos.session.job import Job, JobHost, find_job, find_jobs
 from diavlos.session.job_files import write_job_command
 from diavlos.session.lifecycle import SessionLifecycle
-from diavlos.session_root import SessionRoot
+from diavlos.session_root import (
+    SESSION_ROOT_FIELD,
+    SessionRoot,
+    recorded_session_root,
+    session_root_path,
+)
 from diavlos.transport import Transport
 from diavlos.transport.releasing import releasing
 
@@ -64,6 +71,7 @@ class Session(ABC):
         host: The host string the session runs on, or `None` for the local machine.
         registry: The registry holding the session's record.
         transport: The transport for shell and file operations.
+        session_root: The private directory on the session host that holds the working files.
     """
 
     DEFAULT_SYNC_WORKERS: ClassVar[int] = 4
@@ -82,6 +90,7 @@ class Session(ABC):
     host: str | None
     registry: SessionRegistry
     transport: Transport
+    session_root: PurePosixPath
 
     def __init__(
         self,
@@ -111,11 +120,19 @@ class Session(ABC):
 
         Raises:
             RegistryDataError: If the handle isn't a safe path component.
+            SessionSetupError: If the record of the session names no usable session root.
         """
         self.transport = transport
         self.handle_id = validate_handle_id(handle_id)
         self.host = host
         self.registry = registry
+        # Kept, because `terminate()` also has to find the root when the record is gone.
+        record = registry.get_session(self.handle_id)
+        self.session_root = (
+            session_root_path(self.handle_id)
+            if record is None
+            else recorded_session_root(record["data"], self.handle_id)
+        )
         self._remote_home: str | None = None
         self._mount_manager = (
             mount_manager
@@ -613,7 +630,7 @@ class Session(ABC):
             SessionSetupError: If the runtime can't be inspected.
             TransportError: If the command that inspects a tmux or dtach runtime fails.
         """
-        return await self.record_runtime_status(self.runtime_data(), self.transport)
+        return await self.record_runtime_status(self._locating_data(), self.transport)
 
     @abstractmethod
     def runtime_data(self) -> dict[str, Any]:
@@ -647,7 +664,7 @@ class Session(ABC):
         logger.debug("Terminating session %r", self.handle_id)
         async with self._resources_lock:
             record = self.registry.get_session(self.handle_id)
-            data = self.runtime_data() if record is None else record["data"]
+            data = self._locating_data() if record is None else record["data"]
 
             release_runtime = partial(
                 self._release_with_children,
@@ -665,8 +682,7 @@ class Session(ABC):
                     "Session %r has no record; releasing only its runtime and root", self.handle_id
                 )
                 await releasing(release_runtime(), recorded_stop_timeout(data) or 0)
-                root = SessionRoot(self.transport, self.registry, self.handle_id)
-                await releasing(root.release())
+                await releasing(self._owned_root().release())
                 return
             await self._terminate_owned_resources(
                 release_runtime, processes_to_kill() if kill_children else None
@@ -745,12 +761,21 @@ class Session(ABC):
         if record is not None and record["data"].get(PROCESS_SESSIONS_FIELD) != value:
             registry.update_session_data(handle_id, {PROCESS_SESSIONS_FIELD: value})
 
+    def _locating_data(self) -> dict[str, Any]:
+        """Return what locates the runtime and the session root when the record is gone."""
+        root = OwnedResource(str(self.session_root), ResourceState.OWNED)
+        return self.runtime_data() | {SESSION_ROOT_FIELD: root.to_dict("path")}
+
+    def _owned_root(self) -> SessionRoot:
+        """Return the session root of this session, to release it."""
+        return SessionRoot(self.transport, self.registry, self.handle_id, self.session_root)
+
     async def _release_runtime(self, data: dict[str, Any]) -> None:
         """Release this session's runtime, reusing any connection it already holds.
 
         Args:
-            data: The session data from the registry record, or from `runtime_data()` when the
-                record is gone.
+            data: The session data from the registry record, or from `_locating_data()` when
+                the record is gone.
         """
         await self.runtime_class.release(self.transport, self.registry, self.handle_id, data)
 
@@ -1196,6 +1221,6 @@ class Session(ABC):
             self._mount_manager,
             self._forward_manager,
             self._reverse_forward_manager,
-            SessionRoot(self.transport, self.registry, self.handle_id),
+            self._owned_root(),
         )
         await lifecycle.terminate(self.handle_id, release_runtime, updates)

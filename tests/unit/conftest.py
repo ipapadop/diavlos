@@ -37,6 +37,5 @@ def local_session_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     Returns:
         The prefix every session root now starts with.
     """
-    prefix = tmp_path / "session-"
-    monkeypatch.setattr(session_root, "SESSION_ROOT_PREFIX", str(prefix))
-    return prefix
+    monkeypatch.setattr(session_root, "SESSION_ROOT_PARENT", str(tmp_path))
+    return tmp_path / session_root.SESSION_ROOT_PREFIX

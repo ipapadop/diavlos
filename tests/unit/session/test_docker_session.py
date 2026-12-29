@@ -54,7 +54,7 @@ from diavlos.runtime.docker_network import ContainerNetwork, published_ports
 from diavlos.transport import LocalTransport, SSHTransport, Transport
 from diavlos.transport.releasing import release_time_limit
 from tests.processes import SETSID
-from tests.unit.fakes import registry_mock
+from tests.unit.fakes import active_record, registry_mock
 from tests.unit.forward.fakes import MasterRunner
 from tests.unit.session.fakes import RecordingMountManager, exec_client
 
@@ -406,9 +406,8 @@ def _registry_without_record() -> MagicMock:
 
 
 def _active_registry() -> MagicMock:
-    """Return a registry whose every session is active and owns nothing."""
-    record = {"state": "active", "data": {}}
-    return registry_mock(**{"get_session.return_value": record})
+    """Return a registry whose `test-handle` is active and owns nothing but its root."""
+    return registry_mock(**{"get_session.return_value": active_record("test-handle")})
 
 
 @contextmanager
@@ -816,8 +815,8 @@ async def test_terminate_failure_closes_client() -> None:
     """A failed release still closes the client instead of leaking the connection."""
     client = MagicMock()
     registry = registry_mock()
-    registry.get_session.side_effect = RuntimeError("registry unavailable")
     session = _session(docker_client=client, registry=registry)
+    registry.get_session.side_effect = RuntimeError("registry unavailable")
 
     with pytest.raises(RuntimeError, match="registry unavailable"):
         await session.terminate()

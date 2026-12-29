@@ -33,7 +33,7 @@ from diavlos.command import PARTIAL_OUTPUT_BYTES, CommandResult, partial_text
 from diavlos.concurrency import settled, within
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, TransportError
 from diavlos.private_directory import private_directory_command
-from diavlos.session_root import SPOOL_DIRECTORY, session_root_path
+from diavlos.session_root import SPOOL_DIRECTORY
 from diavlos.transport import Transport
 
 LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
@@ -64,23 +64,6 @@ def call_limit(deadline: float | None) -> float | None:
     return None if deadline is None else max(deadline - time.monotonic(), MINIMUM_CALL_SECONDS)
 
 
-def spool_root(handle_id: str) -> PurePosixPath:
-    """Return the directory a session spools its command results through.
-
-    `private_directory_command` creates it and refuses a root another user could control.
-
-    Args:
-        handle_id: The unique handle identifier for the session.
-
-    Returns:
-        `<session root>/exec`.
-
-    Raises:
-        RegistryDataError: If the handle isn't a safe path component.
-    """
-    return session_root_path(handle_id) / SPOOL_DIRECTORY
-
-
 @dataclass(frozen=True, slots=True)
 class SpoolPaths:
     """The files one spooled command writes and the poller reads back.
@@ -89,7 +72,8 @@ class SpoolPaths:
 
     Attributes:
         directory: The directory this command owns.
-        root: The fixed root in `/tmp` that must be private before `directory` is made.
+        root: The session root, or the jobs root of a Docker session. It must be private before
+            `directory` is made.
     """
 
     directory: PurePosixPath
@@ -178,7 +162,7 @@ async def run_spooled(
     transport: Transport,
     send: Callable[[str], Awaitable[None]],
     *,
-    handle_id: str,
+    session_root: PurePosixPath,
     command: str,
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
@@ -196,7 +180,7 @@ async def run_spooled(
     Args:
         transport: The transport reaching the destination host.
         send: A callback handing one line of shell to the session's shell.
-        handle_id: The unique handle identifier for the session.
+        session_root: The session root, which holds the spool.
         command: The command to run.
         cwd: The absolute path of the directory to run the command in.
         env: The environment variables to set for the command, with valid names.
@@ -221,7 +205,7 @@ async def run_spooled(
             that wasn't read is left in the spool directory.
     """
     token = uuid.uuid4().hex
-    paths = SpoolPaths(spool_root(handle_id) / token, session_root_path(handle_id))
+    paths = SpoolPaths(session_root / SPOOL_DIRECTORY / token, session_root)
     sentinel = f"__DIAVLOS_EXEC_{token}__"
 
     scope = scope_script(paths.script, cwd, env)
@@ -284,12 +268,12 @@ async def _partial_output(
         return "", ""
 
 
-async def unreported_commands(transport: Transport, handle_id: str) -> list[str]:
+async def unreported_commands(transport: Transport, session_root: PurePosixPath) -> list[str]:
     """Return the spool directories of the commands without a result.
 
     Args:
         transport: The transport reaching the session host.
-        handle_id: The unique handle identifier for the session.
+        session_root: The session root, which holds the spool.
 
     Returns:
         The name of each directory.
@@ -298,21 +282,23 @@ async def unreported_commands(transport: Transport, handle_id: str) -> list[str]
         TransportError: If the session host can't be reached.
     """
     script = (
-        f"cd {shlex.quote(str(spool_root(handle_id)))} 2>/dev/null || exit 0\n"
+        f"cd {shlex.quote(str(session_root / SPOOL_DIRECTORY))} 2>/dev/null || exit 0\n"
         'for spool in *; do [ ! -d "$spool" ] || [ -f "$spool/rc" ] || echo "$spool"; done'
     )
     names = (await transport.run(posix_command(script))).split()
     return [name for name in names if is_token(name)]  # The session can make other directories.
 
 
-async def drop_commands(transport: Transport, handle_id: str, tokens: Sequence[str]) -> None:
+async def drop_commands(
+    transport: Transport, session_root: PurePosixPath, tokens: Sequence[str]
+) -> None:
     """End the waits for commands that an interrupt dropped.
 
     A command that reported in the meantime keeps its result.
 
     Args:
         transport: The transport reaching the session host.
-        handle_id: The unique handle identifier for the session.
+        session_root: The session root, which holds the spool.
         tokens: The names of the spool directories of the commands.
 
     Raises:
@@ -321,7 +307,7 @@ async def drop_commands(transport: Transport, handle_id: str, tokens: Sequence[s
     if not tokens:
         return
     script = (
-        f"cd {shlex.quote(str(spool_root(handle_id)))} 2>/dev/null || exit 0\n"
+        f"cd {shlex.quote(str(session_root / SPOOL_DIRECTORY))} 2>/dev/null || exit 0\n"
         f"for spool in {shlex.join(tokens)}; do\n"
         '  [ -d "$spool" ] && [ ! -f "$spool/rc" ] || continue\n'
         f'  printf {INTERRUPTED} >"$spool/rc.drop" && '

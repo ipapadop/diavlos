@@ -23,6 +23,7 @@ from diavlos.session import TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.processes import linux_commands
+from tests.unit.fakes import active_record
 from tests.waiting import wait_until
 
 _TMUX_DATA = {
@@ -134,7 +135,7 @@ async def test_container_has_no_processes() -> None:
 
 async def test_ended_dtach_has_no_processes() -> None:
     """A dtach session that already ended has no processes to find."""
-    data = {"handle_id": "no-such-handle"}
+    data = {"handle_id": "no-such-handle", **active_record("no-such-handle")["data"]}
 
     assert await DtachRuntime.process_sessions(data, LocalTransport()) == []
 

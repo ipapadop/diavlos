@@ -98,15 +98,21 @@ command text in process arguments. See [Secrets in commands](docs/sessions.md#se
 #### A session root that vanishes can be taken
 
 A session keeps its working files in the [session root](docs/architecture.md#session-root),
-`/tmp/diavlos-session-<handle>`. Diavlos makes it with mode 0700 at creation, before anything on the
-session host names the handle.
+by default `/tmp/diavlos-session-<handle>`. Diavlos makes it with mode 0700 at creation, before
+anything on the session host names the handle.
 
 The root can be removed while the session runs, for example when `/tmp` is cleaned. Another local
 user who knows the handle can then create the root first. `ps` shows the handle once the session
 runs.
 
 Diavlos refuses such a root. `exec_cmd()`, copies, and new mounts fail and do not write into it.
-Termination leaves it alone.
+Termination leaves it alone. To prevent this, keep the session root in a [directory that only you can
+write to](docs/sessions.md#directory-of-the-session-root). Diavlos checks the owner and
+the mode of that directory, but not the directories above it.
+
+It does not check access control lists. On macOS, a list can let other users add, rename, or delete
+entries of a directory although its mode does not show it. They could then replace the root. Before
+you choose a directory there, look at its list with `ls -lde`.
 
 #### Another local user can block forwards of the caller
 

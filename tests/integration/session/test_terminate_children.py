@@ -234,7 +234,8 @@ async def test_the_commands_work_with_busybox(
 
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = run
-    data = {"handle_id": "busybox"}
+    root = {"path": "/tmp/diavlos-session-busybox", "state": "owned"}
+    data = {"handle_id": "busybox", "session_root": root}
     socket = DtachRuntime.recorded_locator(data)
     child = "trap '' HUP TERM; while :; do sleep 1; done"
     try:

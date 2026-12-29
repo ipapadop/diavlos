@@ -402,6 +402,16 @@ def test_exec_does_not_hold_lock(
             {"workspace": "/w", "keep_log": True},
         ),
         (
+            ["tmux", "work", "/w", "--session-root-parent", "/data"],
+            "tmux",
+            {"session_name": "work", "workspace": "/w", "session_root_parent": "/data"},
+        ),
+        (
+            ["dtach", "/w", "--session-root-parent", "/data"],
+            "dtach",
+            {"workspace": "/w", "keep_log": False, "session_root_parent": "/data"},
+        ),
+        (
             ["docker", "alpine", "--name", "box"],
             "docker",
             {

@@ -9,7 +9,6 @@ from typing import ClassVar
 from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
 from diavlos.host_fallbacks import timeout_fallback
 from diavlos.private_directory import private_root_command
-from diavlos.session_root import session_root_path
 from diavlos.transport import Transport
 
 
@@ -29,18 +28,13 @@ class MountDirectories:
     _SENTINEL_PREFIX: ClassVar[str] = "__DIAVLOS_DIRECTORY_"
     _PROBE_TIMEOUT_SECONDS: ClassVar[int] = 5
 
-    def __init__(self, transport: Transport, handle_id: str) -> None:
+    def __init__(self, transport: Transport) -> None:
         """Initialize directory operations for one session.
 
         Args:
             transport: The destination-host command transport.
-            handle_id: The handle of the session, which names its session root.
-
-        Raises:
-            RegistryDataError: If the handle isn't a safe path component.
         """
         self.transport = transport
-        self._session_root = session_root_path(handle_id)
 
     async def state(self, path: str) -> DirectoryState:
         """Inspect a destination path and report each unsafe state separately.
@@ -69,7 +63,7 @@ class MountDirectories:
         msg = f"Unexpected directory inspection result for {path!r}"
         raise MountSetupError(msg)
 
-    async def create(self, path: str) -> None:
+    async def create(self, path: str, session_root: PurePosixPath) -> None:
         """Create exactly one destination directory with private permissions.
 
         An absent parent is an error and isn't created, so cleanup never has to guess which
@@ -78,14 +72,15 @@ class MountDirectories:
 
         Args:
             path: The destination directory to create.
+            session_root: The root of the session that the directory is made for.
 
         Raises:
             MountSetupError: If the directory can't be created, for example because its parent
                 doesn't exist or isn't writable, or if the session root it belongs in isn't private.
         """
         command = f"mkdir -m 0700 -- {shlex.quote(path)}"
-        if PurePosixPath(path).is_relative_to(self._session_root):
-            command = f"{private_root_command(self._session_root, create=False)} && {command}"
+        if PurePosixPath(path).is_relative_to(session_root):
+            command = f"{private_root_command(session_root, create=False)} && {command}"
         try:
             await self.transport.run(command)
         except TransportError as exc:

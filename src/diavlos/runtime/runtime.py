@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from enum import StrEnum
+from pathlib import PurePosixPath
 from typing import Any, ClassVar
 
 from diavlos.concurrency import SETTLE_SECONDS
@@ -21,6 +22,7 @@ from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
 from diavlos.registry.schema import validate_stop_timeout
+from diavlos.session_root import session_root_path, validate_session_root_parent
 from diavlos.transport import Transport
 
 logger = logging.getLogger(__name__)
@@ -99,15 +101,42 @@ class Runtime(ABC):
     host: str | None = None
     """Host the runtime lives on, or `None` for the local machine."""
 
-    def __init__(self, transport: Transport, registry: SessionRegistry) -> None:
+    def __init__(
+        self,
+        transport: Transport,
+        registry: SessionRegistry,
+        *,
+        session_root_parent: str | None = None,
+    ) -> None:
         """Initialize the runtime's execution and persistence dependencies.
 
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
+            session_root_parent: The absolute directory on the destination host that will hold the
+                session root, or `None` for `/tmp`.
+
+        Raises:
+            ValueError: If `session_root_parent` isn't a usable absolute path.
         """
         self.transport = transport
         self.registry = registry
+        self.session_root_parent = (
+            None
+            if session_root_parent is None
+            else validate_session_root_parent(session_root_parent)
+        )
+
+    def session_root(self, handle_id: str) -> PurePosixPath:
+        """Return the session root of the session that this runtime is created for.
+
+        Args:
+            handle_id: The preallocated session handle.
+
+        Returns:
+            The path on the destination host.
+        """
+        return session_root_path(handle_id, self.session_root_parent)
 
     async def preflight(self) -> None:
         """Reject a creation that can't succeed, before anything external changes."""

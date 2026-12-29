@@ -3,13 +3,19 @@
 
 import os
 import stat
+import subprocess
 from pathlib import Path, PurePosixPath
 
 import pytest
 
 from diavlos.exceptions import TransportError
-from diavlos.private_directory import private_directory_command, private_root_command
+from diavlos.private_directory import (
+    private_directory_command,
+    private_root_command,
+    safe_parent_command,
+)
 from diavlos.transport import LocalTransport
+from tests.unit.fakes import SHELLS
 
 
 def _mode(path: Path) -> int:
@@ -165,3 +171,40 @@ async def test_refuses_exposed_root(
 def test_refuses_unrelated_root(root: str) -> None:
     with pytest.raises(ValueError, match="is not inside"):
         private_directory_command(PurePosixPath("/tmp/a/child"), root=PurePosixPath(root))
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(("mode", "safe"), [(0o755, True), (0o1777, True), (0o777, False)])
+def test_safe_parent_in_each_shell(tmp_path: Path, shell: str, mode: int, *, safe: bool) -> None:
+    parent = tmp_path / "it's a parent"
+    parent.mkdir()
+    parent.chmod(mode)
+
+    command = safe_parent_command(PurePosixPath(parent))
+    done = subprocess.run([shell, "-c", command], capture_output=True, text=True, check=False)
+
+    assert (done.returncode == 0) is safe
+    assert ("sticky bit" in done.stderr) is not safe
+
+
+async def test_parent_of_root_is_safe() -> None:
+    """Root can replace everything anyway. A directory of another user is refused."""
+    await LocalTransport().run(safe_parent_command(PurePosixPath("/usr")))
+
+
+async def test_parent_of_another_user_is_refused() -> None:
+    """The owner of a directory can rename what is in it, whatever its mode."""
+    other = next(
+        (path for path in Path("/var").rglob("*") if _is_foreign(path)),
+        None,
+    )
+    if other is None:
+        pytest.skip("needs a directory of a user that is neither root nor this one")
+
+    with pytest.raises(TransportError, match="sticky bit"):
+        await LocalTransport().run(safe_parent_command(PurePosixPath(other)))
+
+
+def _is_foreign(path: Path) -> bool:
+    status = path.lstat()
+    return stat.S_ISDIR(status.st_mode) and status.st_uid not in {0, os.getuid()}

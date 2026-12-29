@@ -5,7 +5,7 @@ import asyncio
 import logging
 import shlex
 from collections.abc import Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
@@ -1605,7 +1605,7 @@ async def test_cancelled_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     async def absent(_path: str) -> DirectoryState:
         return DirectoryState.ABSENT
 
-    async def create(path: str) -> None:
+    async def create(path: str, _session_root: PurePosixPath) -> None:
         started.set()
         await release.wait()
         created.append(path)
