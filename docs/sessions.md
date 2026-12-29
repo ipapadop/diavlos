@@ -584,15 +584,30 @@ onto a directory that exists, the result depends on the session. A local tmux or
 merges the contents of the two. Otherwise, the source usually becomes a subdirectory of the
 destination.
 
+### Symlinks in a copy to a session
+
+`sync_local_to_remote()` follows symlinks: the session gets a copy of what a link points to, not the
+link. If you copy a directory and a link in it leads out of that directory, the call raises
+`TransportError` and copies nothing. The author of the directory, such as a cloned repository, can
+otherwise choose any file that you can read.
+
+Diavlos does not check a path that is itself a link, because you named it. To include what the links
+of a directory you trust lead to, copy it with `cp -RL` first, and send that copy.
+
 ### Symlinks in a copy from a session
 
-**Caution:** If a session runs untrusted code, copy only paths that the session cannot write, or
-treat the copied files as data from the session host. The session can put a link where you expect a
-file. It can then give you any file of the session host that the transport user can read.
+**Caution:** If a tmux, screen, or dtach session runs untrusted code, copy only paths that the
+session cannot write, or treat the copied files as data from the session host. The session can put a
+link where you expect a file. It can then give you any file of the session host that the transport
+user can read.
 
 `sync_remote_to_local()` follows symlinks: it copies the file or directory that a link points to,
-not the link. In a Docker session, `docker cp` keeps the links of the container as links in the
-staging directory. They then resolve on the Docker host, outside the container.
+not the link.
+
+A Docker session raises `TransportError` instead if a link leads out of what you copy, or is itself
+the path that you copy. Such a link would resolve on the Docker host, outside the container. To copy
+the target of a link, name the target. The Docker host needs `readlink -f` for this check. Without
+it, Diavlos refuses every link.
 
 ### Copy the files of a manifest
 

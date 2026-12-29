@@ -58,6 +58,7 @@ from diavlos.session.job_files import JobPaths
 from diavlos.session.lifecycle import create_session, validate_mount_config
 from diavlos.session_root import STAGING_DIRECTORY
 from diavlos.session_type import SessionType
+from diavlos.symlinks import links_out_command, links_out_error
 from diavlos.transport import Transport
 from diavlos.transport.releasing import releasing
 
@@ -747,7 +748,7 @@ class DockerSession(Session):
             local_path: The target path on the local machine.
 
         Raises:
-            TransportError: If staging or either copy fails.
+            TransportError: If staging or either copy fails, or a symlink leads out of the copy.
         """
         async with self._host_staging() as host_temp:
             name = PurePosixPath(remote_path).name
@@ -756,6 +757,14 @@ class DockerSession(Session):
 
             # The whole path, because `docker cp` copies only the contents of `<directory>/.`.
             await self._run_docker_cp(host_temp, f"{self.container_id}:{remote_path}", str(staged))
+
+            # `docker cp` keeps the links of the container, which the transport would now follow
+            # on the Docker host. The container can't change the staged copy after this check.
+            found = await self.transport.run(links_out_command(host_temp))
+            if links := found.splitlines():
+                raise links_out_error(
+                    remote_path, [link.removeprefix(f"{host_temp}/") for link in links]
+                )
 
             await self.transport.pull(str(staged), local_path)
 

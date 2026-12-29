@@ -160,8 +160,12 @@ diavlos-cli push "$handle" data/input.csv /tmp/input.csv
 diavlos-cli pull "$handle" /tmp/report.txt report.txt
 ```
 
-**Caution:** `pull` follows symlinks. If the session runs code that you do not trust, that code can
-make `pull` copy another file of the session host. See [File copies](cli.md#file-copies).
+If a copy fails with `symlinks lead out of it`, a link in the directory names a file elsewhere. Do
+not copy that file instead, unless the user asks for it.
+
+**Caution:** `pull` from a tmux, screen, or dtach session follows symlinks. If the session runs code
+that you do not trust, that code can make `pull` copy another file of the session host. See [File
+copies](cli.md#file-copies).
 
 To copy many files at once, list them in a JSON file and run `diavlos-cli push-manifest`. See
 [Copies from a manifest](cli.md#copies-from-a-manifest).
