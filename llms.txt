@@ -12,6 +12,7 @@ AGENTS.md.
 ## Start here
 
 - [Guide for agents](https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md): how an agent runs commands and long jobs in sessions
+- [Quick reference for agents](https://github.com/ipapadop/diavlos/blob/main/docs/agent-quick-reference.md): a short text with the most common commands, for the instructions of an agent
 - [AGENTS.md](https://github.com/ipapadop/diavlos/blob/main/AGENTS.md): rules, commands, and checks for changing the code
 - [README](https://github.com/ipapadop/diavlos/blob/main/README.md): overview, installation, and quick start
 

@@ -42,6 +42,8 @@ All notable changes to this project are documented in this file. The format is b
   [Container options](docs/cli.md#container-options).
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
+- A [quick reference for agents](docs/agent-quick-reference.md), a short text for the instructions
+  that an agent always loads.
 
 ### Security
 

@@ -179,11 +179,15 @@ feature, such as jobs, the registry, file copies, forwards, and mounts.
 The [guide for agents][agent-guide] tells a coding agent how to run its work in sessions. To let an
 agent use Diavlos, refer it to that page. `diavlos-cli --help` prints its address too.
 
+If an agent uses Diavlos often, copy the [quick reference for agents][agent-quick-reference] into the
+instructions that it always loads. The agent then reads fewer tokens than with the full guide.
+
 ## Documentation
 
 | Page | Content |
 |---|---|
 | [Guide for agents][agent-guide] | How an agent runs commands and long jobs in sessions |
+| [Quick reference for agents][agent-quick-reference] | A short text for the instructions of an agent |
 | [Requirements][requirements] | Platforms, programs for each feature, and tested versions |
 | [Sessions][sessions] | Session types, commands, output, file copies, and termination |
 | [Transports][transports] | Local and SSH transports, shared connections, and SSH configuration |
@@ -221,6 +225,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 <!-- Full addresses, because PyPI shows this page without the repository. -->
 
 [agent-guide]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md
+[agent-quick-reference]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-quick-reference.md
 [agents]: https://github.com/ipapadop/diavlos/blob/main/AGENTS.md
 [architecture]: https://github.com/ipapadop/diavlos/blob/main/docs/architecture.md
 [changelog]: https://github.com/ipapadop/diavlos/blob/main/CHANGELOG.md

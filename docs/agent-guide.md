@@ -9,6 +9,9 @@ it, follow long jobs, and end it. If you change the code of Diavlos itself, read
 A session keeps running between your tool calls, and after your own process ends. Use one when you
 need a shell that keeps its state, a container, a remote host, or a job that outlives one call.
 
+For a short text to put in the instructions that an agent always loads, see the [quick reference for
+agents](agent-quick-reference.md).
+
 ## Rules
 
 - **Keep the handle.** `create` prints it, and every other command needs it. If you lose it, run
@@ -55,6 +58,10 @@ need a shell that keeps its state, a container, a remote host, or a job that out
 
    The task is complete when `terminate` exits with 0. If it fails, it names what was not released.
    Run it again to retry.
+
+   In tmux and dtach, `terminate` cannot find a process that was started with `setsid`, so end such
+   a process yourself. See [Processes that outlive the
+   terminal](sessions.md#processes-that-outlive-the-terminal).
 
 [Command line](cli.md) describes every command and option.
 
