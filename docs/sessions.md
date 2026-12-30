@@ -250,6 +250,15 @@ then lost to the caller. The `stdout` and `stderr` of the exception hold the end
 had written, up to 64 KiB of each. They are empty if the output cannot be read. If you need the
 result later, start a [durable job](#durable-jobs).
 
+In a tmux session, Diavlos types its line into the first pane of the session:
+
+- **Another pane or window does not matter.** Diavlos keeps to the first pane, also if another one is
+  active. If a user closes the first pane, commands fail, although the tmux session goes on.
+- **Text that a user typed without Enter is deleted**, so that it does not run. This also applies to
+  `run_cmd()` and `start_job()`.
+- **A result always belongs to your command.** If the shell ran something else in its place,
+  `exec_cmd()` raises `SessionExecutionError`.
+
 If the session did not take the command in that time, the message of the exception says so. The
 command may then never run. If the session has ended, `exec_cmd()`, `run_cmd()`, and `start_job()`
 raise `SessionExecutionError`.
@@ -496,7 +505,7 @@ that `run_cmd()` sends reach the scrollback.
 
 | Type | Source of the output | Setup |
 |---|---|---|
-| tmux | The scrollback of the pane. The visible lines of the pane are returned in addition to `lines`. | None |
+| tmux | The scrollback of the first pane. The visible lines of the pane are returned in addition to `lines`. | None |
 | Docker | The logs of the container | None |
 | dtach | A log file, because dtach keeps no scrollback | Create the session with `keep_log=True` |
 

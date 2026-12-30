@@ -14,8 +14,9 @@ def test_tmux_tags_session() -> None:
     """The tag is set in the command list that creates the session, which runs uninterrupted."""
     cmd = TmuxNewSessionCommand(session_name="test", workspace="/ws", owner="h-1")
     assert cmd.render() == (
-        "cd -- /ws 2>/dev/null || cd; "
-        "tmux new-session -d -s test ';' set-option -t =test: @diavlos-handle h-1"
+        "cd -- /ws && diavlos_tmux_pane=$(tmux new-session -d -P -F '#{pane_id}' -s test "
+        "';' set-option -t =test: @diavlos-handle h-1) "
+        '&& tmux set-option -t =test: @diavlos-pane "$diavlos_tmux_pane"'
     )
 
 
@@ -31,9 +32,9 @@ def test_tmux_quotes_values() -> None:
     cmd = TmuxNewSessionCommand(session_name="my session; rm -rf /", workspace="/ws dir", owner="h")
 
     assert cmd.render() == (
-        "cd -- '/ws dir' 2>/dev/null || cd; "
-        "tmux new-session -d -s 'my session; rm -rf /' ';' "
-        "set-option -t '=my session; rm -rf /:' @diavlos-handle h"
+        "cd -- '/ws dir' && diavlos_tmux_pane=$(tmux new-session -d -P -F '#{pane_id}' "
+        "-s 'my session; rm -rf /' ';' set-option -t '=my session; rm -rf /:' @diavlos-handle h) "
+        "&& tmux set-option -t '=my session; rm -rf /:' @diavlos-pane \"$diavlos_tmux_pane\""
     )
 
 

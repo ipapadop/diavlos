@@ -98,7 +98,13 @@ async def test_run_cmd(mock_transport: MagicMock, tmux_session: TmuxSession) -> 
     assert result == "Command sent to tmux session: test-session"
     mock_transport.run.assert_called_once_with(
         TmuxRuntime.targeted_command(
-            "test-session", "send-keys", "-l", "--", "echo hello\r", owner="test-handle", pane=True
+            "test-session",
+            "send-keys",
+            "-l",
+            "--",
+            "\v\x15echo hello\r",
+            owner="test-handle",
+            pane=True,
         )
     )
 
@@ -879,7 +885,13 @@ def test_targeted_command() -> None:
         "if diavlos_tmux_session=$(tmux display-message -p -t =work: "
         "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null) "
         "&& [ \"${diavlos_tmux_session#* }\" = 'work h' ]; "
-        "then tmux send-keys -t \"${diavlos_tmux_session%% *}:\" 'echo hi' Enter; "
+        'then diavlos_tmux_pane=$(tmux list-panes -s -t "${diavlos_tmux_session%% *}" '
+        "-F '#{@diavlos-pane} #{pane_id} #{pane_dead}' "
+        "| sed -n 's/^\\(%[0-9]*\\) \\1 0$/\\1/p'); "
+        'if [ -n "$diavlos_tmux_pane" ]; '
+        "then tmux send-keys -t \"${diavlos_tmux_pane}\" 'echo hi' Enter; "
+        "else printf '%s\\n' 'the original pane of session work is closed or not recorded' >&2; "
+        "false; fi; "
         "else printf '%s\\n' 'can'\"'\"'t find session: work' >&2; false; fi"
     )
 

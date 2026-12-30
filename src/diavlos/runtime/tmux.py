@@ -23,6 +23,9 @@ from .runtime import Runtime, RuntimeStatus
 OWNER_OPTION = "@diavlos-handle"
 """tmux user option that tags a session with the handle of the record owning it."""
 
+PANE_OPTION = "@diavlos-pane"
+"""tmux user option of a session that holds the ID of its first pane, where Diavlos works."""
+
 MAX_SESSION_ROOT_PARENT_BYTES = 64
 """Longest parent, as a quoted shell word, that keeps each line Diavlos types below 1024 bytes.
 While a command runs, the terminal of macOS drops what is longer, and that of Linux at 4096."""
@@ -51,20 +54,30 @@ class TmuxNewSessionCommand(Command):
         interleaving another client's commands, so the session is never seen untagged.
 
         The session starts in the directory of the tmux client. The `-c` option would expand
-        the workspace as a format, in which `#(...)` runs a command. If the workspace doesn't
-        exist, the session starts in the home directory, as with `-c`.
+        the workspace as a format, in which `#(...)` runs a command, and would start the session in
+        the home directory if the workspace doesn't exist. This command then fails instead.
+
+        The ID of the first pane is known only once the session exists, so a second command
+        records it.
 
         Returns:
             The tmux shell command string.
         """
         new_session = shlex.join(
             [
-                *(self.executable, "new-session", "-d", "-s", self.session_name, ";"),
+                *(self.executable, "new-session", "-d", "-P", "-F", "#{pane_id}"),
+                *("-s", self.session_name, ";"),
                 *("set-option", "-t", f"={self.session_name}:"),
                 *(OWNER_OPTION, self.owner),
             ]
         )
-        return f"cd -- {shlex.quote(self.workspace)} 2>/dev/null || cd; {new_session}"
+        set_pane = shlex.join(
+            [self.executable, "set-option", "-t", f"={self.session_name}:", PANE_OPTION]
+        )
+        return (
+            f"cd -- {shlex.quote(self.workspace)} && diavlos_tmux_pane=$({new_session}) "
+            f'&& {set_pane} "$diavlos_tmux_pane"'
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +121,7 @@ class TmuxRuntime(Runtime):
     # a leading `-` as an option.
     _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f:./#\\]|^[$@%=-]|;\Z")
     _resolved_variable = "diavlos_tmux_session"
+    _pane_variable = "diavlos_tmux_pane"
     _version_pattern = re.compile(r"([0-9]+)\.([0-9]+)")
 
     def __init__(
@@ -187,7 +201,8 @@ class TmuxRuntime(Runtime):
             subcommand: The tmux command, such as `send-keys`.
             *args: The arguments following the target.
             owner: The handle the session must be tagged with.
-            pane: If `True`, targets the session's active pane. If `False`, targets the session.
+            pane: If `True`, targets the session's original pane, whichever is active, and fails if
+                it is closed. If `False`, targets the session.
             replace_shell: If `True`, tmux takes the place of the shell, so that a signal sent to
                 the shell reaches it.
 
@@ -195,17 +210,26 @@ class TmuxRuntime(Runtime):
             A shell snippet that exits non-zero when no session has exactly that name
             and tag.
         """
-        suffix = ":" if pane else ""
-        target = f'"${{{cls._resolved_variable}%% *}}{suffix}"'
+        variable = cls._pane_variable if pane else f"{cls._resolved_variable}%% *"
         command = shlex.join([cls.executable, subcommand, "-t"])
         if replace_shell:
             command = f"exec {command}"
         rest = f" {shlex.join(args)}" if args else ""
+        action = f'{command} "${{{variable}}}"{rest}'
+        if pane:
+            closed = shlex.quote(
+                f"the original pane of session {session_name} is closed or not recorded"
+            )
+            action = (
+                f"{cls._pane_variable}=$({cls._find_pane()}); "
+                f'if [ -n "${cls._pane_variable}" ]; then {action}; '
+                f"else printf '%s\\n' {closed} >&2; false; fi"
+            )
         error = shlex.quote(f"can't find session: {session_name}")
         return (
             f"if {cls._resolve_session(session_name)} "
             f"&& {cls._identity_matches(session_name, owner)}; "
-            f"then {command} {target}{rest}; "
+            f"then {action}; "
             f"else printf '%s\\n' {error} >&2; false; fi"
         )
 
@@ -341,6 +365,24 @@ class TmuxRuntime(Runtime):
         raise SessionSetupError(msg)
 
     @classmethod
+    async def has_pane(cls, connection: TmuxConnection, locator: str) -> bool:
+        """Return whether the original pane of a session is open.
+
+        Args:
+            connection: The transport and owner tag from `connect`.
+            locator: The name of the tmux session.
+
+        Returns:
+            `False` if the pane is closed, its process has ended, or the session is absent;
+            `True` otherwise.
+        """
+        command = (
+            f"if {cls._resolve_session(locator)} "
+            f"&& {cls._identity_matches(locator, connection.owner)}; then {cls._find_pane()}; fi"
+        )
+        return bool((await connection.transport.run(command)).strip())
+
+    @classmethod
     async def kill(
         cls,
         connection: TmuxConnection,
@@ -433,6 +475,20 @@ class TmuxRuntime(Runtime):
         return (
             f"{cls._resolved_variable}=$({program} display-message -p -t {target} "
             f"'#{{session_id}} #{{session_name}} #{{{OWNER_OPTION}}}' 2>/dev/null)"
+        )
+
+    @classmethod
+    def _find_pane(cls) -> str:
+        """Render a command that prints the ID of the original pane of the resolved session.
+
+        Returns:
+            The shell command; it prints nothing if the pane is closed or its process has ended.
+        """
+        fields = shlex.quote(f"#{{{PANE_OPTION}}} #{{pane_id}} #{{pane_dead}}")
+        return (
+            f"{shlex.quote(cls.executable)} list-panes -s "
+            f'-t "${{{cls._resolved_variable}%% *}}" -F {fields} '
+            r"| sed -n 's/^\(%[0-9]*\) \1 0$/\1/p'"
         )
 
     @classmethod

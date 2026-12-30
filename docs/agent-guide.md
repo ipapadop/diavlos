@@ -62,7 +62,7 @@ need a shell that keeps its state, a container, a remote host, or a job that out
 
 | Type | Use it for | State between two `exec` calls |
 |---|---|---|
-| `create tmux NAME WORKSPACE` | Work on a host. It starts in `WORKSPACE`, and a user can attach to it. | The directory and exported variables stay |
+| `create tmux NAME WORKSPACE` | Work on a host. It starts in `WORKSPACE`, which must exist, and a user can attach to it. | The directory and exported variables stay |
 | `create dtach WORKSPACE` | Work on a host without tmux. It does not enter `WORKSPACE`, so run `cd` first. | The directory and exported variables stay |
 | `create docker IMAGE` | Work in a container. | Only files stay. Start each command with `cd DIR &&` |
 
@@ -81,6 +81,7 @@ of `diavlos-cli` exits with 1 or 2, as a command can too, so check stderr to tel
 | 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs) |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session is gone, and its record was released | Create a new session |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
+| 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
 | 2 | A line that starts with `usage: diavlos-cli`, then a line with `error:` | The arguments of `diavlos-cli` are wrong, and no command ran | Correct the arguments |
 
 **Caution:** After a timeout, do not run the same command again at once. The first one still runs.
