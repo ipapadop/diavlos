@@ -8,49 +8,20 @@ Run this example two times:
 2. `resume` loads the registry, finds the session, waits for the job, and terminates the session.
 
 If `start` stops before it is complete, `resume` releases what it left behind. Do not run the two
-commands at the same time, because this registry file has no lock.
+commands at the same time, because `resume` would release a session that `start` still creates.
 
 `docs/registry.md` describes the registry and recovery after a crash.
 """
 
 import argparse
 import asyncio
-import json
-import os
 import sys
 from pathlib import Path
-from typing import Any
 
-from diavlos import Diavlos, DiavlosError, SessionFactory, SessionRegistry, SessionType
+from diavlos import Diavlos, DiavlosError, FileSessionRegistry, SessionFactory, SessionType
 from diavlos.transport import LocalTransport
 
 COMMAND = 'for i in 1 2 3 4 5; do echo "step $i"; sleep 1; done'
-
-
-def open_registry(path: Path) -> SessionRegistry:
-    """Load a registry that writes each change to its file.
-
-    Diavlos records each resource before it creates the resource. The record survives a crash only
-    if it is on disk before the callback returns.
-
-    Args:
-        path: The registry file. It does not have to exist.
-
-    Returns:
-        The registry.
-    """
-
-    def save(data: dict[str, Any]) -> None:
-        # The replacement is atomic, so a crash leaves the old file or the new one, never a part.
-        temporary = path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(data, stream, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-    return SessionRegistry(data, on_change=save)
 
 
 async def start(diavlos: Diavlos) -> None:
@@ -117,7 +88,9 @@ async def main() -> None:
     args = parser.parse_args()
 
     try:
-        diavlos = Diavlos(LocalTransport(), SessionFactory(), registry=open_registry(args.registry))
+        diavlos = Diavlos(
+            LocalTransport(), SessionFactory(), registry=FileSessionRegistry(args.registry)
+        )
         await (start(diavlos) if args.step == "start" else resume(diavlos))
     except DiavlosError as e:
         sys.exit(f"Error: {e}")

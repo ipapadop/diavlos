@@ -19,7 +19,9 @@ from .exceptions import (
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
+    RegistryConflictError,
     RegistryDataError,
+    RegistryLockError,
     SessionCleanupError,
     SessionExecutionError,
     SessionHostError,
@@ -32,7 +34,7 @@ from .exceptions import (
 from .forward import ForwardSpec, ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
 from .manifest import SyncMapping, resolve_manifest
 from .mount import MountAccess, MountSpec, ResolvedMount, SSHFSConfig
-from .registry import SessionRegistry
+from .registry import FileSessionRegistry, SessionRegistry
 from .registry.resources import ResourceState
 from .runtime import RuntimeStatus
 from .session import (
@@ -67,6 +69,7 @@ __all__: list[str] = [
     "DiavlosError",
     "DockerSession",
     "DtachSession",
+    "FileSessionRegistry",
     "ForwardCleanupError",
     "ForwardConfigurationError",
     "ForwardSetupError",
@@ -82,7 +85,9 @@ __all__: list[str] = [
     "MountSetupError",
     "MountSpec",
     "ReconcileReport",
+    "RegistryConflictError",
     "RegistryDataError",
+    "RegistryLockError",
     "ResolvedForward",
     "ResolvedMount",
     "ResolvedReverseForward",

@@ -244,8 +244,8 @@ asyncio.run(main())
 - A command that fails is a result, not an exception. Check `result.ok`, or call `result.check()` to
   raise `SessionExecutionError`.
 - All package errors derive from `DiavlosError`.
-- The registry is in memory. If a later process must find the session, save the registry at each
-  change. See [Save each change](registry.md#save-each-change).
+- The registry is in memory. If a later process must find the session, use a `FileSessionRegistry`,
+  or save each change in your own way. See [Persistence](registry.md#persistence).
 
 ## Related pages
 

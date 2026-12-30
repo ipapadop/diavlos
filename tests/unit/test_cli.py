@@ -132,42 +132,6 @@ def test_a_missing_file_is_an_empty_registry(file: cli.RegistryFile) -> None:
     assert not file.path.parent.exists()
 
 
-def test_failed_save_keeps_file(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> None:
-    with _locked(file) as registry:
-        _add(registry, "h")
-        monkeypatch.setattr(cli.os, "fsync", MagicMock(side_effect=OSError("disk full")))
-        with pytest.raises(OSError, match="disk full"):
-            _add(registry, "other")
-        assert registry.list_sessions() == ["h"]
-
-    assert _handles(file) == ["h"]
-    assert sorted(path.name for path in file.path.parent.iterdir()) == [
-        "sessions.json",
-        "sessions.json.lock",
-    ]
-
-
-def test_a_save_keeps_a_symbolic_link(tmp_path: Path) -> None:
-    target, link = tmp_path / "real.json", tmp_path / "link.json"
-    link.symlink_to(target)
-
-    with _locked(cli.RegistryFile(link)) as registry:
-        _add(registry, "h")
-
-    assert link.is_symlink()
-    assert "h" in json.loads(target.read_text())["sessions"]
-
-
-def test_change_needs_lock(file: cli.RegistryFile) -> None:
-    with _locked(file) as registry:
-        _add(registry, "h")
-
-    with pytest.raises(RuntimeError, match="lock"):
-        registry.delete_session("h")
-
-    assert _handles(file) == ["h"]
-
-
 def test_concurrent_changes_are_all_kept(file: cli.RegistryFile) -> None:
     """Each thread opens the lock file itself, so they exclude each other as processes do."""
 
@@ -378,7 +342,7 @@ def test_exec_does_not_hold_lock(
     session.__enter__.return_value = session
 
     async def exec_cmd(command: str, *, timeout: float | None, **_scope: Any) -> CommandResult:
-        with Path(f"{file.path}.lock").open() as lock:
+        with Path(f"{file.path}.command.lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return CommandResult(command, 3, "out", f"err {timeout}")
 
@@ -570,7 +534,7 @@ def test_interrupt_ends_lock_wait(
     hosts[None] = _host("h")
     with _locked(file) as registry:
         _add(registry, "h")
-    holder = os.open(file.path.with_name(f"{file.path.name}.lock"), os.O_RDWR)
+    holder = os.open(file.path.with_name(f"{file.path.name}.command.lock"), os.O_RDWR)
     fcntl.flock(holder, fcntl.LOCK_EX)
     interrupt = threading.Timer(0.3, signal.raise_signal, [signal.SIGINT])
     interrupt.start()

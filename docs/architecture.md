@@ -60,8 +60,9 @@ These rules apply to the components:
 
 - Each session class declares the schema of the data that it stores in the registry.
 - Docker sessions use a transport and also drive containers through the Docker SDK.
-- The application, not Diavlos, serializes and persists the registry. The registry is in
-  `diavlos.registry` and does not depend on the session package.
+- The application decides how to persist the registry. `SessionRegistry` depends on no format and
+  keeps its data in memory. `FileSessionRegistry` is optional, and only it depends on JSON and a file.
+- The registry is in `diavlos.registry` and does not depend on the session package.
 - A session type is a name. `register_session` adds a name for a custom backend. The registry
   refuses a record of a type that is not registered.
 
@@ -427,6 +428,8 @@ application, see [Concurrency](concurrency.md#concurrency) and
 - The objects of one registry belong to one event loop.
 - Registry access, `Session.close()`, and the `forwards`, `mounts`, and `reverse_forwards`
   properties are synchronous.
+- A change of a `FileSessionRegistry` blocks the loop until it is on disk. Every step is recorded
+  before it is taken, so the step would have to wait in any case.
 - Nothing else may block the loop.
 - Only `concurrency.py` starts a thread. `tests/unit/test_static_conventions.py` enforces this
   rule.
@@ -553,10 +556,11 @@ or of the lock.
 `cli.py` is also an example application, so it imports only the public `diavlos` package. It
 follows these rules:
 
-- It keeps its registry in a locked JSON file.
+- It keeps its registry in a `FileSessionRegistry`.
 - It reaches each session through a `Diavlos` object for the host of that session.
-- A command that changes the file holds the lock from the load to the last save. `exec`,
-  `attach`, the copies, and the commands for jobs release the lock before they run.
+- A command that changes the file holds a lock of the CLI from the load to the last save, so that a
+  second command waits and does not fail with a conflict. `exec`, `attach`, the copies, and the
+  commands for jobs release the lock before they run.
 - If another process holds the lock, the program tries again until it gets the lock, so that an
   interrupt ends the wait.
 - Each command runs in an `asyncio.run()` of its own.
@@ -599,6 +603,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `registry.py` | `SessionRegistry`: storage, mutation, and the `on_change` persistence callback. |
+| `file.py` | `FileSessionRegistry`: the optional registry that saves each change to a JSON file. It locks the file for one change at a time, and refuses a change to a record that another process changed. |
 | `resource_lock.py` | `ResourceLock`, the lock between the tasks of a session. |
 | `records.py` | The resource-ownership fields that the session-data schemas of the backends share. |
 | `schema.py` | The shape of an entry, the lifecycle states, the handle rule, and schema validation for each type. Keeps `stages_mounts` with the schema of each type. |

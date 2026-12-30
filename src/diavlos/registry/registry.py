@@ -23,6 +23,7 @@ class SessionRegistry:
     Persistence is the caller's responsibility: `data` is a plain, JSON-compatible dictionary
     that can be serialized and passed back to the constructor. Pass `on_change` to persist it
     after every mutation. Session lifecycles need each step to be durable before they act.
+    `FileSessionRegistry` is a ready-made alternative that saves to a JSON file.
 
     Each entry holds a `schema_version`, the session `type`, its lifecycle `state`, the
     Diavlos-managed session `data`, and an opaque `user_data` value that Diavlos stores but

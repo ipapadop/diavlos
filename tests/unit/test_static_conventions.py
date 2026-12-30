@@ -83,6 +83,9 @@ BLOCKING_CALLS = {
 }
 """Calls that stop every session of the event loop while one of them waits."""
 
+BLOCKING_USERS = {Path("src/diavlos/registry/file.py")}
+"""A change of the registry is synchronous, so it cannot await the lock of the file."""
+
 THREAD_MODULES = {"threading", "concurrent.futures"}
 THREAD_USERS = {Path("src/diavlos/concurrency.py")}
 """The Docker SDK cannot give up an `exec` it waits for, so one module runs it in a thread."""
@@ -114,7 +117,7 @@ def test_source_waits_only_on_the_event_loop() -> None:
         violations.extend(
             f"{relative}:{node.lineno}"
             for node in ast.walk(tree)
-            if _blocks_the_event_loop(node)
+            if (relative not in BLOCKING_USERS and _blocks_the_event_loop(node))
             or (relative not in THREAD_USERS and _imports_threads(node))
         )
 

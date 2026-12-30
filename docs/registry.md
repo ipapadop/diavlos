@@ -7,12 +7,53 @@ sweep, and clean up sessions. The snippets run in a coroutine and use a `diavlos
 instance of `Diavlos`.
 
 `SessionRegistry` keeps the metadata of sessions in memory only. Each session has one record, stored
-under its handle.
+under its handle. `FileSessionRegistry` also saves each change to a file.
 
 ## Persistence
 
-Your application saves the registry. Serialize `registry.data`, a JSON-compatible dictionary, in any
-way, and pass it back as `SessionRegistry(data)` to rebuild sessions later.
+The registry is not saved unless you choose how:
+
+- [Save to a file](#save-to-a-file) with `FileSessionRegistry`.
+- [Save each change](#save-each-change) in your own way, for example to a database.
+
+You can also save the registry by hand. Serialize `registry.data`, a JSON-compatible dictionary, in
+any way, and pass it back as `SessionRegistry(data)` to rebuild sessions later.
+
+### Save to a file
+
+`FileSessionRegistry` saves each change to a JSON file before Diavlos acts on it. Use it in place of
+`SessionRegistry`:
+
+```python
+from diavlos import Diavlos, FileSessionRegistry, LocalTransport, SessionFactory
+
+registry = FileSessionRegistry("~/.local/state/my-app/sessions.json")
+diavlos = Diavlos(LocalTransport(), SessionFactory(), registry)
+```
+
+The first change creates the file, and its directory if necessary. Only the owner can read the file.
+A crash leaves the old contents or the new contents, never a part.
+
+Several processes can use one file:
+
+- A change takes a lock on `FILE.lock`, loads the file again, and replaces only the record of its own
+  session. The changes of other processes to other sessions stay.
+- If another process changed the same session, the change raises `RegistryConflictError`, and the
+  operation stops before its next step. Build a new `FileSessionRegistry` and a new `Diavlos` to
+  continue from the current record.
+- A registry shows the file as it was when you built it, with its own changes. To see the sessions of
+  other processes, build a new one.
+- If another process holds the lock for longer than `lock_timeout`, by default 10 seconds, the change
+  raises `RegistryLockError`.
+
+These limits apply:
+
+- A change blocks the event loop while it waits for the lock and until the file is on disk. This
+  usually takes milliseconds.
+- `user_data` must be serializable as JSON.
+- Use the file from one machine only, and on a local filesystem. The record of a local session does
+  not name the machine, so from another machine the session looks vanished.
+- Write to the file only through `FileSessionRegistry`. The lock does not stop other programs.
 
 ### Save each change
 
@@ -46,8 +87,8 @@ def save(data: dict) -> None:
 registry = SessionRegistry(json.loads(path.read_text()) if path.exists() else None, on_change=save)
 ```
 
-This example is sufficient for one process. For a file that several processes share, see
-`RegistryFile` in [`src/diavlos/cli.py`](../src/diavlos/cli.py), which adds a lock.
+This example is sufficient for one process. For a file that several processes share, use
+[`FileSessionRegistry`](#save-to-a-file).
 
 ## Record contents
 

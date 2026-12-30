@@ -26,7 +26,8 @@ Diavlos runs shell commands on local and remote hosts by design. It trusts its c
   use them.
 - `SSHTransport` uses the system `ssh` and `scp` clients and their configuration, including host key
   checking. Diavlos does not handle passwords or keys.
-- The registry is held in memory. An application that saves it owns the file and its permissions.
+- The registry is held in memory by default. An application that saves it owns the file and its
+  permissions. `FileSessionRegistry` makes its file readable only by the owner.
   See [Persistence](docs/registry.md#persistence).
 
 A vulnerability is a way for input that respects these rules to do something that the caller did not

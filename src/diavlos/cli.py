@@ -4,7 +4,7 @@
 It is also an example of an application built on Diavlos. It uses only what the `diavlos` package
 exports, and does the three things the library leaves to its caller:
 
-- `RegistryFile` persists the registry, through the `on_change` hook of `SessionRegistry`.
+- `RegistryFile` keeps the registry in a file, and makes the commands that change it take turns.
 - `connect` chooses the transport that reaches the host of a session.
 - `configure_logging` decides what is logged.
 """
@@ -20,7 +20,6 @@ import select
 import shlex
 import subprocess
 import sys
-import tempfile
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -32,6 +31,7 @@ from diavlos import (
     ContainerOptions,
     Diavlos,
     DiavlosError,
+    FileSessionRegistry,
     ForwardCleanupError,
     ForwardSetupError,
     ForwardSpec,
@@ -40,7 +40,6 @@ from diavlos import (
     MountAccess,
     MountCleanupError,
     MountSpec,
-    RegistryDataError,
     ResourceState,
     ReverseForwardSpec,
     Session,
@@ -70,15 +69,14 @@ BROKEN_PIPE = 141
 
 
 class RegistryFile:
-    """A session registry in a JSON file that several processes can use.
+    """The registry file of the command line, and the lock between its commands.
 
-    A process that changes the registry holds a lock from loading the file until its last change is
-    saved, so no process overwrites the changes of another. Reading needs no lock, because a save
-    replaces the whole file at once. The lock is advisory: it protects only against processes that
-    also take it, and it needs a local filesystem.
+    `FileSessionRegistry` saves each change, and refuses one to a session that another process
+    changed. A command here instead waits for its turn: it holds a lock of its own from loading
+    the file until its last change is saved. Reading needs no lock.
 
     Attributes:
-        path: The JSON file, with symbolic links resolved so that a save keeps them.
+        path: The JSON file, with symbolic links resolved so that every name of it shares a lock.
     """
 
     def __init__(self, path: Path) -> None:
@@ -88,7 +86,6 @@ class RegistryFile:
             path: The JSON file.
         """
         self.path = path.expanduser().resolve()
-        self._locked = False
 
     def read(self) -> SessionRegistry:
         """Load the registry for a command that changes nothing.
@@ -99,32 +96,25 @@ class RegistryFile:
         Raises:
             RegistryDataError: If the file doesn't hold a valid registry.
         """
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = None
-        except ValueError as exc:
-            msg = f"{self.path} is not a JSON file: {exc}"
-            raise RegistryDataError(msg) from exc
-        return SessionRegistry(data, on_change=self._save)
+        return FileSessionRegistry(self.path)
 
     @asynccontextmanager
     async def locked(self) -> AsyncGenerator[SessionRegistry]:
-        """Load the registry and save each change to it, while no other process can.
+        """Load the registry while no other command can change it.
 
-        The lock is on a file of its own, because a save replaces the registry file. It ends with
-        the process, so a crash doesn't leave it behind. A lock that another process holds is
+        The lock is not the one that a save takes, which no process may hold for long. It ends
+        with the process, so a crash doesn't leave it behind. A lock that another command holds is
         tried again at intervals, because a blocking wait would also keep the event loop from
         delivering an interrupt.
 
         Yields:
-            The registry. A change made after the block ends is refused.
+            The registry.
 
         Raises:
             RegistryDataError: If the file doesn't hold a valid registry.
         """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        lock_path = self.path.with_name(f"{self.path.name}.command.lock")
         descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if not _try_lock(descriptor):
@@ -132,43 +122,9 @@ class RegistryFile:
                 # Another process holds the lock, so nothing in this one can signal its release.
                 while not _try_lock(descriptor):  # noqa: ASYNC110
                     await asyncio.sleep(LOCK_POLL_SECONDS)
-            self._locked = True
             yield self.read()
         finally:
-            self._locked = False
             os.close(descriptor)
-
-    def _save(self, data: dict[str, Any]) -> None:
-        """Replace the file durably, as `on_change` must before Diavlos acts on a change.
-
-        The file is readable by its owner alone, because it names hosts, paths, and `user_data`.
-
-        Args:
-            data: The registry contents.
-
-        Raises:
-            RuntimeError: If the lock isn't held, so the save could lose a change of another
-                process.
-        """
-        if not self._locked:
-            msg = "The registry was changed without holding its lock"
-            raise RuntimeError(msg)
-        descriptor, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(data, stream, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            Path(temporary).replace(self.path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
-        # Without this, a power failure could bring the old file back.
-        directory = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
 
 
 def _try_lock(descriptor: int) -> bool:
@@ -256,9 +212,9 @@ async def open_session(file: RegistryFile, handle_id: str) -> Session:
     """Rebuild a running session, restoring any of its mounts and forwards that are down.
 
     The lock is released on return, so a long command or attach doesn't block other processes.
-    The returned session can run commands, but it can't change the registry. It doesn't notice
-    if another process terminates the session: its next command fails, and can leave an empty
-    session root in `/tmp`.
+    The returned session is only for running commands, not for changing its mounts or forwards,
+    which needs the lock. It doesn't notice if another process terminates the session: its next
+    command fails, and can leave an empty session root in `/tmp`.
 
     Args:
         file: The registry file.

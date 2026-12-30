@@ -18,8 +18,8 @@ or on a remote host over SSH. A session continues to run after your program exit
 each resource before it creates it, so a later process can find the session again, or remove exactly
 what Diavlos created.
 
-To recover after a crash, your application must save the [registry][registry-save-each-change] each
-time it changes.
+To recover after a crash, the [registry][registry-persistence] must be saved each time it changes.
+Use `FileSessionRegistry`, or save it in your own way.
 
 Use Diavlos to:
 
@@ -30,7 +30,7 @@ Use Diavlos to:
 - Work on your local files from a remote session, with [reverse SSHFS][sshfs-mounts]. The remote host
   mounts directories of your machine, so you do not copy them first.
 - Forward ports in both directions.
-- Find, rebuild, and clean up sessions from a registry that your application stores.
+- Find, rebuild, and clean up sessions from a saved registry.
 
 Diavlos is an asyncio library. Every call that reaches a host is a coroutine.
 
@@ -48,7 +48,7 @@ flowchart LR
 - `Diavlos` is the entry point. It creates sessions on one host and finds them again.
 - A **session** is a Docker container, a tmux session, or a dtach process that Diavlos owns.
 - A **transport** runs commands and copies files, locally or over SSH.
-- The **registry** records each session in memory. Your application saves it.
+- The **registry** records each session in memory, and optionally in a file.
 
 [Architecture][architecture] describes the components and the design rules.
 
@@ -234,7 +234,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 [integration-testing]: https://github.com/ipapadop/diavlos/blob/main/docs/integration-testing.md
 [license]: https://github.com/ipapadop/diavlos/blob/main/LICENSE
 [registry]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md
-[registry-save-each-change]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md#save-each-change
+[registry-persistence]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md#persistence
 [requirements]: https://github.com/ipapadop/diavlos/blob/main/docs/requirements.md
 [security]: https://github.com/ipapadop/diavlos/blob/main/SECURITY.md
 [security-known-limits]: https://github.com/ipapadop/diavlos/blob/main/SECURITY.md#known-limits

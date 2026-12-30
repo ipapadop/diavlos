@@ -291,8 +291,10 @@ machine its own `DIAVLOS_REGISTRY`.
 2. The file that `$DIAVLOS_REGISTRY` names.
 3. `diavlos/sessions.json` in `$XDG_STATE_HOME`, or in `~/.local/state` if that variable is not set.
 
-A command that changes the file takes a lock, so several commands can run at once. If an application
-uses the same file, it must take the same lock with `flock`, on `FILE.lock`.
+A command that changes the file takes a lock on `FILE.command.lock`, so such commands wait for each
+other. If an application uses the same file, it must open it with
+[`FileSessionRegistry`](registry.md#save-to-a-file). It does not wait for a command, but neither
+overwrites the changes of the other: a change to a session that the other one changed fails.
 
 ## Example application
 
