@@ -19,6 +19,7 @@ import pytest
 
 from diavlos.transport.process import run_process
 from tests.processes import OWN_GROUP, SETSID, end_session, is_running
+from tests.waiting import wait_until
 
 
 async def test_captures_streams_and_status() -> None:
@@ -93,9 +94,11 @@ async def test_cancellation_kills_child(tmp_path: Path) -> None:
     """A cancelled caller no longer waits for the child, so nothing else would end it."""
     pid_file = tmp_path / "pid"
     running = asyncio.create_task(run_process(_sleeper(pid_file), capture_output=True))
-    # The child, not this loop, writes the file, so there is no event to wait for.
-    while not pid_file.exists() or not pid_file.read_text():  # noqa: ASYNC110
-        await asyncio.sleep(0.01)
+    await wait_until(
+        lambda: pid_file.exists() and bool(pid_file.read_text()),
+        description="the child to write its PID",
+        timeout=10,
+    )
 
     running.cancel()
 

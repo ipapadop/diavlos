@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Implementations of different session types."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .docker_data import DockerSessionData
 from .dtach_session import DtachSession, DtachSessionData
@@ -41,7 +41,7 @@ __all__: list[str] = [
 
 if not TYPE_CHECKING:
     # Hidden from checkers, for which it would make every name exist.
-    def __getattr__(name: str) -> Any:
+    def __getattr__(name: str) -> object:
         """Import `DockerSession` on first use, so importing the package skips the Docker SDK.
 
         Args:
@@ -54,7 +54,7 @@ if not TYPE_CHECKING:
             AttributeError: For any other name.
         """
         if name == "DockerSession":
-            from .docker_session import DockerSession  # noqa: PLC0415
+            from .docker_session import DockerSession
 
             return DockerSession
         msg = f"module {__name__!r} has no attribute {name!r}"

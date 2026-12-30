@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The base class of transports."""
+
 import asyncio
 import os
 from abc import ABC, abstractmethod

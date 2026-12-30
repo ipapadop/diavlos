@@ -8,6 +8,7 @@ import pytest
 from diavlos import ScreenSession, SessionSetupError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
+    ScreenConnection,
     ScreenRuntime,
     chunk_stuff,
     escape_stuff,
@@ -167,8 +168,6 @@ def test_session_type_has_screen() -> None:
 
 async def test_probe_scoped_to_private_screendir(mock_transport: MagicMock) -> None:
     """Probe checks only the session's private SCREENDIR (no prefix collisions)."""
-    from diavlos.runtime.screen import ScreenConnection, ScreenRuntime
-
     connection = ScreenConnection(
         transport=mock_transport,
         owner="test-handle",
@@ -190,8 +189,6 @@ async def test_probe_scoped_to_private_screendir(mock_transport: MagicMock) -> N
 
 async def test_find_process_sessions_reads_the_window_shells(mock_transport: MagicMock) -> None:
     """Child-process lookup reads the window shells of the private screen session."""
-    from diavlos.runtime.screen import ScreenRuntime
-
     mock_transport.run.side_effect = ["__DIAVLOS_SCREEN_PRESENT__\n", "4242\n5151\n"]
 
     sessions = await ScreenRuntime._find_process_sessions(
@@ -209,8 +206,6 @@ async def test_find_process_sessions_is_empty_when_the_session_is_absent(
     mock_transport: MagicMock,
 ) -> None:
     """Nothing is looked up once the screen session is gone."""
-    from diavlos.runtime.screen import ScreenRuntime
-
     mock_transport.run.return_value = "__DIAVLOS_SCREEN_ABSENT__\n"
 
     sessions = await ScreenRuntime._find_process_sessions(
@@ -222,8 +217,6 @@ async def test_find_process_sessions_is_empty_when_the_session_is_absent(
 
 async def test_kill_quits_session_in_private_screendir(mock_transport: MagicMock) -> None:
     """Kill targets the owned session inside the private SCREENDIR."""
-    from diavlos.runtime.screen import ScreenConnection, ScreenRuntime
-
     connection = ScreenConnection(
         transport=mock_transport,
         owner="test-handle",

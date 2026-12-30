@@ -356,17 +356,18 @@ async def test_operations_wrap_transport_failures(
     transport.run.side_effect = error
     provider = SSHFSProvider(transport, SSHFSConfig("alice@caller"))
 
+    if method == "check_capabilities":
+        call = provider.check_capabilities()
+    elif method == "mount":
+        call = provider.mount(ResolvedMount(MountSpec("/source", "/target"), "/target"))
+    elif method == "health":
+        call = provider.health("/target")
+    elif method == "stop_unfinished":
+        call = provider.stop_unfinished(TAG)
+    else:
+        call = provider.unmount("/target", TAG)
     with pytest.raises(exception_type) as excinfo:
-        if method == "check_capabilities":
-            await provider.check_capabilities()
-        elif method == "mount":
-            await provider.mount(ResolvedMount(MountSpec("/source", "/target"), "/target"))
-        elif method == "health":
-            await provider.health("/target")
-        elif method == "stop_unfinished":
-            await provider.stop_unfinished(TAG)
-        else:
-            await provider.unmount("/target", TAG)
+        await call
 
     assert excinfo.value.__cause__ is error
 
@@ -465,12 +466,13 @@ def _fake_programs(tmp_path: Path, findmnt_output: str, findmnt_exit: int) -> Pa
     [(TAG, 0, True), (OTHER_TAG, 0, False), ("", 1, False), (f"{TAG}' '{OTHER_TAG}", 0, False)],
 )
 def test_unmount_checks_tag(
+    *,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     shell: str,
     findmnt_output: str,
     findmnt_exit: int,
-    unmounted: bool,  # noqa: FBT001 - a parametrized expectation
+    unmounted: bool,
 ) -> None:
     """Only the mount still named by the tag is unmounted, in bash, dash, and zsh alike."""
     log = _fake_programs(tmp_path, findmnt_output, findmnt_exit)

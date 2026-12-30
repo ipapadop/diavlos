@@ -187,7 +187,7 @@ class ScreenRuntime(Runtime):
     _version_pattern = re.compile(r"([0-9]+)\.([0-9]+)")
     _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f/\\]")
 
-    def __init__(  # noqa: PLR0913 - one argument for each part of the runtime's identity
+    def __init__(
         self,
         transport: Transport,
         registry: SessionRegistry,
@@ -313,7 +313,7 @@ class ScreenRuntime(Runtime):
     async def acquire(
         self,
         handle_id: str,
-        mounts: Sequence[ResolvedMount],  # noqa: ARG002 - screen mounts nothing
+        mounts: Sequence[ResolvedMount],
     ) -> str:
         """Create the private SCREENDIR and start the detached screen session.
 

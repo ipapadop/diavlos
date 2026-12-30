@@ -55,7 +55,7 @@ class ScreenSession(SpooledSession):
     registry_schema = ScreenSessionData
     runtime_class = ScreenRuntime
 
-    def __init__(  # noqa: PLR0913 - one argument for each part of the session's identity
+    def __init__(
         self,
         transport: Transport,
         *,
@@ -123,7 +123,7 @@ class ScreenSession(SpooledSession):
         return session
 
     @classmethod
-    async def create(  # noqa: PLR0913 - the session factory's arguments mirror the constructor's
+    async def create(
         cls,
         transport: Transport,
         registry: SessionRegistry,

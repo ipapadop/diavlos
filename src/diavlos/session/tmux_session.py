@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""A session in a tmux session."""
+
 import logging
 from collections.abc import Sequence
 from typing import Any, Self, cast

@@ -264,7 +264,11 @@ class DtachRuntime(Runtime):
             "runtime": OwnedResource(self.locator, ResourceState.PLANNED).to_dict(self.locator_key),
         }
 
-    async def acquire(self, handle_id: str, mounts: Sequence[ResolvedMount]) -> str:
+    async def acquire(
+        self,
+        handle_id: str,
+        mounts: Sequence[ResolvedMount],
+    ) -> str:
         """Create the directory, FIFO, and log, then start dtach.
 
         The directory must not exist yet and is created private, so nothing else can be at

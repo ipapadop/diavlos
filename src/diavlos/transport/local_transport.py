@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The transport that runs commands on the local machine."""
+
 import asyncio
 import os
 import shutil
@@ -16,7 +18,7 @@ from .process import exit_code_of, run_process
 from .transport import Transport
 
 
-class _CopyStopped(Exception):  # noqa: N818
+class _CopyStoppedError(Exception):
     """A copy was stopped between two files because its caller was cancelled."""
 
 
@@ -146,13 +148,13 @@ class LocalTransport(Transport):
 
         Raises:
             TransportError: If the copy fails.
-            _CopyStopped: If the copy was stopped.
+            _CopyStoppedError: If the copy was stopped.
         """
 
         def copy_file(source: str, destination: str) -> object:
             if stopped:
                 # Not an OSError that `copytree` would collect before going on.
-                raise _CopyStopped
+                raise _CopyStoppedError
             return shutil.copy2(source, destination)
 
         try:

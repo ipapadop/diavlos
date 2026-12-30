@@ -308,7 +308,11 @@ class TmuxRuntime(Runtime):
             ),
         }
 
-    async def acquire(self, handle_id: str, mounts: Sequence[ResolvedMount]) -> str:
+    async def acquire(
+        self,
+        handle_id: str,
+        mounts: Sequence[ResolvedMount],
+    ) -> str:
         """Start the detached tmux session, tagged with its handle.
 
         tmux mounts at the declared targets, so it binds nothing when it starts.
@@ -386,7 +390,7 @@ class TmuxRuntime(Runtime):
         connection: TmuxConnection,
         locator: str,
         *,
-        stop_timeout: int | None = None,  # noqa: ARG003
+        stop_timeout: int | None = None,
     ) -> None:
         """Kill one tmux session.
 

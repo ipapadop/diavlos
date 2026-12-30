@@ -168,7 +168,7 @@ async def test_ended_shell_does_not_block(
     diavlos: Diavlos, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A command for a shell that is gone fails instead of blocking."""
-    monkeypatch.setattr(FifoShellRuntime, "_send_seconds", 1)
+    monkeypatch.setattr(FifoShellRuntime, "send_seconds", 1)
     session = await diavlos.create_session(SESSION_TYPE)
     try:
         await FifoShellRuntime.kill(

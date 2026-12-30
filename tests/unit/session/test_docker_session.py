@@ -57,6 +57,7 @@ from tests.processes import SETSID
 from tests.unit.fakes import active_record, registry_mock
 from tests.unit.forward.fakes import MasterRunner
 from tests.unit.session.fakes import RecordingMountManager, exec_client
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.usefixtures("shared_kernel")
 
@@ -2052,9 +2053,9 @@ async def test_cancelled_copy_leaves_no_data(
     session = _session(transport=transport, host="far")
     staging = Path(f"{local_session_root}test-handle") / "docker"
     copying = asyncio.create_task(session.sync_remote_to_local("/data", tmp_path / "copy"))
-    async with asyncio.timeout(10):
-        while not list(staging.glob("*/data/1*")):  # noqa: ASYNC110 - another process makes it
-            await asyncio.sleep(0.01)
+    await wait_until(
+        lambda: any(staging.glob("*/data/1*")), description="the copy to begin", timeout=10
+    )
 
     copying.cancel()
     with pytest.raises(asyncio.CancelledError):

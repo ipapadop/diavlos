@@ -332,8 +332,7 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     else:
         workspace = args.workspace
         if args.host is None:
-            # Reads only the working directory of this process, which waits on nothing.
-            workspace = str(Path(workspace).absolute())  # noqa: ASYNC240
+            workspace = absolute_path(workspace)
         elif not workspace.startswith("/"):
             msg = f"The workspace on a remote host must be an absolute path: {workspace!r}"
             raise ValueError(msg)
@@ -377,6 +376,20 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
         with creation.result() as session:
             print(session.handle_id)
     return 0
+
+
+def absolute_path(path: str) -> str:
+    """Return a local path as an absolute one.
+
+    This reads only the working directory of the process, so it doesn't block the event loop.
+
+    Args:
+        path: The path, which can be relative to the working directory.
+
+    Returns:
+        The absolute path, with any symbolic link or `..` in it kept.
+    """
+    return str(Path(path).absolute())
 
 
 def docker_options(args: argparse.Namespace) -> dict[str, Any]:
@@ -968,8 +981,7 @@ async def mount(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    # Reads only the working directory of this process, which waits on nothing.
-    source = str(Path(args.source).absolute())  # noqa: ASYNC240
+    source = absolute_path(args.source)
     access = MountAccess.READ_WRITE if args.read_write else MountAccess.READ_ONLY
     spec = MountSpec(source_path=source, target_path=args.target, access=access)
     config = mount_config(args)

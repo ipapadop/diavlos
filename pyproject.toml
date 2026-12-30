@@ -123,45 +123,39 @@ line-length = 100
 [tool.ruff.lint]
 select = ["ALL",]
 ignore = [
-    "ANN002",   # no type annotation for *args
-    "ANN003",   # no type annotation for **kwargs
-    "ANN401",   # dynamic typing
     "ASYNC109", # a `timeout` argument reports a Diavlos error and leaves the command running
-    "BLE001",   # catch blind exception
-    "C901",     # too complex
+    "BLE001",   # a release goes on after any failure and reports them all at the end
     "COM812",   # interferes with formatter
-    "CPY001",   # copyright notices are maintained at the project level
-    "D100",     # missing docstring in public module
-    "D104",     # missing docstring in public package
-    "INP001",   # implicit namespace package
-    "PLR0912",  # too many branches
-    "PLR2004",  # magic numbers
-    "S101",     # assert used
-    "S108",     # Diavlos sessions intentionally use remote /tmp paths
-    "S602",     # transports intentionally execute shell command strings
-    "S603",     # transports intentionally invoke subprocess commands
-    "S607",     # command names are resolved from the execution environment
-    "SLF001",   # private member accessed
-    "T201",     # using print
+    "PLR0913",  # constructors mirror the record; PLR0917 still limits positional arguments
     "TC001",    # TYPE_CHECKING blocks are disallowed by project convention
-    "TRY004",   # manifest schema errors intentionally use ValueError for compatibility
 ]
 extend-select = ["I"]
 
 [tool.ruff.lint.per-file-ignores]
-# Session and runtime constructors mirror the fields their registry record persists.
-"src/diavlos/session/docker_session.py" = ["PLR0913"]
-"src/diavlos/session/dtach_session.py" = ["PLR0913"]
-"src/diavlos/session/tmux_session.py" = ["PLR0913"]
-"src/diavlos/session/session.py" = ["B027", "PLR0913"]  # base-class hooks subclasses override
-"src/diavlos/session/lifecycle.py" = ["PLR0913"]  # creation takes every resource a session declares
-"src/diavlos/session/spool.py" = ["PLR0913"]  # one spooled command needs every part of it
-"src/diavlos/runtime/runtime.py" = ["ARG003", "B027"]  # base-class hooks subclasses override
-"src/diavlos/runtime/docker.py" = ["ARG003", "PLR0913"]  # Docker uses its SDK, not the transport
-"src/diavlos/runtime/dtach.py" = ["ARG002", "PLR0913"]  # backend hooks ignore what others use
-"src/diavlos/runtime/tmux.py" = ["ARG002", "PLR0913"]  # backend hooks ignore what others use
-# A test checks local files and processes between awaits, where blocking harms nothing (ASYNC2xx).
-"tests/**" = ["ANN001", "ANN201", "ANN206", "ARG001", "ARG002", "ARG003", "ASYNC220", "ASYNC221", "ASYNC230", "ASYNC240", "D101", "D102", "D103", "D107", "PLC0415", "PLR0913", "PLR0917", "PT012", "S604", "TID252"]
+"src/diavlos/session/session.py" = ["B027"]  # base-class hooks subclasses override
+"src/diavlos/runtime/*.py" = ["ARG002", "ARG003"]  # a hook takes what any backend may need
+"src/diavlos/runtime/runtime.py" = ["ANN401", "B027"]  # hooks; a backend picks its connection type
+"src/diavlos/**/__init__.py" = ["PLC0415"]  # the Docker SDK is imported on first use
+"src/diavlos/manifest.py" = ["TRY004"]  # every schema error is a ValueError
+"src/diavlos/cli.py" = ["T201"]  # a command-line program prints
+"examples/**" = ["ARG002", "ARG003", "INP001", "S108", "T201"]  # scripts, and a custom backend
+# Tests run local programs, use private members, and take many fixtures. A test checks local files
+# and processes between awaits, where blocking harms nothing (ASYNC2xx). A relative import keeps
+# pytest from loading `tests/integration/conftest.py` twice (TID252).
+"tests/**" = [
+    "ANN001", "ANN401", "ARG001", "ARG002", "ARG003", "ASYNC220", "ASYNC221", "ASYNC230", "ASYNC240",
+    "D100", "D101", "D102", "D103", "D104", "D107", "INP001", "PLR0917", "PLR2004", "S101", "S104",
+    "S108", "S301", "S603", "S604", "S607", "SLF001", "TID252",
+]
+
+[tool.ruff.lint.flake8-annotations]
+allow-star-arg-any = true  # `**kwargs: Any` passes the arguments of a backend through
+
+[tool.ruff.lint.flake8-copyright]
+notice-rgx = "SPDX-License-Identifier: Apache-2\\.0"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 14  # the most complex function today; do not raise it
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

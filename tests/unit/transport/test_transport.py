@@ -207,11 +207,12 @@ async def test_ssh_rejects_home_paths(mock_run: MagicMock, method: str, remote_p
     """These read as a home directory to scp, which a literal path cannot express."""
     transport = SSHTransport(host="remote-host", multiplex=False)
 
+    if method == "push":
+        call = transport.push("local.txt", remote_path)
+    else:
+        call = transport.pull(remote_path, "local.txt")
     with pytest.raises(ValueError, match="Remote path"):
-        if method == "push":
-            await transport.push("local.txt", remote_path)
-        else:
-            await transport.pull(remote_path, "local.txt")
+        await call
     mock_run.assert_not_called()
 
 
@@ -395,13 +396,14 @@ async def test_ssh_wraps_errors(
     mock_run.side_effect = error
     transport = SSHTransport("remote-host", timeout=10, multiplex=False)
 
+    if method == "run":
+        call = transport.run("true")
+    elif method == "push":
+        call = transport.push("local", "remote")
+    else:
+        call = transport.pull("remote", "local")
     with pytest.raises(TransportError):
-        if method == "run":
-            await transport.run("true")
-        elif method == "push":
-            await transport.push("local", "remote")
-        else:
-            await transport.pull("remote", "local")
+        await call
 
 
 @pytest.mark.parametrize(

@@ -36,7 +36,7 @@ async def await_finalizers() -> AsyncIterator[list[Callable[[], Awaitable[object
 def local_transport() -> LocalTransport:
     # Not a coroutine: tests look this fixture up by name while their event loop runs.
     try:
-        subprocess.run("printf diavlos-local-probe", shell=True, check=True, capture_output=True)
+        subprocess.run(["sh", "-c", "printf diavlos-local-probe"], check=True, capture_output=True)
     except (OSError, subprocess.SubprocessError) as exc:
         pytest.skip(f"local integration unavailable: shell probe failed: {exc}")
     return LocalTransport()
