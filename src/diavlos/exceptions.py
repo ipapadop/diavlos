@@ -161,6 +161,14 @@ class RegistryDataError(DiavlosError):
     """Raised when session registry data has an invalid structure."""
 
 
+class RegistryConflictError(DiavlosError):
+    """Raised when another process changed a session that a registry file is asked to change."""
+
+
+class RegistryLockError(DiavlosError):
+    """Raised when another process holds the lock of a registry file for too long."""
+
+
 class TransportError(DiavlosError):
     """Raised when transport or command execution fails.
 

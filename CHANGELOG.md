@@ -10,6 +10,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `FileSessionRegistry`, an optional registry that saves each change to a JSON file. Several processes
+  can share the file. The registry stays in memory by default, and `on_change` is unchanged. See
+  [Save to a file](docs/registry.md#save-to-a-file).
 - macOS, for the caller and for the session host: tmux and dtach sessions, jobs, SSH, forwards, and
   SSHFS mounts with FUSE-T, which need `allow_other`. Docker on macOS has limits and is not in the
   regular tests. See [Requirements](docs/requirements.md#supported-platforms).

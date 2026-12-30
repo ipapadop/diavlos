@@ -461,6 +461,9 @@ class MountManager:
 
             async def release() -> None:
                 """Release the mount and stop recording it."""
+                # Changes nothing, but fails now rather than after the mount is gone if the
+                # record can't be saved, as when another process changed the session.
+                self._persist_mounts(current)
                 await self._release_at(current, index)
                 self._persist_mounts(remaining)
                 logger.info(

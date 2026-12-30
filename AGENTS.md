@@ -99,7 +99,9 @@ These rules protect the resources of users. The architecture page gives the reas
 
 - Define every function that reaches a host with `async def`.
 - Do not block the event loop. Run a child process with `transport.process.run_process`, wait with
-  `asyncio.sleep`, and put a Docker SDK call or a file call in `concurrency.call_in_thread`.
+  `asyncio.sleep`, and put a Docker SDK call or a file call in `concurrency.call_in_thread`. The only
+  exception is `registry/file.py`: a change of the registry is synchronous, so it blocks for a short
+  time until the change is saved.
 - Start threads only in `concurrency.py`. `tests/unit/test_static_conventions.py` enforces this
   rule.
 - Overlap independent work with `concurrency.map_bounded`, not with a thread pool.

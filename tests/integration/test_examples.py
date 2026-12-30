@@ -118,7 +118,7 @@ async def test_registry_example(
         diavlos = example_registry.Diavlos(
             local_tmux_transport,
             example_registry.SessionFactory(),
-            example_registry.open_registry(registry),
+            example_registry.FileSessionRegistry(registry),
         )
         for handle_id in diavlos.list_sessions(include_incomplete=True):
             await diavlos.terminate_session(handle_id)
@@ -133,7 +133,9 @@ async def test_registry_example(
     out = capsys.readouterr().out
     assert f"Session {started[1]}: {{'task': 'count to five'}}" in out
     assert f"Job {started[2]} ended with exit code 0:\nstep 1\n" in out
-    assert example_registry.open_registry(registry).list_sessions(include_incomplete=True) == []
+    assert (
+        example_registry.FileSessionRegistry(registry).list_sessions(include_incomplete=True) == []
+    )
 
 
 @pytest.mark.docker
