@@ -129,6 +129,7 @@ class SpooledSession(Session):
             timeout=timeout,
             is_alive=self._is_alive,
             setup_guard=self._while_active(timeout),
+            line_command=self._line_command,
         )
 
     async def interrupt(self, *, timeout: float = Session.DEFAULT_INTERRUPT_TIMEOUT) -> None:
@@ -188,6 +189,20 @@ class SpooledSession(Session):
     async def _is_alive(self) -> bool:
         """Return whether the session's runtime can still answer."""
         return await self.runtime_status() is RuntimeStatus.PRESENT
+
+    def _line_command(self, line: str) -> str | None:  # noqa: ARG002
+        """Render the host command that hands one line to the shell, if that never blocks.
+
+        `exec_cmd()` then sends the line in the call that writes the command, and doesn't call
+        `_send_command_line()` or `_send_line()`.
+
+        Args:
+            line: The shell line to send.
+
+        Returns:
+            The command, or `None` if the line must be sent on its own.
+        """
+        return None
 
     async def _send_command_line(self, line: str) -> None:
         """Hand the shell the line that runs one `exec_cmd()` command.

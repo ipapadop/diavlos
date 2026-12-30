@@ -9,7 +9,8 @@ same way:
 2. The session shell sources that script with its output redirected into the directory, and with
    an empty input. A second script does the sourcing, and first notes that it runs: an exit code
    without that note belongs to something else, such as text that already waited at the prompt.
-3. The caller polls for the exit-code file, which the wrapper line writes last.
+3. A command on the host waits for the exit-code file, which the wrapper line writes last, and
+   prints the result. The caller repeats it while the command runs.
 
 Sourcing rather than executing the script keeps the command in the session's own shell, so
 a `cd` or an export it performs outlives it, exactly as it would for a typed command. A
@@ -54,6 +55,14 @@ MINIMUM_CALL_SECONDS = 5.0
 
 A wait ends with one last look at the result, which needs time for a round trip.
 """
+
+
+_SHORTEST_PAUSE_SECONDS = 0.05
+_LONGEST_PAUSE_SECONDS = 0.5
+"""Limits of the pause between two looks at the exit-code file, on the host."""
+
+_LONGEST_POLL_SECONDS = 1.0
+"""Longest pause between two calls that don't wait on the host."""
 
 
 def call_limit(deadline: float | None) -> float | None:
@@ -182,6 +191,7 @@ async def run_spooled(
     timeout: float | None = None,
     is_alive: Callable[[], Awaitable[bool]] | None = None,
     setup_guard: AbstractAsyncContextManager[object] | None = None,
+    line_command: Callable[[str], str | None] = lambda _line: None,
 ) -> CommandResult:
     """Run one command in a line-oriented session and wait for its result.
 
@@ -204,6 +214,9 @@ async def run_spooled(
         setup_guard: An optional context held only while the spool is created, which also creates
             the session root if it is absent. An error it raises on entry stops the command before
             anything is created.
+        line_command: A function that renders the host command handing over a line, for a
+            session that takes a line at once. The spool is then written and the line handed over
+            in one call, while the guard is held. `send` is used if it returns `None`.
 
     Returns:
         The command's exit code and captured output.
@@ -226,23 +239,30 @@ async def run_spooled(
 
     # Started before the guard, because waiting to enter it counts against the timeout.
     deadline = None if timeout is None else time.monotonic() + timeout
+    line = _wrapper_line(paths)
+    setup = _write_script_command(paths, command, scope, token)
+    hand_over = line_command(line)
+    if hand_over is not None:
+        # In a subshell, because the first part changes the umask.
+        setup = f"(\n{setup}) && {{ {hand_over}; }}"
     async with setup_guard if setup_guard is not None else nullcontext():
         # Ended before a cancellation frees the guard: a release could otherwise remove
         # the session root before this command makes the directory in it again.
-        write = transport.run(_write_script_command(paths, command, scope, token))
         try:
-            await settled(within(write, call_limit(deadline)))
+            await settled(within(transport.run(setup), call_limit(deadline)))
         except TimeoutError:
-            msg = (
-                f"The session host did not answer within {timeout} seconds, "
-                f"so the command was not started: {command}"
+            outcome = (
+                "so the command was not started"
+                if hand_over is None
+                else "so the command may or may not run"
             )
+            msg = f"The session host did not answer within {timeout} seconds, {outcome}: {command}"
             raise SessionTimeoutError(msg) from None
-    # Outside the guard, because a write to a dtach FIFO can block.
-    line = _wrapper_line(paths)
-    await send_in_time(
-        send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
-    )
+    if hand_over is None:
+        # Outside the guard, because a write to a dtach FIFO can block.
+        await send_in_time(
+            send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
+        )
     try:
         return await _wait_for_result(
             transport, paths, sentinel, command, deadline=deadline, is_alive=is_alive
@@ -364,7 +384,9 @@ async def _wait_for_result(
     deadline: float | None,
     is_alive: Callable[[], Awaitable[bool]] | None,
 ) -> CommandResult:
-    """Poll for the result of a command that the session has taken.
+    """Wait for the result of a command that the session has taken.
+
+    The host does most of the waiting, so that a long command costs few calls.
 
     Args:
         transport: The transport reaching the destination host.
@@ -383,21 +405,32 @@ async def _wait_for_result(
             can't be read as an integer.
         TransportError: If the result can't be read in full.
     """
+    started = time.monotonic()
+    next_liveness_check = started + LIVENESS_CHECK_INTERVAL_SECONDS
 
-    async def collect() -> CommandResult | None:
-        return await within(_collect(transport, paths, sentinel, command), call_limit(deadline))
+    async def collect(wait: float = 0) -> CommandResult | None:
+        waiting = _wait_command(paths.exit_code, time.monotonic() - started, wait)
+        limit = call_limit(deadline)
+        if limit is not None:  # The answer needs its time after the wait.
+            limit = max(limit, wait + MINIMUM_CALL_SECONDS)
+        async with transport.wait_slots if waiting else nullcontext():
+            return await within(_collect(transport, paths, sentinel, command, waiting), limit)
 
-    min_poll_interval_seconds = 0.05  # gap between the first two polls
-    max_poll_interval_seconds = 1.0  # longest gap between two polls, reached by doubling
-    interval = min_poll_interval_seconds
-    next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
     while True:
-        result = await collect()
+        now = time.monotonic()
+        wait = next_liveness_check - now
+        if deadline is not None:
+            wait = min(wait, deadline - now)
+        if (limit := transport.call_time_limit()) is not None:
+            wait = min(wait, limit / 2)  # The rest is for the connection and the output.
+        if transport.wait_slots.locked():
+            wait = 0
+        result = await collect(wait)
         if result is not None:
             return result
 
-        if is_alive is not None and time.monotonic() >= next_liveness_check:
-            if not await within(is_alive(), call_limit(deadline)):
+        if time.monotonic() >= next_liveness_check:
+            if is_alive is not None and not await within(is_alive(), call_limit(deadline)):
                 # The command may have reported just as the session ended, so look once
                 # more before calling its outcome unknown.
                 result = await collect()
@@ -413,8 +446,42 @@ async def _wait_for_result(
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining <= 0:
             raise TimeoutError
-        await asyncio.sleep(interval if remaining is None else min(interval, remaining))
-        interval = min(interval * 2, max_poll_interval_seconds)
+        pause = _SHORTEST_PAUSE_SECONDS
+        if wait < pause or time.monotonic() - now < wait / 2:
+            # The host didn't wait, so this call does, longer each time. Some hosts have a `sleep`
+            # that takes only whole seconds.
+            pause = min(max(time.monotonic() - started, pause), _LONGEST_POLL_SECONDS)
+        await asyncio.sleep(pause if remaining is None else min(pause, remaining))
+
+
+def _wait_command(exit_code: str, waited: float, wait: float) -> str:
+    """Render waiting on the host until a command has reported, or for a limited time.
+
+    The pauses grow with the time waited, so that the result of a short command arrives soon and a
+    long one costs the host little. Each look prints a space, which ends the wait if nothing reads
+    it any more: over SSH, a cancelled call leaves its command on the host.
+
+    Args:
+        exit_code: The path of the exit-code file.
+        waited: The number of seconds that the caller has waited so far.
+        wait: The number of seconds to wait at most.
+
+    Returns:
+        The shell command and a separator, or an empty string if there is no time to wait.
+    """
+    pauses: list[str] = []
+    while wait >= _SHORTEST_PAUSE_SECONDS:
+        pause = min(max(waited / 8, _SHORTEST_PAUSE_SECONDS), _LONGEST_PAUSE_SECONDS, wait)
+        pauses.append(f"{pause:.2f}")
+        waited += pause
+        wait -= pause
+    if not pauses:
+        return ""
+    return (
+        f"for spool_pause in {' '.join(pauses)}; do "
+        f"if [ -f {shlex.quote(exit_code)} ]; then break; fi; printf ' ' || exit 1; "
+        'sleep "$spool_pause"; done; '
+    )
 
 
 async def send_in_time(
@@ -549,11 +616,11 @@ def write_files_command(
 
 
 async def _collect(
-    transport: Transport, paths: SpoolPaths, sentinel: str, command: str
+    transport: Transport, paths: SpoolPaths, sentinel: str, command: str, waiting: str = ""
 ) -> CommandResult | None:
     """Return the command's result if it has finished, clearing its spool directory.
 
-    Polling, reading, and removing are one command, so a finished command costs a single
+    Waiting, reading, and removing are one command, so a finished command costs a single
     round trip. The output is read as base64, because a transport decodes what a command prints and
     turns each line ending into a line feed. The directory is removed only once its output was
     read in full, and a failure to remove it is ignored: `terminate()` sweeps it.
@@ -563,6 +630,7 @@ async def _collect(
         paths: The spool files for this command.
         sentinel: The per-command marker separating the three fields.
         command: The command being waited on.
+        waiting: What to run on the host first, from `_wait_command()`.
 
     Returns:
         The result, or `None` if the command is still running.
@@ -574,7 +642,7 @@ async def _collect(
     """
     quoted_sentinel = shlex.quote(sentinel)
     collect_command = (
-        f"if [ -f {shlex.quote(paths.exit_code)} ]; then "
+        f"{waiting}if [ -f {shlex.quote(paths.exit_code)} ]; then "
         f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
         f"{{ [ -s {shlex.quote(paths.started)} ] || printf ' %s' {_NOT_RUN}; }} && "
         f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stdout)} && "
@@ -582,7 +650,7 @@ async def _collect(
         f"&& {{ rm -rf -- {shlex.quote(str(paths.directory))} 2>/dev/null || :; }}; fi"
     )
     output = await transport.run(collect_command)
-    if not output.startswith(sentinel):
+    if sentinel not in output:
         return None
 
     _, raw_exit_code, stdout, stderr = output.split(sentinel, 3)
