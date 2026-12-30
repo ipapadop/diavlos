@@ -26,6 +26,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxNewSessionCommand, TmuxRuntime
 from diavlos.session import SessionFactory
+from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 
@@ -118,7 +119,8 @@ class FakeTmuxHost(LocalTransport):
         self.tmux_path.chmod(0o755)
 
     async def run(self, command: str | Command) -> str:
-        # Spool and cleanup commands would touch the real /tmp, so only tmux runs.
+        # Cleanup commands would look at the processes of this machine, so only tmux runs. A command
+        # that also writes the spool does that below `tmp_path`, where `make_host` puts the root.
         if str(self.tmux_path) not in self._resolve(command):
             return ""
         return await super().run(command)
@@ -143,7 +145,9 @@ class FakeTmuxHost(LocalTransport):
 
 
 @pytest.fixture
-def make_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], FakeTmuxHost]:
+def make_host(
+    tmp_path: Path, local_session_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], FakeTmuxHost]:
     def make(version: str = "tmux 3.6") -> FakeTmuxHost:
         fake = FakeTmuxHost(tmp_path, version)
         monkeypatch.setenv("FAKE_TMUX_STATE", str(fake.state_path))
@@ -165,7 +169,7 @@ def _record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
         "session_name": "work",
         "workspace": "/w",
         "runtime": {"session_name": "work", "state": "owned"},
-        "session_root": {"path": f"/tmp/diavlos-session-{handle_id}", "state": "planned"},
+        "session_root": {"path": str(session_root_path(handle_id)), "state": "planned"},
     }
     registry.set_session(handle_id, data, SessionType.TMUX)
     return data
