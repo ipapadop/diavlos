@@ -43,7 +43,7 @@ Several processes can use one file:
   continue from the current record.
 - A registry shows the file as it was when you built it, with its own changes. To see the sessions of
   other processes, build a new one.
-- If another process holds the lock for longer than `lock_timeout`, by default 10 seconds, the change
+- If another process holds the lock for longer than `lock_timeout`, by default 2 seconds, the change
   raises `RegistryLockError`.
 
 These limits apply:

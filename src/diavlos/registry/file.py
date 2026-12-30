@@ -36,7 +36,7 @@ class FileSessionRegistry(SessionRegistry):
 
     _LOCK_POLL_SECONDS: ClassVar[float] = 0.01
 
-    def __init__(self, path: str | os.PathLike[str], *, lock_timeout: float = 10) -> None:
+    def __init__(self, path: str | os.PathLike[str], *, lock_timeout: float = 2) -> None:
         """Load the registry from its file.
 
         Args:

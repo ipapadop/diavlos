@@ -228,7 +228,7 @@ import sys
 from diavlos import FileSessionRegistry
 from tests.unit.fakes import tmux_data
 
-registry = FileSessionRegistry(sys.argv[1])
+registry = FileSessionRegistry(sys.argv[1], lock_timeout=30)
 for index in range(20):
     handle_id = f"{sys.argv[2]}-{index}"
     registry.set_session(handle_id, tmux_data(handle_id), "tmux")
