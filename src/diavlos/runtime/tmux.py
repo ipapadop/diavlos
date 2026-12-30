@@ -233,6 +233,23 @@ class TmuxRuntime(Runtime):
             f"else printf '%s\\n' {error} >&2; false; fi"
         )
 
+    @classmethod
+    def bounded(cls, command: str) -> str:
+        """Limit the time of a command, for a tmux server that doesn't answer.
+
+        Args:
+            command: The shell text, such as `targeted_command()` returns.
+
+        Returns:
+            Shell text that fails, and says why, if the time runs out.
+        """
+        no_answer = "printf '%s\\n' 'tmux did not answer' >&2"
+        return (
+            f"{timeout_fallback(cls.timeout_executable)}{cls._bounded('sh', '-c', command)} || "
+            f'{{ tmux_status=$?; [ "$tmux_status" -ne 124 ] || {no_answer}; '
+            '(exit "$tmux_status"); }'
+        )
+
     @property
     def locator(self) -> str:
         """The tmux session name this creation intends to own.
@@ -343,26 +360,7 @@ class TmuxRuntime(Runtime):
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        owner = connection.owner
-        present = shlex.quote(f"{cls._present_sentinel}\\n")
-        absent = shlex.quote(f"{cls._absent_sentinel}\\n")
-        timeout = cls._bounded()
-        command = (
-            f"{timeout_fallback(cls.timeout_executable)}"
-            f"if {cls._resolve_session(locator, prefix=timeout)}; then "
-            f"if {cls._identity_matches(locator, owner)}; then printf {present}; "
-            f"else printf {absent}; fi; "
-            "else tmux_status=$?; "
-            f'if [ "$tmux_status" -eq 1 ]; then printf {absent}; '
-            'else exit "$tmux_status"; fi; fi'
-        )
-        status = (await connection.transport.run(command)).strip()
-        if status == cls._present_sentinel:
-            return RuntimeStatus.PRESENT
-        if status == cls._absent_sentinel:
-            return RuntimeStatus.ABSENT
-        msg = f"Unexpected tmux runtime inspection result for {locator!r}"
-        raise SessionSetupError(msg)
+        return await cls._inspect(connection, locator)
 
     @classmethod
     async def has_pane(cls, connection: TmuxConnection, locator: str) -> bool:
@@ -375,12 +373,12 @@ class TmuxRuntime(Runtime):
         Returns:
             `False` if the pane is closed, its process has ended, or the session is absent;
             `True` otherwise.
+
+        Raises:
+            SessionSetupError: If the inspection result can't be interpreted.
         """
-        command = (
-            f"if {cls._resolve_session(locator)} "
-            f"&& {cls._identity_matches(locator, connection.owner)}; then {cls._find_pane()}; fi"
-        )
-        return bool((await connection.transport.run(command)).strip())
+        pane_is_open = f'[ -n "$({cls._find_pane()})" ]'
+        return await cls._inspect(connection, locator, pane_is_open) is RuntimeStatus.PRESENT
 
     @classmethod
     async def kill(
@@ -439,6 +437,46 @@ class TmuxRuntime(Runtime):
             f"if {available}; then {panes}; else printf '%s\\n' {missing} >&2; exit 1; fi"
         )
         return [int(pid) for pid in output.split()]
+
+    @classmethod
+    async def _inspect(
+        cls, connection: TmuxConnection, locator: str, condition: str | None = None
+    ) -> RuntimeStatus:
+        """Look for a session with exactly this name and tag, in one bounded command.
+
+        Args:
+            connection: The transport and owner tag from `connect`.
+            locator: The name of the tmux session.
+            condition: An optional shell test of the resolved session. One that fails it is absent.
+
+        Returns:
+            Whether the session is present or absent.
+
+        Raises:
+            SessionSetupError: If the inspection result can't be interpreted.
+        """
+        present = shlex.quote(f"{cls._present_sentinel}\\n")
+        absent = shlex.quote(f"{cls._absent_sentinel}\\n")
+        timeout = cls._bounded()
+        matches = cls._identity_matches(locator, connection.owner)
+        if condition is not None:
+            matches = f"{matches} && {condition}"
+        command = (
+            f"{timeout_fallback(cls.timeout_executable)}"
+            f"if {cls._resolve_session(locator, prefix=timeout)}; then "
+            f"if {matches}; then printf {present}; "
+            f"else printf {absent}; fi; "
+            "else tmux_status=$?; "
+            f'if [ "$tmux_status" -eq 1 ]; then printf {absent}; '
+            'else exit "$tmux_status"; fi; fi'
+        )
+        status = (await connection.transport.run(command)).strip()
+        if status == cls._present_sentinel:
+            return RuntimeStatus.PRESENT
+        if status == cls._absent_sentinel:
+            return RuntimeStatus.ABSENT
+        msg = f"Unexpected tmux runtime inspection result for {locator!r}"
+        raise SessionSetupError(msg)
 
     @classmethod
     def _require_minimum_version(cls, version: str) -> None:

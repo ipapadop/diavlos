@@ -5,10 +5,12 @@ import asyncio
 import base64
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
+import time
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -24,6 +26,7 @@ from diavlos.exceptions import (
 )
 from diavlos.private_directory import private_directory_command
 from diavlos.session.spool import (
+    _wait_command,
     drop_commands,
     run_spooled,
     unreported_commands,
@@ -65,13 +68,12 @@ class FakeSpoolTransport(Transport):
     async def run(self, command: str | Command) -> str:
         rendered = command.render() if isinstance(command, Command) else command
         self.commands.append(rendered)
-        if not rendered.startswith("if [ -f "):
+        match = SENTINEL_PATTERN.search(rendered)
+        if match is None or rendered.startswith("tail "):
             return ""
         self.polls += 1
         if self.polls <= self.pending_polls:
             return ""
-        match = SENTINEL_PATTERN.search(rendered)
-        assert match is not None
         sentinel = match.group()
         stdout, stderr = (
             base64.b64encode(text.encode()).decode() for text in (self.stdout, self.stderr)
@@ -172,6 +174,201 @@ async def test_one_round_trip() -> None:
     assert len(transport.commands) == 2
 
 
+class CountingTransport(LocalTransport):
+    """Local transport that keeps its commands, and can have a time limit for each."""
+
+    def __init__(self, limit: float | None = None) -> None:
+        self.limit = limit
+        self.commands: list[str] = []
+
+    def call_time_limit(self) -> float | None:
+        return self.limit
+
+    async def run(self, command: str | Command) -> str:
+        self.commands.append(str(command))
+        return await super().run(command)
+
+
+@pytest.mark.usefixtures("local_session_root")
+async def test_host_waits_for_result() -> None:
+    """A command that takes a while costs one call to wait for it, not one for each look."""
+    transport = CountingTransport()
+
+    result = await run_spooled(
+        transport, _start_shell_line, session_root=_root(), command="sleep 0.3; echo done"
+    )
+
+    assert result.stdout == "done\n"
+    assert len(transport.commands) == 2
+
+
+def _pauses(command: str) -> list[float]:
+    """Return the pauses between the looks of one wait command."""
+    match = re.match(r"for spool_pause in ([0-9. ]+); do ", command)
+    return [float(pause) for pause in match[1].split()] if match else []
+
+
+def test_wait_slows_down() -> None:
+    """The host looks often at first, and later at most twice a second."""
+    early, late = (_pauses(_wait_command("/rc", waited, 5)) for waited in (0, 3600))
+
+    assert early[0] == 0.05
+    assert early == sorted(early[:-1]) + early[-1:]
+    assert late == [0.5] * 10
+    assert sum(early) == pytest.approx(5, abs=0.1)
+    assert _wait_command("/rc", 0, 0) == ""
+
+
+@pytest.mark.parametrize(
+    ("limit", "timeout", "longest"), [(None, None, 5), (1, None, 0.5), (None, 0.3, 0.3)]
+)
+@pytest.mark.usefixtures("local_session_root")
+async def test_wait_is_limited(limit: float | None, timeout: float | None, longest: float) -> None:
+    """One call waits no longer than the liveness check, the transport, and the caller allow."""
+    transport = CountingTransport(limit)
+
+    await run_spooled(transport, _shell_line, session_root=_root(), command="true", timeout=timeout)
+
+    waited = sum(_pauses(transport.commands[-1]))
+    assert longest * 0.5 < waited <= longest + 0.05
+
+
+async def test_answer_after_the_deadline_counts(monkeypatch) -> None:
+    """The host waits until the deadline, so its answer needs time after that."""
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.5)
+
+    class LateTransport(FakeSpoolTransport):
+        async def run(self, command: str | Command) -> str:
+            await asyncio.sleep(sum(_pauses(str(command))))
+            if "spool_pause" in str(command):
+                await asyncio.sleep(0.2)
+            return await super().run(command)
+
+    transport = LateTransport(stdout="late")
+
+    result = await run_spooled(
+        transport, transport.send, session_root=_root(), command="true", timeout=0.6
+    )
+
+    assert result.stdout == "late"
+
+
+async def test_slows_down_if_the_host_does_not_wait(monkeypatch) -> None:
+    """A `sleep` that takes only whole seconds fails at once."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 60)
+    transport = FakeSpoolTransport(pending_polls=1_000)
+
+    with pytest.raises(SessionTimeoutError):
+        await run_spooled(
+            transport, transport.send, session_root=_root(), command="true", timeout=1
+        )
+
+    assert transport.polls < 10
+
+
+def test_wait_ends_without_a_reader(tmp_path: Path) -> None:
+    """Over SSH, only the write of the wait command shows that its caller is gone."""
+    started = time.monotonic()
+
+    with subprocess.Popen(
+        ["sh", "-c", _wait_command(str(tmp_path / "rc"), 0, 5)], stdout=subprocess.PIPE
+    ) as process:
+        assert process.stdout is not None
+        process.stdout.read(1)
+        process.stdout.close()
+
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.usefixtures("local_session_root")
+async def test_few_calls_wait_at_once() -> None:
+    """Each wait takes one of the few sessions that sshd allows on the shared connection."""
+    waiting: list[int] = []
+
+    class WaitingTransport(CountingTransport):
+        now = 0
+
+        async def run(self, command: str | Command) -> str:
+            waits = "spool_pause" in str(command)
+            self.now += waits
+            waiting.append(self.now)
+            try:
+                return await super().run(command)
+            finally:
+                self.now -= waits
+
+    transport = WaitingTransport()
+
+    results = await asyncio.gather(
+        *(
+            run_spooled(
+                transport, _start_shell_line, session_root=_root(), command=f"sleep 0.5; echo {i}"
+            )
+            for i in range(9)
+        )
+    )
+
+    assert [result.stdout for result in results] == [f"{i}\n" for i in range(9)]
+    assert max(waiting) == 4
+
+
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize("shell", SHELLS)
+async def test_write_and_send_in_one_call(shell: str, tmp_path: Path) -> None:
+    """A session that takes a line at once gets it with the script, but not its umask."""
+    transport = CountingTransport()
+    send = AsyncMock()
+
+    def line_command(line: str) -> str:
+        return f"umask > {tmp_path}/umask; {shell} -c {shlex.quote(line)}"
+
+    result = await run_spooled(
+        transport,
+        send,
+        session_root=_root(),
+        command="echo one\necho two",
+        line_command=line_command,
+    )
+
+    assert result.stdout == "one\ntwo\n"
+    assert len(transport.commands) == 2
+    send.assert_not_called()
+    current = subprocess.run(["sh", "-c", "umask"], check=True, capture_output=True, text=True)
+    assert (tmp_path / "umask").read_text() == current.stdout
+
+
+async def test_line_is_not_sent_without_script(tmp_path: Path) -> None:
+    """A spool that can't be written stops the line in the same call."""
+    root = PurePosixPath(tmp_path) / "absent" / "root"
+
+    with pytest.raises(TransportError):
+        await run_spooled(
+            LocalTransport(),
+            AsyncMock(),
+            session_root=root,
+            command="true",
+            line_command=lambda _line: f"touch {tmp_path}/sent",
+        )
+
+    assert not (tmp_path / "sent").exists()
+
+
+async def test_timeout_of_merged_call(monkeypatch) -> None:
+    """The host can have taken the line, so the error doesn't say that it wasn't sent."""
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.05)
+
+    async with asyncio.timeout(5):
+        with pytest.raises(SessionTimeoutError, match="may or may not run"):
+            await run_spooled(
+                SilentTransport("DIAVLOS_SCRIPT_"),
+                AsyncMock(),
+                session_root=_root(),
+                command="true",
+                timeout=0.01,
+                line_command=lambda _line: "true",
+            )
+
+
 async def test_non_text_output(local_session_root) -> None:
     result = await run_spooled(
         LocalTransport(),
@@ -246,7 +443,7 @@ async def test_timeout_keeps_spool() -> None:
 
     # Only the poll removes the spool, and only once the exit code exists.
     *polls, partial = transport.commands[1:]
-    assert all(command.startswith("if [ -f ") for command in polls)
+    assert all("if [ -f " in command for command in polls)
     assert partial.startswith("tail -c ")
     # The output can't be read here, and the timeout is what counts.
     assert (raised.value.stdout, raised.value.stderr) == ("", "")
@@ -499,6 +696,11 @@ async def test_waits_while_session_lives(monkeypatch) -> None:
 
     assert result.exit_code == 0
     assert transport.polls == 3
+
+
+async def _start_shell_line(line: str) -> None:
+    """Run a line in a shell without waiting for it, as a session does."""
+    await asyncio.create_subprocess_exec("/bin/sh", "-c", line)
 
 
 async def _shell_line(line: str) -> None:

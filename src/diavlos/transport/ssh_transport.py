@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import asyncio
 import logging
 import os
 import re
@@ -6,17 +7,22 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Sequence
+from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Literal
+from weakref import WeakValueDictionary
 
 from diavlos.command import Command
 from diavlos.exceptions import TransportError
 
 from .process import exit_code_of, run_process
 from .releasing import release_time_limit
-from .transport import Transport
+from .transport import MOST_WAITS, Transport
 
 logger = logging.getLogger(__name__)
+
+_wait_slots: WeakValueDictionary[tuple[str, str], asyncio.Semaphore] = WeakValueDictionary()
+"""The slots of each shared connection of this process, by control path and host."""
 
 _MAX_SOCKET_PATH = 103
 """The longest path of a Unix socket on macOS, in bytes. Linux allows four more."""
@@ -357,7 +363,7 @@ class SSHTransport(Transport):
                 capture_output=True,
                 check=True,
                 stdin=subprocess.DEVNULL if self.batch_mode else None,
-                timeout=self._time_limit(),
+                timeout=self.call_time_limit(),
                 detach=self.batch_mode,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
@@ -427,6 +433,23 @@ class SSHTransport(Transport):
             self._remote(remote_path, globbed=True), _local_operand(local_path), "pull"
         )
 
+    @cached_property
+    def wait_slots(self) -> asyncio.Semaphore:
+        """The calls that may wait on the host at once, for all transports that share a connection.
+
+        Other processes that share it aren't counted.
+        """
+        slots = asyncio.Semaphore(MOST_WAITS)
+        if self.control_path is None:
+            return slots
+        return _wait_slots.setdefault((self.control_path, self.host), slots)
+
+    def call_time_limit(self) -> float | None:
+        """Return the time limit in seconds for a command or transfer started now."""
+        return (
+            self.timeout if self.timeout is not None else release_time_limit(self.cleanup_timeout)
+        )
+
     async def close(self) -> None:
         """Stop sharing this host's master connections, which end once idle.
 
@@ -489,12 +512,6 @@ class SSHTransport(Transport):
         if result.returncode != 0 and not _NO_MASTER.search(result.stderr):
             msg = f"Could not close an SSH master connection: {result.stderr.strip()}"
             raise TransportError(msg)
-
-    def _time_limit(self) -> float | None:
-        """Return the time limit in seconds for a command or transfer started now."""
-        return (
-            self.timeout if self.timeout is not None else release_time_limit(self.cleanup_timeout)
-        )
 
     def _multiplex_options(self, control_path: str | None) -> list[str]:
         """Build the options that share the master at a control path.
@@ -589,7 +606,7 @@ class SSHTransport(Transport):
                 [self.scp_executable, "-s", *self._ssh_options(), "-r", "--", source, destination],
                 check=True,
                 stdin=subprocess.DEVNULL if self.batch_mode else None,
-                timeout=self._time_limit(),
+                timeout=self.call_time_limit(),
                 detach=self.batch_mode,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:

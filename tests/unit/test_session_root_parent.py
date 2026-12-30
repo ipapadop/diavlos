@@ -252,6 +252,7 @@ async def test_work_stays_in_the_recorded_root(tmp_path: Path, monkeypatch) -> N
         return True
 
     monkeypatch.setattr(session, "_send_line", _shell_line)
+    monkeypatch.setattr(session, "_line_command", lambda _line: None)
     monkeypatch.setattr(session, "_is_alive", present)
 
     assert (await session.exec_cmd("printf ok")).stdout == "ok"

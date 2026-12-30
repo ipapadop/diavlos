@@ -245,8 +245,6 @@ class TmuxSession(SpooledSession):
 
     async def _is_alive(self) -> bool:
         """Return whether the original pane, whose shell takes the lines, is still open."""
-        if not await super()._is_alive():
-            return False
         runtime = cast("type[TmuxRuntime]", self.runtime_class)
         connection = await runtime.connect(self.runtime_data(), self.transport)
         return await runtime.has_pane(connection, self.session_name)
@@ -255,8 +253,8 @@ class TmuxSession(SpooledSession):
         """Press Ctrl+C in the tmux session's shell."""
         await self.transport.run(self._tmux_command("send-keys", "C-c", pane=True))
 
-    async def _send_line(self, line: str) -> None:
-        """Type one line into the tmux session's shell and press Enter.
+    def _line_command(self, line: str) -> str:
+        """Render typing one line into the tmux session's shell and pressing Enter.
 
         `_CLEAR_LINE` comes first, so that text a user typed without Enter doesn't become part of
         the line.
@@ -268,10 +266,20 @@ class TmuxSession(SpooledSession):
 
         Args:
             line: The shell line to send.
+
+        Returns:
+            The command. It never waits for the shell, and not for long if tmux hangs.
         """
-        await self.transport.run(
-            self._tmux_command("send-keys", "-l", "--", f"{_CLEAR_LINE}{line}\r", pane=True)
-        )
+        send = self._tmux_command("send-keys", "-l", "--", f"{_CLEAR_LINE}{line}\r", pane=True)
+        return cast("type[TmuxRuntime]", self.runtime_class).bounded(send)
+
+    async def _send_line(self, line: str) -> None:
+        """Type one line into the tmux session's shell and press Enter.
+
+        Args:
+            line: The shell line to send.
+        """
+        await self.transport.run(self._line_command(line))
 
     def _tmux_command(self, subcommand: str, *args: str, pane: bool = False) -> str:
         """Render a tmux command that targets exactly this session, by name and tag.

@@ -97,14 +97,16 @@ async def test_run_cmd(mock_transport: MagicMock, tmux_session: TmuxSession) -> 
     result = await tmux_session.run_cmd("echo hello")
     assert result == "Command sent to tmux session: test-session"
     mock_transport.run.assert_called_once_with(
-        TmuxRuntime.targeted_command(
-            "test-session",
-            "send-keys",
-            "-l",
-            "--",
-            "\v\x15echo hello\r",
-            owner="test-handle",
-            pane=True,
+        TmuxRuntime.bounded(
+            TmuxRuntime.targeted_command(
+                "test-session",
+                "send-keys",
+                "-l",
+                "--",
+                "\v\x15echo hello\r",
+                owner="test-handle",
+                pane=True,
+            )
         )
     )
 
@@ -694,6 +696,32 @@ async def test_exec_cmd_uses_send_keys() -> None:
     assert len(sent) == 1
     assert "-t =diavlos: " in sent[0]
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
+    # The call that sends the line also writes the script. A second one reads the result.
+    assert "DIAVLOS_SCRIPT_" in sent[0]
+    assert transport.run.call_count == 2
+
+
+async def test_hung_tmux_does_not_hold_the_line(tmp_path: Path, monkeypatch) -> None:
+    """`exec_cmd()` hands over the line while it holds the lock of the session."""
+    tmux = tmp_path / "tmux"
+    tmux.write_text("#!/bin/sh\nexec sleep 30\n")
+    tmux.chmod(0o755)
+    monkeypatch.setattr(TmuxRuntime, "executable", str(tmux))
+    monkeypatch.setattr(TmuxRuntime, "_runtime_timeout_seconds", 1)
+
+    async with asyncio.timeout(10):
+        with pytest.raises(TransportError, match="tmux did not answer"):
+            await LocalTransport().run(_tmux_session(LocalTransport())._line_command("true"))
+
+
+async def test_liveness_is_one_call() -> None:
+    transport = MagicMock(spec=Transport)
+    transport.run.return_value = "__DIAVLOS_TMUX_PRESENT__"
+
+    assert await _tmux_session(transport)._is_alive()
+
+    (call,) = transport.run.call_args_list
+    assert "#{pane_dead}" in call.args[0]
 
 
 async def test_run_cmd_only_sends() -> None:

@@ -61,7 +61,8 @@ other limits, which the sections below state.
 ### Commands
 
 - **`exec_cmd()` and Docker `run_cmd()`**: The command that the call started in a session keeps
-  running, as it does after a timeout.
+  running, as it does after a timeout. In a tmux session, the call that starts the command gets the
+  10 seconds above, so a command that you cancel at its start can still run.
 - **`LocalTransport.run()`**: The command runs in a session of its own, without a terminal and with
   an empty standard input. The processes that it started are killed with it, except one in a session
   of its own, such as one started with `setsid`.

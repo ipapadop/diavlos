@@ -54,6 +54,11 @@ All notable changes to this project are documented in this file. The format is b
 - A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.
 - A Docker host without `ss` can have reverse forwards if it has `netstat`.
 - SSH control sockets are in `/tmp` if the path of the temporary directory is too long for them.
+- `exec_cmd()` in tmux and dtach sessions makes fewer calls to the session host, and returns sooner
+  after the command ends. The host now waits for the result, for up to 5 seconds in each call. In a
+  tmux session, one call writes and starts the command. If that call times out, the error says that
+  the command may or may not run. A transport of your own that limits each command must return the
+  limit from `Transport.call_time_limit()`.
 - Creation of a tmux session fails if its workspace does not exist or cannot be entered. Before, the
   session started in the home directory without a warning.
 - A tmux session that an earlier version created, and that still runs, takes no more commands,

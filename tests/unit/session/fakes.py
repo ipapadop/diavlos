@@ -101,13 +101,13 @@ class RecordingMountManager:
 def spooling_transport(exit_code: str = "0", stdout: str = "", stderr: str = "") -> MagicMock:
     """A transport that answers a spool poll the way a finished command would."""
     transport = MagicMock(spec=Transport)
+    transport.call_time_limit.return_value = None
 
     async def run(command: Any) -> str:
         rendered = command.render() if isinstance(command, Command) else command
-        if not rendered.startswith("if [ -f "):
-            return ""
         sentinel = re.search(r"__DIAVLOS_EXEC_[0-9a-f]{32}__", rendered)
-        assert sentinel is not None
+        if sentinel is None:
+            return ""
         marker = sentinel.group()
         out, err = (base64.b64encode(text.encode()).decode() for text in (stdout, stderr))
         return f"{marker}{exit_code}{marker}{out}{marker}{err}"

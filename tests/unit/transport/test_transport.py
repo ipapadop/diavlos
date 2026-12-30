@@ -86,6 +86,17 @@ async def test_ssh_transport_run_command(mock_run) -> None:
     )
 
 
+def test_wait_slots_are_shared_like_the_connection() -> None:
+    """The limit is for the sessions of one shared connection, whichever transport uses it."""
+    first, second = SSHTransport("remote-host"), SSHTransport("remote-host")
+
+    assert first.wait_slots is second.wait_slots
+    assert first.wait_slots is not SSHTransport("other-host").wait_slots
+    assert first.wait_slots is not SSHTransport("remote-host", address_family="inet").wait_slots
+    assert first.wait_slots is not SSHTransport("remote-host", multiplex=False).wait_slots
+    assert LocalTransport().wait_slots is not LocalTransport().wait_slots
+
+
 @patch("diavlos.transport.ssh_transport.run_process")
 async def test_ssh_transport_run_str(mock_run) -> None:
     """Test SSHTransport.run with a raw string."""

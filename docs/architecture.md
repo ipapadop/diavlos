@@ -272,6 +272,17 @@ and its result together:
   state of a shell. The script that sources the command therefore first writes the file `started`. An
   exit code without it belongs to something else, and `exec_cmd()` raises an error.
 
+Each call to the host costs round trips, so `exec_cmd()` makes few of them:
+
+- **The host waits.** The call that reads the result first waits for it on the host. It ends before
+  the next check that the session is alive, and within half of the time limit of the transport.
+  `Transport.wait_slots` limits these calls for each shared connection of a process: sshd allows 10
+  sessions on a connection by default, and each waiting call uses one. A call whose caller is gone
+  ends at its next look, because it can no longer write.
+- **One call starts the command.** tmux takes a line at once, so the call that writes the spool also
+  types the line. A time limit keeps a tmux that hangs from holding the resource lock. A dtach FIFO
+  can block, so its line is sent on its own, outside the resource lock.
+
 ### Interrupts in tmux and dtach
 
 `SpooledSession.interrupt()` frees a shell that a command keeps busy. The rules are:
@@ -611,7 +622,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
-| `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, and `_send_interrupt()` if it can interrupt its shell. |
+| `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
 | `spool.py` | Collects exit codes and output for tmux and dtach. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
 | `job_files.py` | The files of a job, and the shell commands that write, probe, read, and cancel it. |

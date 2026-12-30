@@ -145,6 +145,9 @@ collects the exit code and the output through files in the session root. The com
 shell of the session, so a command such as `exit 3` ends the session. `SpooledSession` also supplies
 [durable jobs](sessions.md#durable-jobs).
 
+If you write a transport that limits the time of each command, return that limit from
+`call_time_limit()`. `exec_cmd()` then waits on the host for less than that time.
+
 A backend that extends `Session` directly has no jobs, and `start_job()` raises
 `SessionExecutionError`. To support them, override `_job_host()` and return a
 `diavlos.session.JobHost`. It names the directory of the jobs and runs commands where that directory

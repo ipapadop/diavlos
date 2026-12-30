@@ -277,10 +277,14 @@ exception can therefore come up to five seconds after the timeout.
 | A command that starts while another one runs | Waits until the current foreground command of the shell ends | Does not wait |
 
 tmux and dtach have no channel that returns the result of a command. `exec_cmd()` therefore writes
-the output and exit code to files, the spool, in the session root, and polls for the result. This
+the output and exit code to files, the spool, in the session root, and waits for the result. This
 method has these effects:
 
-- Each poll is one round trip of the transport.
+- The host does most of the waiting, for up to 5 seconds in each call, so a long command costs few
+  round trips of the transport. If more than four commands wait through one transport, the others
+  poll up to once a second, because sshd limits the sessions of a shared connection.
+- Over SSH without `batch_mode=True`, `ssh` reads the standard input of your program during the wait.
+  If your program reads input of its own, use `batch_mode=True`.
 - A command can wait for an earlier one, because the session has one shell. To limit the wait, pass
   a `timeout`.
 - `terminate()` removes the spool.

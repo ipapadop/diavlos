@@ -1,12 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
+import asyncio
 import os
 from abc import ABC, abstractmethod
+from functools import cached_property
 
 from diavlos.command import Command
+
+MOST_WAITS = 4
+"""Calls of one transport that wait on the host at once.
+
+Each one keeps a session of a shared SSH connection open, and sshd allows 10 by default. It refuses
+more, and each refused call then makes a connection of its own, which sshd limits too.
+"""
 
 
 class Transport(ABC):
     """Abstract base class for command transports."""
+
+    @cached_property
+    def wait_slots(self) -> asyncio.Semaphore:
+        """The calls that may wait on the host at once; a caller that gets no slot polls instead."""
+        return asyncio.Semaphore(MOST_WAITS)
 
     @staticmethod
     def _resolve(command: str | Command) -> str:
@@ -73,6 +87,17 @@ class Transport(ABC):
         Raises:
             TransportError: If the transfer fails.
         """
+
+    def call_time_limit(self) -> float | None:
+        """Return the time limit that `run()` sets for a command started now.
+
+        A wait on the host ends before this limit. A transport that limits its commands overrides
+        this method.
+
+        Returns:
+            The limit in seconds, or `None` if there is none.
+        """
+        return None
 
     async def close(self) -> None:  # noqa: B027 - most transports hold nothing
         """Release what the transport keeps open between calls.
