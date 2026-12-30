@@ -4,7 +4,7 @@
 It is also an example of an application built on Diavlos. It uses only what the `diavlos` package
 exports, and does the three things the library leaves to its caller:
 
-- `RegistryFile` keeps the registry in a file, and makes the commands that change it take turns.
+- `RegistryFile` keeps the registry in a file, and keeps two commands from changing one session.
 - `connect` chooses the transport that reaches the host of a session.
 - `configure_logging` decides what is logged.
 """
@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import contextlib
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -20,11 +21,12 @@ import select
 import shlex
 import subprocess
 import sys
-from collections.abc import AsyncGenerator, Callable, Sequence
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from diavlos import (
     BatchSyncError,
@@ -63,17 +65,27 @@ CONNECT_TIMEOUT_SECONDS = 10
 REMOTE_TIMEOUT_SECONDS = 60
 PROBE_WORKERS = 8
 LOCK_POLL_SECONDS = 0.05
+ANSWER_SECONDS = 5
 FAILURE = 1
 INTERRUPTED = 130
 BROKEN_PIPE = 141
 
+_T = TypeVar("_T")
+
+
+class SessionBusyError(SessionStateError):
+    """Raised when another command uses the session that a command needs."""
+
 
 class RegistryFile:
-    """The registry file of the command line, and the lock between its commands.
+    """The registry file of the command line, and the locks between its commands.
 
     `FileSessionRegistry` saves each change, and refuses one to a session that another process
-    changed. A command here instead waits for its turn: it holds a lock of its own from loading
-    the file until its last change is saved. Reading needs no lock.
+    changed. That can happen halfway through a command, so a command here first locks its session,
+    and fails at once if another command has it. Commands on other sessions go on, however long the
+    host of this one takes. Reading needs no lock.
+
+    A lock ends with its process, so a crash doesn't leave it behind.
 
     Attributes:
         path: The JSON file, with symbolic links resolved so that every name of it shares a lock.
@@ -99,14 +111,34 @@ class RegistryFile:
         return FileSessionRegistry(self.path)
 
     @asynccontextmanager
-    async def locked(self) -> AsyncGenerator[SessionRegistry]:
-        """Load the registry while no other command can change it.
+    async def session(
+        self, handle_id: str, *, alone: bool = True
+    ) -> AsyncGenerator[SessionRegistry]:
+        """Load the registry while no other command can change one session.
 
-        The lock is not the one that a save takes, which no process may hold for long. It keeps
-        the name that version 0.1.0 used, so that commands of both wait for each other. It ends
-        with the process, so a crash doesn't leave it behind. A lock that another command holds is
-        tried again at intervals, because a blocking wait would also keep the event loop from
-        delivering an interrupt.
+        Args:
+            handle_id: The handle of the session.
+            alone: `True` to keep every other command from the session; `False` to share it with
+                commands that pass `False` too.
+
+        Yields:
+            The registry.
+
+        Raises:
+            RegistryDataError: If the file doesn't hold a valid registry.
+            SessionBusyError: If another command has the session.
+        """
+        async with self._shared():
+            with self._session_locks(alone=alone) as lock:
+                lock(handle_id)
+                yield self.read()
+
+    @asynccontextmanager
+    async def new_session(self) -> AsyncGenerator[SessionRegistry]:
+        """Load a registry that locks a session before it records it for the first time.
+
+        Only the creation itself knows the handle. Without the lock, `reconcile --incomplete`
+        would release the session, because its record looks like one that a crash left.
 
         Yields:
             The registry.
@@ -114,22 +146,91 @@ class RegistryFile:
         Raises:
             RegistryDataError: If the file doesn't hold a valid registry.
         """
+        async with self._shared():
+            with self._session_locks() as lock:
+                yield _NewSessionRegistry(self.path, lock)
+
+    @asynccontextmanager
+    async def _shared(self) -> AsyncGenerator[None]:
+        """Keep out a program that locks the whole file, as version 0.1.0 of this one does.
+
+        The commands here share this lock. If another program has it, it is tried again at
+        intervals, because a blocking wait would keep the event loop from delivering an interrupt.
+        """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock_path = self.path.with_name(f"{self.path.name}.lock")
         descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            if not _try_lock(descriptor):
+            if not _try_share(descriptor):
                 print(f"Waiting for another process to release {lock_path}", file=sys.stderr)
                 # Another process holds the lock, so nothing in this one can signal its release.
-                while not _try_lock(descriptor):  # noqa: ASYNC110
+                while not _try_share(descriptor):  # noqa: ASYNC110
                     await asyncio.sleep(LOCK_POLL_SECONDS)
-            yield self.read()
+            yield
+        finally:
+            os.close(descriptor)
+
+    @contextlib.contextmanager
+    def _session_locks(self, *, alone: bool = True) -> Generator[Callable[[str], None]]:
+        """Open the file whose bytes are the locks of the sessions.
+
+        One byte stands for each session, at an offset that its handle gives, so no lock file is
+        left for each session. The system drops these locks as soon as the process closes the
+        file anywhere, so a command must not open it twice.
+
+        Args:
+            alone: `True` to keep every other command from a session; `False` to share it.
+
+        Yields:
+            A function that locks the session with a handle until this context ends. It raises
+            `SessionBusyError` if another command has the session.
+        """
+        lock_path = self.path.with_name(f"{self.path.name}.sessions.lock")
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+
+        def lock(handle_id: str) -> None:
+            # 7 bytes: an offset is a signed number of 8.
+            offset = int.from_bytes(hashlib.sha256(os.fsencode(handle_id)).digest()[:7])
+            operation = fcntl.LOCK_EX if alone else fcntl.LOCK_SH
+            try:
+                fcntl.lockf(descriptor, operation | fcntl.LOCK_NB, 1, offset)
+            except (BlockingIOError, PermissionError) as exc:  # Systems differ in the error.
+                msg = f"Session {handle_id!r} is in use by another command; try again"
+                raise SessionBusyError(msg) from exc
+
+        try:
+            yield lock
         finally:
             os.close(descriptor)
 
 
-def _try_lock(descriptor: int) -> bool:
-    """Take the exclusive lock of an open file if no other process holds it.
+class _NewSessionRegistry(FileSessionRegistry):
+    """A registry that locks a session before its record becomes visible to other commands."""
+
+    def __init__(self, path: Path, lock: Callable[[str], None]) -> None:
+        """Load the registry.
+
+        Args:
+            path: The JSON file.
+            lock: The function that locks a session.
+        """
+        super().__init__(path)
+        self._lock_session = lock
+
+    def set_session(self, handle_id: str, *args: Any, **kwargs: Any) -> None:
+        """Lock a session, and store it as `SessionRegistry.set_session()` does.
+
+        Args:
+            handle_id: The handle of the session.
+            *args: The other arguments.
+            **kwargs: The other keyword arguments.
+        """
+        self._lock_session(handle_id)
+        super().set_session(handle_id, *args, **kwargs)
+
+
+def _try_share(descriptor: int) -> bool:
+    """Take the shared lock of an open file if no other process holds it alone.
 
     Args:
         descriptor: The open lock file.
@@ -138,10 +239,69 @@ def _try_lock(descriptor: int) -> bool:
         `True` if the lock was taken; `False` otherwise.
     """
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
         return False
     return True
+
+
+class TimeLimit:
+    """What `--timeout` leaves of the time of a command, counted from its start.
+
+    Attributes:
+        seconds: The time of the whole command, or `None` if it has no limit.
+    """
+
+    def __init__(self, seconds: float | None) -> None:
+        """Start the clock.
+
+        Args:
+            seconds: The time of the whole command, or `None` for no limit.
+        """
+        self.seconds = seconds
+        self._started = time.monotonic()
+
+    def remaining(self) -> float | None:
+        """Return the number of seconds left, rounded for an error that names it.
+
+        Returns:
+            The seconds, never less than 0.1, or `None` if there is no limit.
+        """
+        if self.seconds is None:
+            return None
+        return max(0.1, round(self.seconds - (time.monotonic() - self._started), 1))
+
+    async def apply(self, awaitable: Awaitable[_T], outcome: str, *, extra: float = 0) -> _T:
+        """Await something until the time is over.
+
+        It is then cancelled, and awaited to its end so that it can release its locks. A step that
+        restores a mount or forward gets up to 10 seconds for that, as after an interrupt.
+
+        Args:
+            awaitable: The awaitable to wait for.
+            outcome: What the error says about the command.
+            extra: The number of seconds to wait longer.
+
+        Returns:
+            The result of the awaitable.
+
+        Raises:
+            SessionTimeoutError: If the time is over first.
+        """
+        task = asyncio.ensure_future(awaitable)
+        remaining = self.remaining()
+        try:
+            await asyncio.wait([task], timeout=None if remaining is None else remaining + extra)
+            if task.done():
+                return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait([task])
+        if not task.cancelled():
+            task.exception()  # Asked for, so that the loop doesn't report it as lost.
+        msg = f"The session did not answer within {self.seconds} seconds, {outcome}"
+        raise SessionTimeoutError(msg)
 
 
 def connect(registry: SessionRegistry, host: str | None) -> Diavlos:
@@ -212,10 +372,10 @@ def connect_to(registry: SessionRegistry, handle_id: str) -> Diavlos:
 async def open_session(file: RegistryFile, handle_id: str) -> Session:
     """Rebuild a running session, restoring any of its mounts and forwards that are down.
 
-    The lock is released on return, so a long command or attach doesn't block other processes.
-    The returned session is only for running commands, not for changing its mounts or forwards,
-    which needs the lock. It doesn't notice if another process terminates the session: its next
-    command fails, and can leave an empty session root in `/tmp`.
+    The lock is released on return, so a long command or attach doesn't keep other commands from
+    the session. The returned session is only for running commands, not for changing its mounts or
+    forwards, which needs the lock. It doesn't notice if another process terminates the session:
+    its next command fails, and can leave an empty session root in `/tmp`.
 
     Args:
         file: The registry file.
@@ -225,19 +385,34 @@ async def open_session(file: RegistryFile, handle_id: str) -> Session:
         The session. The caller closes it.
 
     Raises:
+        SessionBusyError: If another command has the session.
         SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
     """
-    async with file.locked() as registry:
-        return await rebuild_session(registry, handle_id)
+    while True:
+        # Two commands must not restore the same mount. One that has nothing to restore shares
+        # the session, so that commands can start at the same time.
+        alone = has_resources(get_record(file.read(), handle_id))
+        async with file.session(handle_id, alone=alone) as registry:
+            if alone or not has_resources(get_record(registry, handle_id)):
+                return await rebuild_session(registry, handle_id)
+
+
+def has_resources(record: dict[str, Any]) -> bool:
+    """Return whether a session has mounts or forwards, which its next use may restore.
+
+    Args:
+        record: The registry record of the session.
+    """
+    return any(record["data"].get(key) for key in ("mounts", "forwards", "reverse_forwards"))
 
 
 async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
-    """Rebuild a running session from a registry whose lock is held.
+    """Rebuild a running session whose lock is held.
 
-    The session can change the registry for as long as the caller holds the lock.
+    The session can change its record for as long as the caller holds the lock alone.
 
     Args:
-        registry: The locked registry.
+        registry: The registry, loaded under the lock.
         handle_id: The handle of the session.
 
     Returns:
@@ -259,7 +434,7 @@ async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
 
 @asynccontextmanager
 async def locked_session(file: RegistryFile, handle_id: str) -> AsyncGenerator[Session]:
-    """Rebuild a running session, and hold the lock of the registry for as long as it is used.
+    """Rebuild a running session, and keep other commands from it for as long as it is used.
 
     A command that changes the forwards of a session needs the lock to its end, because each step
     of the change is saved.
@@ -272,9 +447,10 @@ async def locked_session(file: RegistryFile, handle_id: str) -> AsyncGenerator[S
         The session.
 
     Raises:
+        SessionBusyError: If another command has the session.
         SessionStateError: If the session doesn't exist, no longer runs, or is incomplete.
     """
-    async with file.locked() as registry:
+    async with file.session(handle_id) as registry:
         with await rebuild_session(registry, handle_id) as session:
             yield session
 
@@ -348,7 +524,7 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "label": args.label,
     }
-    async with file.locked() as registry:
+    async with file.new_session() as registry:
         existing = registry.list_sessions(include_incomplete=True)
         creation = asyncio.ensure_future(
             connect(registry, args.host).create_session(session_type, **options)
@@ -567,12 +743,14 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
     Raises:
         ValueError: If there is no command.
     """
+    limit = TimeLimit(args.timeout)
     command = command_line("exec", args.command)
-    with await open_session(file, args.handle) as session:
+    opening = open_session(file, args.handle)
+    with await limit.apply(opening, "so the command was not started") as session:
         lift_time_limit(session)  # `--timeout` limits the command
         try:
             result = await session.exec_cmd(
-                command, cwd=args.cwd, env=environment(args), timeout=args.timeout
+                command, cwd=args.cwd, env=environment(args), timeout=limit.remaining()
             )
         except SessionTimeoutError as exc:
             sys.stdout.write(exc.stdout)
@@ -614,8 +792,12 @@ async def interrupt(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    with await open_session(file, args.handle) as session:
-        await session.interrupt(timeout=args.timeout)
+    limit = TimeLimit(args.timeout)
+    opening = open_session(file, args.handle)
+    with await limit.apply(opening, "so nothing was interrupted") as session:
+        # The extra time lets `interrupt()` report a busy shell itself, and finish once it is free.
+        interrupting = session.interrupt(timeout=limit.remaining() or args.timeout)
+        await limit.apply(interrupting, "so the command may still run", extra=ANSWER_SECONDS)
     return 0
 
 
@@ -744,8 +926,11 @@ async def wait(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status of the job.
     """
-    with await open_session(file, args.handle) as session:
-        result = await (await get_job(session, args.job)).wait(args.timeout)
+    limit = TimeLimit(args.timeout)
+    outcome = "so the state of the job is unknown"
+    with await limit.apply(open_session(file, args.handle), outcome) as session:
+        job = await limit.apply(get_job(session, args.job), outcome)
+        result = await job.wait(limit.remaining())
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     return result.exit_code
@@ -1047,7 +1232,7 @@ async def terminate(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    async with file.locked() as registry:
+    async with file.session(args.handle) as registry:
         await connect_to(registry, args.handle).terminate_session(
             args.handle, kill_children=not args.keep_children
         )
@@ -1061,9 +1246,9 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
     with one host. The sessions here can be on several, so each is probed and released through its
     own.
 
-    The hosts are probed without the lock, because one that doesn't answer would block other
-    processes until its timeout. What the probe found may have changed once the lock is held, so
-    each session is checked again before it is released.
+    The sessions are probed without a lock, so that other commands can use them. What the probe
+    found may have changed once the lock of a session is held, so each one is checked again before
+    it is released. A session that another command has, such as one being created, is kept.
 
     Args:
         file: The registry file.
@@ -1087,22 +1272,22 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
             print(f"{handle_id}: {status}, would be released")
         else:
             stale.append(handle_id)
-    if not stale:
-        return exit_status
-    async with file.locked() as registry:
-        for handle_id in stale:
-            if registry.get_session(handle_id) is None:
-                continue  # another process released it
-            try:
+    for handle_id in stale:
+        try:
+            async with file.session(handle_id) as registry:
+                if registry.get_session(handle_id) is None:
+                    continue  # another process released it
                 diavlos = connect_to(registry, handle_id)
                 status = await diavlos.session_status(handle_id)
                 if status in releasable:
                     await diavlos.terminate_session(handle_id)
-            except (DiavlosError, OSError) as exc:
-                report_error(exc, handle_id)
-                exit_status = FAILURE
-            else:
-                print(f"{handle_id}: {status}, {'released' if status in releasable else 'kept'}")
+        except SessionBusyError:
+            print(f"{handle_id}: in use by another command, kept")
+        except (DiavlosError, OSError) as exc:
+            report_error(exc, handle_id)
+            exit_status = FAILURE
+        else:
+            print(f"{handle_id}: {status}, {'released' if status in releasable else 'kept'}")
     return exit_status
 
 
@@ -1188,7 +1373,7 @@ def add_shell_commands(
     """
     command = add_parser("exec", parents=[handle], help="run a command, and exit with its status")
     command.set_defaults(run=execute)
-    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to take")
     add_scope_options(command)
     add_command_line(command)
     command = add_parser(
@@ -1202,7 +1387,7 @@ def add_shell_commands(
         type=float,
         default=Session.DEFAULT_INTERRUPT_TIMEOUT,
         metavar="SECONDS",
-        help="longest time to wait for the shell; the default is %(default)s",
+        help="longest time to take; the default is %(default)s",
     )
     command = add_parser(
         "capture", parents=[handle], help="print the recent output of the terminal"
@@ -1244,7 +1429,7 @@ def add_job_commands(
         "wait", parents=[job], help="wait for a job, print its output, and exit with its status"
     )
     command.set_defaults(run=wait)
-    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to take")
     command = add_parser("cancel", parents=[job], help="end a job")
     command.set_defaults(run=cancel)
     command = add_parser("remove-job", parents=[job], help="delete a job that has ended")

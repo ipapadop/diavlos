@@ -32,12 +32,12 @@ go before `COMMAND`:
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
 | `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation. See [Reading session output](sessions.md#reading-session-output) |
-| `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE` | Runs a command, prints its output when it ends, and exits with its status. `--timeout` is the longest time to wait |
-| `interrupt` | `HANDLE` | `--timeout SECONDS` | Stops the command that keeps a tmux or dtach session busy. Jobs go on. See [Stop a command](#stop-a-command) |
+| `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE` | Runs a command, prints its output when it ends, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
+| `interrupt` | `HANDLE` | `--timeout SECONDS` | Stops the command that keeps a tmux or dtach session busy. Jobs go on. See [Stop a command](#stop-a-command). `--timeout` is 10 by default. See [Time limits](#time-limits) |
 | `start` | `HANDLE COMMAND...` | `--cwd DIR`, `--env NAME=VALUE` | Starts a command in the background, and prints the ID of its [job](#jobs) |
 | `jobs` | `HANDLE` | `--json` | Lists the jobs of a session with their status, and escapes control characters in their commands. `--json` prints JSON |
 | `logs` | `HANDLE JOB` | `-f`, `--follow` | Prints what a job wrote. `--follow` goes on until the job ends |
-| `wait` | `HANDLE JOB` | `--timeout SECONDS` | Waits for a job, prints its output, and exits with its status. `--timeout` is the longest time to wait |
+| `wait` | `HANDLE JOB` | `--timeout SECONDS` | Waits for a job, prints its output, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
 | `cancel` | `HANDLE JOB` | | Ends a job, or keeps it from starting |
 | `remove-job` | `HANDLE JOB` | | Deletes the output of a job that has ended |
 | `push` | `HANDLE LOCAL REMOTE` | | [Copies](#file-copies) a file or directory from this machine to a session |
@@ -118,10 +118,23 @@ commands](sessions.md#secrets-in-commands).
 The input of the command is empty. See [Commands that read
 input](sessions.md#commands-that-read-input).
 
+### Time limits
+
+`--timeout` of `exec`, `wait`, and `interrupt` limits the whole call, from its start. It includes the
+time to reach the session host, so set it higher for a host with a slow connection. If the host does
+not answer in time, the call fails with `The session did not answer within ...`. For `exec`, the
+message adds that the command was not started.
+
+Three things can take longer:
+
+- A call that restores a mount or forward gets up to 10 seconds to end that step.
+- A host that stops answering later gets up to 5 seconds more for the last answer.
+- `wait` prints all of the output of a job that ended in time, however long that takes.
+
 ### Stop a command
 
-If the timeout of `exec` elapses, `diavlos-cli` prints the end of the output so far, and exits
-with 1. The command still runs. To stop it in a tmux or dtach session, interrupt it:
+If the timeout of `exec` elapses while the command runs, `diavlos-cli` prints the end of the output
+so far, and exits with 1. The command still runs. To stop it in a tmux or dtach session, interrupt it:
 
 ```shell
 diavlos-cli interrupt "$handle"
@@ -291,14 +304,33 @@ machine its own `DIAVLOS_REGISTRY`.
 2. The file that `$DIAVLOS_REGISTRY` names.
 3. `diavlos/sessions.json` in `$XDG_STATE_HOME`, or in `~/.local/state` if that variable is not set.
 
-A command that changes the file takes a lock on `FILE.lock`, so such commands wait for each other. An
-application that uses the same file must do one of these:
+### Commands at the same time
+
+Commands on different sessions do not wait for each other. A host that does not answer, or a slow
+image pull, delays only the commands on its own session.
+
+If a command needs a session that another command uses, it fails at once with `Session ... is in use
+by another command`, and changes nothing. Try it again. A command uses its session for this long:
+
+- `create`, `terminate`, and the commands that add or remove a mount or forward: until they end.
+- `reconcile`: while it releases that session. It keeps a session that another command uses.
+- The other commands that name a session, except `inspect`: only while they connect to it. `exec` or
+  `attach` can then run for hours without keeping other commands out.
+
+If a session has no mounts and no forwards, there is nothing to restore, and several commands can
+connect to it at the same time. If it has some, only one command can connect at a time.
+
+### Applications that use the same file
+
+`diavlos-cli` locks its session in `FILE.sessions.lock`, and shares a lock on `FILE.lock` with its other
+commands. An application that uses the same file must do one of these:
 
 - Open it with [`FileSessionRegistry`](registry.md#save-to-a-file). The application and a command do
   not wait for each other, but neither overwrites the changes of the other: a change to a session that
   the other one changed fails. Do not use this together with `diavlos-cli` 0.1.0, which writes the
   whole file.
-- Hold the same lock with `flock` from the load to its last save.
+- Hold an exclusive lock on `FILE.lock` with `flock` from the load to its last save, as `diavlos-cli`
+  0.1.0 does. Commands then wait for the application, and the application waits for them.
 
 ## Example application
 
