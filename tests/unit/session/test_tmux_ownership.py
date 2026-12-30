@@ -107,7 +107,7 @@ for argv in commands:
 
 
 class FakeTmuxHost(LocalTransport):
-    """Runs tmux commands under `sh` against a fake tmux, and nothing else."""
+    """Runs commands under `sh` against a fake tmux."""
 
     def __init__(self, tmp_path: Path, version: str) -> None:
         self.state_path = tmp_path / "tmux.json"
@@ -117,13 +117,6 @@ class FakeTmuxHost(LocalTransport):
         self.tmux_path = tmp_path / "tmux"
         self.tmux_path.write_text(f"#!{sys.executable}\n{_FAKE_TMUX}")
         self.tmux_path.chmod(0o755)
-
-    async def run(self, command: str | Command) -> str:
-        # Cleanup commands would look at the processes of this machine, so only tmux runs. A command
-        # that also writes the spool does that below `tmp_path`, where `make_host` puts the root.
-        if str(self.tmux_path) not in self._resolve(command):
-            return ""
-        return await super().run(command)
 
     @property
     def state(self) -> dict[str, Any]:
