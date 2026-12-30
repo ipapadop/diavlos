@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the GNU Screen session backend."""
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from diavlos import ScreenSession, SessionSetupError
+from diavlos.registry import SessionRegistry
+from diavlos.runtime.screen import (
+    ScreenRuntime,
+    chunk_stuff,
+    escape_stuff,
+    screen_command,
+)
+from diavlos.session_type import SessionType
+from diavlos.transport import Transport
+from tests.unit.fakes import registry_mock
+
+
+@pytest.fixture
+def mock_registry() -> MagicMock:
+    """Provide a mock SessionRegistry."""
+    return registry_mock()
+
+
+@pytest.fixture
+def mock_transport() -> MagicMock:
+    """Provide a mock Transport."""
+    return MagicMock(spec=Transport)
+
+
+@pytest.fixture
+def screen_session(mock_transport: MagicMock, mock_registry: MagicMock) -> ScreenSession:
+    """Provide a ScreenSession configured for testing."""
+    return ScreenSession(
+        transport=mock_transport,
+        handle_id="test-handle",
+        host="user@host",
+        session_name="test-session",
+        workspace="/home/user/workspace",
+        registry=mock_registry,
+    )
+
+
+def test_screen_session_init(screen_session: ScreenSession, mock_transport: MagicMock) -> None:
+    """ScreenSession stores its identity and runtime metadata."""
+    assert screen_session.transport == mock_transport
+    assert screen_session.handle_id == "test-handle"
+    assert screen_session.host == "user@host"
+    assert screen_session.session_name == "test-session"
+    assert screen_session.workspace == "/home/user/workspace"
+
+
+def test_escape_stuff_escapes_screen_special_chars() -> None:
+    """Screen stuff metacharacters are escaped before sending."""
+    # Regression for issue #21: stuff expands $, ^, and \ before the shell sees them.
+    assert escape_stuff(r"$HOME ^C C:\tmp") == r"\$HOME \^C C:\\tmp"
+
+
+def test_chunk_stuff_splits_long_lines() -> None:
+    """Long stuff payloads are split so screen does not drop them silently."""
+    # Regression for issue #21: ~3000 chars were dropped silently; ~600 worked.
+    line = "a" * 650
+    chunks = chunk_stuff(line, size=200)
+
+    assert "".join(chunks) == line
+    assert len(chunks) == 4
+    assert all(len(chunk) <= 200 for chunk in chunks)
+
+
+async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
+    mock_transport: MagicMock, screen_session: ScreenSession
+) -> None:
+    """run_cmd targets the private SCREENDIR and escapes/splits the payload."""
+    long_command = "echo " + ("$HOME^" * 60)  # > 200 chars once escaped
+    result = await screen_session.run_cmd(long_command)
+
+    assert result == "Command sent to screen session: test-session"
+    calls = [call.args[0] for call in mock_transport.run.call_args_list]
+    # One screen call for each chunk: `-X` takes everything after it as one command, so two `stuff`
+    # payloads in one call type nothing while screen still exits 0.
+    assert len(calls) >= 2
+    for command in calls:
+        assert "SCREENDIR=" in command
+        assert "/tmp/diavlos-session-test-handle/screen" in command
+        assert "-S 'test-session'" in command or "-S test-session" in command
+        assert command.count("-X") == 1
+        assert "-X stuff" in command
+    # Dangerous characters are escaped for screen stuff; the Enter key rides with the last chunk.
+    assert "\\$HOME\\^" in calls[0]
+    assert calls[-1].endswith("\r'")
+
+
+async def test_interactive_shell_uses_private_screendir(
+    mock_transport: MagicMock, screen_session: ScreenSession
+) -> None:
+    """Interactive attach runs in the session's private SCREENDIR."""
+    await screen_session.interactive_shell()
+
+    command = mock_transport.interactive.call_args.args[0]
+    assert command.startswith("exec ")
+    assert "/tmp/diavlos-session-test-handle/screen" in command
+    assert " -r" in command
+    assert "test-session" in command
+
+
+async def test_capture_output_hardcopies_in_private_screendir(
+    mock_transport: MagicMock, screen_session: ScreenSession
+) -> None:
+    """Capture uses hardcopy -h in the private SCREENDIR and tails the file."""
+    mock_transport.run.return_value = "hello\n"
+
+    output = await screen_session.capture_output(lines=20)
+
+    assert output == "hello\n"
+    command = mock_transport.run.call_args.args[0]
+    assert "hardcopy" in command
+    assert "-h" in command
+    assert "/tmp/diavlos-session-test-handle/screen/hardcopy" in command
+    assert "tail -n 20" in command
+
+
+def test_validate_session_name_rejects_unsafe_names() -> None:
+    """Names that can confuse shell/screen handling are rejected."""
+    for name in ["", "has space", "has/slash", "has\\slash", "bad\nname"]:
+        with pytest.raises(SessionSetupError):
+            ScreenRuntime.validate_session_name(name)
+
+
+def test_screen_command_scopes_to_screendir() -> None:
+    """Rendered screen commands are scoped to the private SCREENDIR and name."""
+    command = screen_command("/tmp/diavlos-session-h/screen", "mysession", "-X", "quit")
+
+    assert command.startswith("SCREENDIR=")
+    assert "/tmp/diavlos-session-h/screen" in command
+    assert "screen" in command
+    assert "-S mysession" in command or "-S 'mysession'" in command
+    assert command.endswith("-X quit")
+
+
+def test_runtime_plan_records_owned_session_name(mock_transport: MagicMock) -> None:
+    """Planning records the screen session and owner handle."""
+    registry = MagicMock(spec=SessionRegistry)
+    runtime = ScreenRuntime(
+        mock_transport,
+        registry,
+        session_name="work",
+        workspace="/srv/project",
+        host="user@host",
+    )
+
+    data = runtime.plan("handle-1")
+
+    assert data["handle_id"] == "handle-1"
+    assert data["host"] == "user@host"
+    assert data["session_name"] == "work"
+    assert data["workspace"] == "/srv/project"
+    assert data["runtime"]["session_name"] == "work"
+    assert data["runtime"]["state"] == "planned"
+
+
+def test_session_type_has_screen() -> None:
+    """The built-in screen session type is registered."""
+    assert SessionType.SCREEN == "screen"
+
+
+async def test_probe_scoped_to_private_screendir(mock_transport: MagicMock) -> None:
+    """Probe checks only the session's private SCREENDIR (no prefix collisions)."""
+    from diavlos.runtime.screen import ScreenConnection, ScreenRuntime
+
+    connection = ScreenConnection(
+        transport=mock_transport,
+        owner="test-handle",
+        screen_dir="/tmp/diavlos-session-test-handle/screen",
+        session_name="test-session",
+    )
+    mock_transport.run.return_value = "__DIAVLOS_SCREEN_PRESENT__\n"
+
+    status = await ScreenRuntime.probe(connection, "test-session")
+
+    command = mock_transport.run.call_args.args[0]
+    assert "SCREENDIR=/tmp/diavlos-session-test-handle/screen" in command
+    assert "-ls" in command
+    assert "test-session" in command
+    # A killed session shows as `Dead ???` and still exits 0, so the listing is read as well.
+    assert "(Dead" in command
+    assert status.name == "PRESENT"
+
+
+async def test_find_process_sessions_reads_the_window_shells(mock_transport: MagicMock) -> None:
+    """Child-process lookup reads the window shells of the private screen session."""
+    from diavlos.runtime.screen import ScreenRuntime
+
+    mock_transport.run.side_effect = ["__DIAVLOS_SCREEN_PRESENT__\n", "4242\n5151\n"]
+
+    sessions = await ScreenRuntime._find_process_sessions(
+        {"handle_id": "test-handle", "session_name": "test-session"}, mock_transport
+    )
+
+    assert sessions == [4242, 5151]
+    command = mock_transport.run.call_args.args[0]
+    assert "/tmp/diavlos-session-test-handle/screen/*.sock" in command
+    assert "pgrep" in command
+    assert "-P" in command
+
+
+async def test_find_process_sessions_is_empty_when_the_session_is_absent(
+    mock_transport: MagicMock,
+) -> None:
+    """Nothing is looked up once the screen session is gone."""
+    from diavlos.runtime.screen import ScreenRuntime
+
+    mock_transport.run.return_value = "__DIAVLOS_SCREEN_ABSENT__\n"
+
+    sessions = await ScreenRuntime._find_process_sessions(
+        {"handle_id": "test-handle", "session_name": "test-session"}, mock_transport
+    )
+
+    assert sessions == []
+
+
+async def test_kill_quits_session_in_private_screendir(mock_transport: MagicMock) -> None:
+    """Kill targets the owned session inside the private SCREENDIR."""
+    from diavlos.runtime.screen import ScreenConnection, ScreenRuntime
+
+    connection = ScreenConnection(
+        transport=mock_transport,
+        owner="test-handle",
+        screen_dir="/tmp/diavlos-session-test-handle/screen",
+        session_name="test-session",
+    )
+    mock_transport.run.return_value = ""
+
+    await ScreenRuntime.kill(connection, "test-session")
+
+    command = mock_transport.run.call_args.args[0]
+    assert "SCREENDIR=/tmp/diavlos-session-test-handle/screen" in command
+    assert "-X quit" in command
+    assert "test-session" in command
+    # The wait stops on a dead socket too, which `screen -ls` still reports as present.
+    assert "(Dead" in command

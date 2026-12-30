@@ -15,6 +15,7 @@ class SessionType(StrEnum):
     DOCKER = "docker"
     TMUX = "tmux"
     DTACH = "dtach"
+    SCREEN = "screen"
 
 
 def session_type_name(session_type: object) -> str:

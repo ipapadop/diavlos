@@ -7,6 +7,7 @@ from .docker_data import DockerSessionData
 from .dtach_session import DtachSession, DtachSessionData
 from .job import Job, JobHost, JobOutput, JobStatus
 from .lifecycle import SessionLifecycle, create_session
+from .screen_session import ScreenSession, ScreenSessionData
 from .session import Session
 from .session_factory import SessionFactory, register_session
 from .spooled_session import SpooledSession
@@ -25,6 +26,8 @@ __all__: list[str] = [
     "JobHost",
     "JobOutput",
     "JobStatus",
+    "ScreenSession",
+    "ScreenSessionData",
     "Session",
     "SessionFactory",
     "SessionLifecycle",

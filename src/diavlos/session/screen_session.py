@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A Diavlos session backed by a GNU Screen session."""
+
+import logging
+import shlex
+from collections.abc import Sequence
+from typing import Any, Self, cast
+
+from diavlos.exceptions import SessionExecutionError
+from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, ReverseForwardSpec
+from diavlos.mount import MountManager, MountSpec, SSHFSConfig
+from diavlos.registry import SessionRegistry
+from diavlos.registry.records import SessionResourceData
+from diavlos.runtime.screen import (
+    ScreenRuntime,
+    chunk_stuff,
+    escape_stuff,
+    screen_command,
+)
+from diavlos.session.lifecycle import create_session
+from diavlos.session_type import SessionType
+from diavlos.transport import Transport
+
+from .session import Session
+from .session_factory import register_session
+from .spooled_session import SpooledSession
+
+logger = logging.getLogger(__name__)
+
+
+class ScreenSessionData(SessionResourceData, total=True):
+    """Registry data for a screen session."""
+
+    handle_id: str
+    host: str | None
+    session_name: str
+    workspace: str
+
+
+@register_session(SessionType.SCREEN)
+class ScreenSession(SpooledSession):
+    """A Diavlos session backed by a GNU Screen session.
+
+    Attributes:
+        transport: The transport object for shell and file operations.
+        handle_id: The unique handle identifier for the session.
+        host: The host string, such as `user@address`, or `None` for local.
+        session_name: The name of the screen session.
+        workspace: The path to the workspace directory on the remote host.
+        registry: The session registry instance for persistence.
+    """
+
+    session_name: str
+    workspace: str
+    registry_schema = ScreenSessionData
+    runtime_class = ScreenRuntime
+
+    def __init__(  # noqa: PLR0913 - one argument for each part of the session's identity
+        self,
+        transport: Transport,
+        *,
+        handle_id: str,
+        host: str | None,
+        session_name: str,
+        workspace: str,
+        registry: SessionRegistry,
+        mount_manager: MountManager | None = None,
+        forward_manager: ForwardManager | None = None,
+        reverse_forward_manager: ReverseForwardManager | None = None,
+    ) -> None:
+        """Initialize a screen session.
+
+        Args:
+            transport: The transport object for shell and file operations.
+            handle_id: The unique handle identifier for the session.
+            host: The host string, such as `user@address`, or `None` for local.
+            session_name: The name of the screen session.
+            workspace: The path to the workspace directory on the remote host.
+            registry: The session registry instance for persistence.
+            mount_manager: The manager of the session's mounts, or `None` to build one.
+            forward_manager: The manager of the session's port forwards, or `None` to build one.
+            reverse_forward_manager: The manager of the session's reverse port forwards, or `None`
+                to build one.
+
+        Raises:
+            RegistryDataError: If the handle isn't a safe path component.
+        """
+        super().__init__(
+            transport,
+            handle_id=handle_id,
+            host=host,
+            registry=registry,
+            mount_manager=mount_manager,
+            forward_manager=forward_manager,
+            reverse_forward_manager=reverse_forward_manager,
+        )
+        self.session_name = session_name
+        self.workspace = workspace
+
+    @classmethod
+    async def from_registry_data(
+        cls, data: dict[str, Any], transport: Transport, registry: SessionRegistry
+    ) -> Self:
+        """Reconstruct a `ScreenSession` from registry data.
+
+        Args:
+            data: The dictionary of data associated with the session.
+            transport: The transport object for shell and file operations.
+            registry: The session registry instance for persistence.
+
+        Returns:
+            A new instance of `ScreenSession`.
+        """
+        session = cls(
+            transport,
+            handle_id=data["handle_id"],
+            host=data.get("host"),
+            session_name=data["session_name"],
+            workspace=data["workspace"],
+            registry=registry,
+        )
+        await session._reconcile_resources()
+        return session
+
+    @classmethod
+    async def create(  # noqa: PLR0913 - the session factory's arguments mirror the constructor's
+        cls,
+        transport: Transport,
+        registry: SessionRegistry,
+        *,
+        session_name: str,
+        workspace: str,
+        host: str | None = None,
+        mounts: Sequence[MountSpec] = (),
+        mount_config: SSHFSConfig | None = None,
+        forwards: Sequence[ForwardSpec] = (),
+        reverse_forwards: Sequence[ReverseForwardSpec] = (),
+    ) -> Self:
+        """Create a new screen session and initialize the remote environment.
+
+        Args:
+            transport: The transport instance to use for session initialization.
+            registry: The session registry instance for storing metadata.
+            session_name: The name the screen session will use.
+            workspace: The working directory the screen session starts in.
+            host: The host string, such as `user@address`, or `None` for local.
+            mounts: The caller directories the session mounts on the destination host.
+            mount_config: The SSHFS configuration, required when `mounts` is non-empty.
+            forwards: The ports of the session to make reachable on the caller's machine.
+            reverse_forwards: The ports of the caller's machine to make reachable from the session.
+
+        Returns:
+            A newly created and initialized `ScreenSession` instance.
+
+        Raises:
+            ForwardConfigurationError: If two forwards or two reverse forwards ask for the same
+                port, or a local session is asked for one that needs a tunnel.
+            ForwardSetupError: If no local port or control socket is available for a forward.
+            MountConfigurationError: If mounted creation has untyped configuration, or two
+                targets are duplicate or nested.
+            SessionSetupError: If the session name is invalid or setup fails.
+        """
+        runtime = ScreenRuntime(
+            transport,
+            registry,
+            session_name=session_name,
+            workspace=workspace,
+            host=host,
+        )
+        handle_id = await create_session(
+            runtime,
+            specs=mounts,
+            mount_config=mount_config,
+            forwards=forwards,
+            reverse_forwards=reverse_forwards,
+        )
+        return cls(
+            transport,
+            handle_id=handle_id,
+            host=runtime.host,
+            session_name=runtime.session_name,
+            workspace=runtime.workspace,
+            registry=registry,
+        )
+
+    def runtime_data(self) -> dict[str, Any]:
+        """Return the screen session name this session owns.
+
+        Returns:
+            The session data naming the screen session.
+        """
+        return {"handle_id": self.handle_id, "session_name": self.session_name}
+
+    async def run_cmd(self, command: str) -> str:
+        """Send a command to the screen session's shell without waiting for it to finish.
+
+        Args:
+            command: The command string to send.
+
+        Returns:
+            A confirmation message.
+
+        Raises:
+            SessionExecutionError: If the session ends before it takes the command.
+            TransportError: If the command can't be sent.
+        """
+        logger.debug("Sending a command to session %r", self.handle_id)
+        await self._deliver(command)
+        return f"Command sent to screen session: {self.session_name}"
+
+    async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:
+        """Capture the recent output of the screen session.
+
+        Args:
+            lines: The maximum number of trailing lines to return.
+
+        Returns:
+            The captured output.
+
+        Raises:
+            ValueError: If `lines` isn't positive.
+            SessionExecutionError: If the output can't be read.
+            TransportError: If the screen session is gone or screen fails.
+        """
+        count = self._capture_lines(lines)
+        runtime = cast("type[ScreenRuntime]", self.runtime_class)
+        screen_dir = str(runtime.session_directory(self.handle_id))
+        capture_file = f"{screen_dir}/hardcopy"
+        hardcopy = screen_command(
+            screen_dir,
+            self.session_name,
+            "-p",
+            "0",
+            "-X",
+            "hardcopy",
+            "-h",
+            capture_file,
+            executable=runtime.executable,
+        )
+        command = f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
+        try:
+            return await self.transport.run(command)
+        except Exception as exc:
+            msg = f"Could not capture output from screen session {self.session_name!r}"
+            raise SessionExecutionError(msg) from exc
+
+    async def interactive_shell(self) -> None:
+        """Attach the terminal to the screen session."""
+        logger.debug("Attaching to session %r", self.handle_id)
+        runtime = cast("type[ScreenRuntime]", self.runtime_class)
+        screen_dir = str(runtime.session_directory(self.handle_id))
+        await self.transport.interactive(
+            "exec "
+            + screen_command(
+                screen_dir,
+                self.session_name,
+                "-r",
+                executable=runtime.executable,
+            )
+        )
+
+    async def _send_line(self, line: str) -> None:
+        r"""Type one line into the screen session's shell and press Enter.
+
+        Screen `stuff` expands `$`, `^`, and `\\`, so those characters are escaped. Long lines are
+        split into chunks because screen drops oversized `stuff` payloads silently.
+
+        Args:
+            line: The shell line to send.
+        """
+        runtime = cast("type[ScreenRuntime]", self.runtime_class)
+        screen_dir = str(runtime.session_directory(self.handle_id))
+        # One screen call for each chunk: `-X` takes everything after it as one command, so two
+        # `stuff` payloads in one call type nothing while screen still exits 0. The Enter key rides
+        # with the last one.
+        chunks = [escape_stuff(chunk) for chunk in chunk_stuff(line)] or [""]
+        chunks[-1] += "\r"
+        for chunk in chunks:
+            await self.transport.run(
+                screen_command(
+                    screen_dir,
+                    self.session_name,
+                    "-p",
+                    "0",
+                    "-X",
+                    "stuff",
+                    chunk,
+                    executable=runtime.executable,
+                )
+            )

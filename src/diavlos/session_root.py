@@ -48,6 +48,9 @@ JOBS_DIRECTORY = "jobs"
 DTACH_DIRECTORY = "dtach"
 """Subdirectory holding the socket, FIFO, and log of a dtach session."""
 
+SCREEN_DIRECTORY = "screen"
+"""Subdirectory holding the private SCREENDIR of a screen session."""
+
 MOUNTS_DIRECTORY = "mounts"
 """Subdirectory holding the staged and late mount points of a Docker session."""
 

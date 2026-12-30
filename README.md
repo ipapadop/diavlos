@@ -13,7 +13,7 @@ change the code of Diavlos, read [`AGENTS.md`][agents].
 
 **Status:** version 0.1.0, alpha. The API may change between minor versions while Diavlos is at 0.x.
 
-Diavlos is a Python library for crash-safe sessions in Docker, tmux, or dtach, on the local machine
+Diavlos is a Python library for crash-safe sessions in Docker, tmux, screen, or dtach, on the local machine
 or on a remote host over SSH. A session continues to run after your program exits. Diavlos records
 each resource before it creates it, so a later process can find the session again, or remove exactly
 what Diavlos created.
@@ -40,13 +40,13 @@ Diavlos is an asyncio library. Every call that reaches a host is a coroutine.
 flowchart LR
     App["Your application"] --> Diavlos
     Diavlos --> Registry["SessionRegistry"]
-    Diavlos --> Session["Session<br/>(Docker, tmux, dtach)"]
+    Diavlos --> Session["Session<br/>(Docker, tmux, screen, dtach)"]
     Session --> Transport["Transport<br/>(local, SSH)"]
     Transport --> Host["Session host"]
 ```
 
 - `Diavlos` is the entry point. It creates sessions on one host and finds them again.
-- A **session** is a Docker container, a tmux session, or a dtach process that Diavlos owns.
+- A **session** is a Docker container, a tmux session, a GNU Screen session, or a dtach process that Diavlos owns.
 - A **transport** runs commands and copies files, locally or over SSH.
 - The **registry** records each session in memory. Your application saves it.
 
@@ -80,7 +80,7 @@ python -m pip install "diavlos @ git+https://github.com/ipapadop/diavlos@main"  
 uv add "diavlos @ git+https://github.com/ipapadop/diavlos@main"                 # or in a uv project
 ```
 
-Diavlos does not install the programs that it runs, such as `tmux`, `dtach`, `ssh`, and the Docker
+Diavlos does not install the programs that it runs, such as `tmux`, `screen`, `dtach`, `ssh`, and the Docker
 daemon. [Requirements][requirements] lists the programs that each feature needs and the versions that
 were tested.
 

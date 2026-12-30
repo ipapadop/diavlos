@@ -28,6 +28,7 @@ specific to each type.
 |---|---|---|
 | `SessionType.DOCKER` | A container | The Docker SDK and a reachable Docker daemon |
 | `SessionType.TMUX` | A tmux session | The selected transport |
+| `SessionType.SCREEN` | A GNU Screen session | The selected transport |
 | `SessionType.DTACH` | A dtach process and a FIFO | The selected transport |
 
 Every session keeps its working files on the session host in one private directory, the session
@@ -61,6 +62,40 @@ has exactly the recorded name and that tag.
 
 A tmux session with the same name but without that tag counts as absent. An example is one that the
 user started after the Diavlos session ended. Diavlos never types into it, captures it, or kills it.
+
+### screen
+
+A screen session needs GNU Screen 4.0 or newer on the session host. On an older version, creation
+raises `SessionSetupError`. Screen 5.x uses the same commands.
+
+The session name must meet these rules, or creation raises `SessionSetupError`:
+
+- It is not empty.
+- It contains no whitespace, control character, `/`, or backslash.
+
+Screen matches `-S` names by prefix. To ensure commands act only on the session that the record
+owns, Diavlos runs each screen session in its own private `SCREENDIR` under
+`<session root>/screen`. The directory is created with mode 0700 and removed on termination.
+
+`stuff` expands `$`, `^`, and `\`, so Diavlos escapes those characters before sending text. Long
+lines are split into chunks because screen drops oversized `stuff` payloads silently.
+
+### screen
+
+A screen session needs GNU Screen 4.0 or newer on the session host. On an older version, creation
+raises `SessionSetupError`. Screen 5.x uses the same commands.
+
+The session name must meet these rules, or creation raises `SessionSetupError`:
+
+- It is not empty.
+- It contains no whitespace, control character, `/`, or backslash.
+
+Screen matches `-S` names by prefix. To ensure commands act only on the session that the record
+owns, Diavlos runs each screen session in its own private `SCREENDIR` under
+`<session root>/screen`. The directory is created with mode 0700 and removed on termination.
+
+`stuff` expands `$`, `^`, and `\`, so Diavlos escapes those characters before sending text. Long
+lines are split into chunks because screen drops oversized `stuff` payloads silently.
 
 ### dtach
 
