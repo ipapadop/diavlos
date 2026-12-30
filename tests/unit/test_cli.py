@@ -342,7 +342,7 @@ def test_exec_does_not_hold_lock(
     session.__enter__.return_value = session
 
     async def exec_cmd(command: str, *, timeout: float | None, **_scope: Any) -> CommandResult:
-        with Path(f"{file.path}.command.lock").open() as lock:
+        with Path(f"{file.path}.lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return CommandResult(command, 3, "out", f"err {timeout}")
 
@@ -534,7 +534,7 @@ def test_interrupt_ends_lock_wait(
     hosts[None] = _host("h")
     with _locked(file) as registry:
         _add(registry, "h")
-    holder = os.open(file.path.with_name(f"{file.path.name}.command.lock"), os.O_RDWR)
+    holder = os.open(file.path.with_name(f"{file.path.name}.lock"), os.O_RDWR)
     fcntl.flock(holder, fcntl.LOCK_EX)
     interrupt = threading.Timer(0.3, signal.raise_signal, [signal.SIGINT])
     interrupt.start()

@@ -36,11 +36,16 @@ A crash leaves the old contents or the new contents, never a part.
 
 Several processes can use one file:
 
-- A change takes a lock on `FILE.lock`, loads the file again, and replaces only the record of its own
+- A change takes a lock on `FILE.save.lock`, loads the file again, and replaces only the record of its own
   session. The changes of other processes to other sessions stay.
 - If another process changed the same session, the change raises `RegistryConflictError`, and the
   operation stops before its next step. Build a new `FileSessionRegistry` and a new `Diavlos` to
-  continue from the current record.
+  continue from the current record. The error can reach you as the cause of another one, such as
+  `SessionCleanupError`.
+- `user_data` and the rest of a record do not conflict. One process can replace the `user_data` of a
+  session while another one adds a forward.
+- If another process ended a session, you can still terminate it, and `reconcile()` still releases it.
+  Both remove what is left of it.
 - A registry shows the file as it was when you built it, with its own changes. To see the sessions of
   other processes, build a new one.
 - If another process holds the lock for longer than `lock_timeout`, by default 2 seconds, the change

@@ -344,6 +344,9 @@ class TunnelManager(ABC, Generic[_T]):
 
             async def release() -> None:
                 """Close the tunnel and stop recording it."""
+                # Changes nothing, but fails now rather than after the tunnel is closed if the
+                # record can't be saved, as when another process changed the session.
+                self._persist(current)
                 if failures := await self._release(current, [index]):
                     msg = f"The {self._noun} of local port {local_port} could not be released"
                     raise ForwardCleanupError(msg, failures)

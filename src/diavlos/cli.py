@@ -102,7 +102,8 @@ class RegistryFile:
     async def locked(self) -> AsyncGenerator[SessionRegistry]:
         """Load the registry while no other command can change it.
 
-        The lock is not the one that a save takes, which no process may hold for long. It ends
+        The lock is not the one that a save takes, which no process may hold for long. It keeps
+        the name that version 0.1.0 used, so that commands of both wait for each other. It ends
         with the process, so a crash doesn't leave it behind. A lock that another command holds is
         tried again at intervals, because a blocking wait would also keep the event loop from
         delivering an interrupt.
@@ -114,7 +115,7 @@ class RegistryFile:
             RegistryDataError: If the file doesn't hold a valid registry.
         """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_path = self.path.with_name(f"{self.path.name}.command.lock")
+        lock_path = self.path.with_name(f"{self.path.name}.lock")
         descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if not _try_lock(descriptor):

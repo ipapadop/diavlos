@@ -18,6 +18,7 @@ from diavlos.exceptions import (
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
+    RegistryConflictError,
     RegistryDataError,
     TransportError,
 )
@@ -1174,6 +1175,26 @@ async def test_remove_rejects_unknown_target(tmp_path: Path) -> None:
 
     with pytest.raises(MountConfigurationError, match="No mount"):
         await manager.remove("/elsewhere")
+
+
+async def test_remove_needs_a_record_that_can_be_saved(tmp_path: Path) -> None:
+    """A mount that is gone but still recorded would be made again."""
+
+    def refuse(_data: dict[str, Any]) -> None:
+        msg = "changed"
+        raise RegistryConflictError(msg)
+
+    provider = RecordingProvider(MountHealth.HEALTHY)
+    manager, _, registry = make_manager(tmp_path, provider)
+    mounts = resolved("/first")
+    seed_mounts(registry, mounts)
+    manager.registry = SessionRegistry(registry.data, on_change=refuse)
+
+    with pytest.raises(MountCleanupError):
+        await manager.remove("/first")
+
+    assert provider.unmounted == []
+    assert persisted_mounts(registry) == mounts
 
 
 async def test_remove_failure_keeps_record(tmp_path: Path) -> None:

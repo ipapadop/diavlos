@@ -13,6 +13,7 @@ from typing import Any, ClassVar, cast
 
 from diavlos.exceptions import RegistryConflictError, RegistryDataError, RegistryLockError
 from diavlos.registry.registry import SessionRegistry
+from diavlos.registry.schema import SessionRecordState, validate_session_data
 
 
 class FileSessionRegistry(SessionRegistry):
@@ -20,8 +21,10 @@ class FileSessionRegistry(SessionRegistry):
 
     The file is loaded once. A change takes a lock, loads the file again, and replaces only the
     record of its own session, so it keeps what other processes changed. If another process
-    changed the same session since this registry loaded or saved it, the change is refused. This
-    registry doesn't show the changes of other processes: build another one to see them.
+    changed the same session since this registry loaded or saved it, the change is refused. The
+    `user_data` of a session and the rest of its record are compared separately. A session that
+    another process removed can still be released. This registry doesn't show the changes of
+    other processes: build another one to see them.
 
     A change blocks the event loop until the file is on disk. It also waits for the lock, which
     other registries hold only while they save.
@@ -51,13 +54,12 @@ class FileSessionRegistry(SessionRegistry):
         self.lock_timeout = lock_timeout
         data = self._load()
         super().__init__(data)
-        # As text, because a caller can change the records in `data`.
-        self._known: dict[str, str] = {
-            handle_id: json.dumps(record) for handle_id, record in data["sessions"].items()
+        self._known: dict[str, tuple[str, str]] = {
+            handle_id: _parts(record) for handle_id, record in data["sessions"].items()
         }
 
     def _commit(self, handle_id: str, record: dict[str, Any] | None) -> None:
-        """Save one record, or its removal, and then change it in memory.
+        """Save one record, or its removal, and change it in memory.
 
         Args:
             handle_id: The unique handle identifier for the session.
@@ -65,32 +67,99 @@ class FileSessionRegistry(SessionRegistry):
 
         Raises:
             RegistryConflictError: If another process changed the session.
-            RegistryDataError: If the file no longer holds a registry.
+            RegistryDataError: If the file no longer holds a registry, or could not be loaded
+                again with the record.
             RegistryLockError: If another process holds the lock for too long.
         """
-        # Encoded and decoded, so that it compares equal to what a later load returns.
+        # Encoded and decoded, so that it equals what a later load returns, such as a list for a
+        # tuple. Checked in that form, because one bad record keeps the whole file from loading.
         saved = None if record is None else json.loads(json.dumps(record))
+        if saved is not None:
+            validate_session_data(handle_id, saved["type"], saved["data"])
         with self._locked():
             data = self._load()
             sessions = data["sessions"]
-            stored = json.dumps(sessions[handle_id]) if handle_id in sessions else None
-            # A removal of a record that is already gone has nothing to lose.
-            if stored != self._known.get(handle_id) and not (stored is None and saved is None):
-                msg = f"Another process changed session {handle_id!r} in {self.path}"
-                raise RegistryConflictError(msg)
+            stored = sessions.get(handle_id)
             if saved is None:
+                # A record that is already gone has nothing to lose.
+                if stored is not None:
+                    self._check_unchanged(handle_id, stored, managed=True, user_data=False)
                 sessions.pop(handle_id, None)
             else:
-                sessions[handle_id] = saved
+                sessions[handle_id] = self._merge(handle_id, saved, stored)
             self._replace(data)
-            # Set before the directory is synced: if that fails, the file still holds the change,
-            # and a rollback by the caller must not look like a conflict.
             if saved is None:
                 self._known.pop(handle_id, None)
             else:
-                self._known[handle_id] = json.dumps(saved)
+                self._known[handle_id] = _parts(saved)
+            # The file holds the change now, so the memory must too, even if the sync fails.
+            super()._commit(handle_id, record)
             self._sync_directory()
-        super()._commit(handle_id, record)
+
+    def _merge(
+        self, handle_id: str, saved: dict[str, Any], stored: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Return the record to write, or refuse a change that would lose one of another process.
+
+        `user_data` belongs to the caller and the rest to Diavlos, so a change to one keeps a
+        change of another process to the other. The memory doesn't take that change over: an
+        operation in progress must not see its record change.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+            saved: The new record.
+            stored: The record in the file, or `None` if it has none.
+
+        Returns:
+            The new record, with the part that it doesn't change as the file has it.
+
+        Raises:
+            RegistryConflictError: If another process changed the same part of the record, or
+                removed the session.
+        """
+        known = self._known.get(handle_id)
+        if stored is None and saved["state"] == SessionRecordState.CLEANUP_PENDING:
+            # Another process ended the session, but it knew only what was recorded then. What
+            # this one made since has no other record, so it is recorded again to be released.
+            return saved
+        managed, user_data = _parts(saved)
+        changes_user_data = known is None or user_data != known[1]
+        changes_managed = known is None or managed != known[0]
+        # A save that changes nothing is checked too: callers save before they act on a host.
+        self._check_unchanged(
+            handle_id,
+            stored,
+            managed=changes_managed or not changes_user_data,
+            user_data=changes_user_data,
+        )
+        if stored is None or (changes_managed and changes_user_data):
+            return saved
+        kept, changed = (saved, stored) if not changes_user_data else (stored, saved)
+        return {**kept, "user_data": changed["user_data"]}
+
+    def _check_unchanged(
+        self, handle_id: str, stored: Any, *, managed: bool, user_data: bool
+    ) -> None:
+        """Refuse a change to a part of a record that another process changed, added, or removed.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+            stored: The record in the file, or `None` if it has none.
+            managed: `True` to check the part that Diavlos manages.
+            user_data: `True` to check the data of the caller.
+
+        Raises:
+            RegistryConflictError: If a checked part differs from what this registry last saw.
+        """
+        known = self._known.get(handle_id)
+        found = None if stored is None else _parts(stored)
+        if found is None or known is None:
+            conflict = found != known
+        else:
+            conflict = (managed and found[0] != known[0]) or (user_data and found[1] != known[1])
+        if conflict:
+            msg = f"Another process changed session {handle_id!r} in {self.path}"
+            raise RegistryConflictError(msg)
 
     def _load(self) -> dict[str, Any]:
         """Read the file, which needs no lock because a save replaces it at once.
@@ -129,7 +198,7 @@ class FileSessionRegistry(SessionRegistry):
             RegistryLockError: If another process holds the lock for too long.
         """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_path = self.path.with_name(f"{self.path.name}.lock")
+        lock_path = self.path.with_name(f"{self.path.name}.save.lock")
         descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             deadline = time.monotonic() + self.lock_timeout
@@ -172,3 +241,21 @@ class FileSessionRegistry(SessionRegistry):
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+def _parts(record: object) -> tuple[str, str]:
+    """Return what Diavlos manages in a record, and the data of the caller.
+
+    Both are text, because a caller can change the records of a registry in place.
+
+    Args:
+        record: The record, as JSON returns it. Another process can have written any shape.
+
+    Returns:
+        The two parts.
+    """
+    if not isinstance(record, dict):
+        return json.dumps(record), ""
+    managed = dict(cast("dict[str, Any]", record))
+    user_data = json.dumps(managed.pop("user_data", None))
+    return json.dumps(managed), user_data

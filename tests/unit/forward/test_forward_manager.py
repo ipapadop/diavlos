@@ -16,6 +16,7 @@ from diavlos.exceptions import (
     ForwardCleanupError,
     ForwardConfigurationError,
     ForwardSetupError,
+    RegistryConflictError,
     RegistryDataError,
     TransportError,
 )
@@ -522,6 +523,25 @@ async def test_remove_rejects_unknown_port() -> None:
 
     with pytest.raises(ForwardConfigurationError, match="No forward"):
         await _manager(registry=registry).remove(9002)
+
+
+async def test_remove_needs_a_record_that_can_be_saved() -> None:
+    """A tunnel that is closed but still recorded would be opened again."""
+
+    def refuse(_data: dict[str, Any]) -> None:
+        msg = "changed"
+        raise RegistryConflictError(msg)
+
+    runner = FakeRunner()
+    source = tmux_registry()
+    _record(source, _forward(9001, state=ResourceState.OWNED))
+
+    with pytest.raises(RegistryConflictError):
+        await _manager(
+            registry=SessionRegistry(source.data, on_change=refuse), runner=runner
+        ).remove(9001)
+
+    assert not any("-O exit" in command for command in runner.commands)
 
 
 async def test_remove_failure_keeps_record() -> None:
