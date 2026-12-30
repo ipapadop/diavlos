@@ -405,12 +405,13 @@ async def test_untagged_session_is_spared(
 async def _session(
     request: pytest.FixtureRequest, transport: Transport, registry: SessionRegistry
 ) -> TmuxSession:
-    """Create a session in a new workspace, with a shell that has started."""
+    """Create a session with a started shell and a new workspace, removed after the test."""
     session_name, workspace = support.tmux_names(request, transport)
     await transport.run(f"mkdir -p {workspace}")
     session = await TmuxSession.create(
         transport, registry, session_name=session_name, workspace=workspace
     )
+    support.add_finalizer(request, session.terminate)
     await session.exec_cmd("true", timeout=20)
     return session
 
