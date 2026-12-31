@@ -27,6 +27,7 @@ from diavlos.session_root import DTACH_DIRECTORY, recorded_session_root
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
+from .process_sessions import SESSION_VARIABLE, Terminal
 from .runtime import Runtime, RuntimeStatus
 
 _SKIP_REST = '[ -z "${BASH_SOURCE-}" ] || [ 1 -eq x ] 2>/dev/null'
@@ -107,6 +108,7 @@ class DtachStartCommand(Command):
         executable: The dtach program, taken from `DtachRuntime` when not given.
         ended: The file to make when the shell ends, or `None` for none. The shell then runs in a
             subshell that outlives it.
+        owner: The handle that the environment of the session names, or `None` for none.
     """
 
     socket: str
@@ -115,6 +117,7 @@ class DtachStartCommand(Command):
     log: str | None = None
     executable: str = field(default_factory=lambda: DtachRuntime.executable)
     ended: str | None = None
+    owner: str | None = None
 
     def render(self) -> str:
         """Render the dtach command, with the FIFO piped into the shell.
@@ -136,7 +139,10 @@ class DtachStartCommand(Command):
             inner_command = f"{_OUTLIVE_SHELL}; {inner_command}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
-        return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
+        start = shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
+        if self.owner is not None:
+            start = f"{SESSION_VARIABLE}={shlex.quote(self.owner)} {start}"
+        return start
 
 
 STOP_TIMEOUT_SECONDS = 2
@@ -315,8 +321,20 @@ class DtachRuntime(Runtime):
         await self.transport.run(setup_command)
         await self.transport.run(
             DtachStartCommand(
-                paths.socket, paths.fifo, self.shell, paths.log, self.executable, paths.ended
+                paths.socket,
+                paths.fifo,
+                self.shell,
+                paths.log,
+                self.executable,
+                paths.ended,
+                handle_id,
             )
+        )
+        leaders = self._leaders_command(self._process_pattern(paths.socket))
+        self._terminal = await Terminal.see(
+            self.transport,
+            f"terminal_id=$( {leaders} ) && echo $terminal_id {shlex.quote(handle_id)}",
+            self.pgrep_executable,
         )
         return paths.socket
 
@@ -397,8 +415,21 @@ class DtachRuntime(Runtime):
         Returns:
             The process IDs.
         """
+        output = await transport.run(cls._leaders_command(pattern))
+        return [int(pid) for pid in output.split()]
+
+    @classmethod
+    def _leaders_command(cls, pattern: str) -> str:
+        """Render the command that prints what `_leaders` returns.
+
+        Args:
+            pattern: The extended regular expression.
+
+        Returns:
+            The shell command.
+        """
         processes = cls.own_processes_command(pattern)
-        output = await transport.run(
+        return (
             f"{timeout_fallback(cls.timeout_executable)}"
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
             'if [ "$dtach_rc" -eq 1 ]; then exit 0; fi; '
@@ -407,7 +438,6 @@ class DtachRuntime(Runtime):
             'for dtach_pid in $dtach_pids; do dtach_children "$dtach_pid"; dtach_rc=$?; '
             'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; done'
         )
-        return [int(pid) for pid in output.split()]
 
     @classmethod
     async def interrupt(cls, data: dict[str, Any], transport: Transport) -> None:

@@ -18,6 +18,7 @@ from diavlos.registry.schema import validate_handle_id
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
+from .process_sessions import Terminal
 from .runtime import Runtime, RuntimeStatus
 
 OWNER_OPTION = "@diavlos-handle"
@@ -328,6 +329,16 @@ class TmuxRuntime(Runtime):
             TmuxNewSessionCommand(
                 self.session_name, self.workspace, self.executable, owner=handle_id
             )
+        )
+        # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane. Its option
+        # for another variable needs tmux 3.2.
+        pane = self.targeted_command(
+            *(self.session_name, "display-message", "-p", "#{pane_pid} #{pid},#{session_id}"),
+            owner=handle_id,
+            pane=True,
+        )
+        self._terminal = await Terminal.see(
+            self.transport, f"{{ {pane}; }} | tr -d '$'", self.pgrep_executable, "TMUX"
         )
         return self.session_name
 

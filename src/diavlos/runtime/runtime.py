@@ -25,6 +25,8 @@ from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_root import session_root_path, validate_session_root_parent
 from diavlos.transport import Transport
 
+from .process_sessions import TERMINAL_FIELD, Terminal
+
 logger = logging.getLogger(__name__)
 
 
@@ -121,6 +123,7 @@ class Runtime(ABC):
         """
         self.transport = transport
         self.registry = registry
+        self._terminal: Terminal | None = None
         self.session_root_parent = (
             None
             if session_root_parent is None
@@ -286,7 +289,7 @@ class Runtime(ABC):
         Returns:
             The session-data fields to record, empty for a runtime that learns nothing.
         """
-        return {}
+        return {} if self._terminal is None else {TERMINAL_FIELD: self._terminal.to_dict()}
 
     @classmethod
     async def connect(cls, data: dict[str, Any], transport: Transport) -> Any:
@@ -574,6 +577,34 @@ class Runtime(ABC):
             The session IDs.
         """
         return []
+
+    @classmethod
+    async def left_process_sessions(
+        cls, data: dict[str, Any], transport: Transport, known: Sequence[int]
+    ) -> list[int]:
+        """Return the POSIX session of the recorded terminal if a process is left in it.
+
+        It needs no running runtime, unlike `process_sessions`.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the destination host.
+            known: The session IDs that were already found.
+
+        Returns:
+            The session IDs that aren't in `known`.
+
+        Raises:
+            SessionSetupError: If the recorded terminal is malformed.
+            TransportError: If the processes can't be looked up.
+        """
+        raw = data.get(TERMINAL_FIELD)
+        if raw is None:
+            return []
+        terminal = Terminal.from_record(raw)
+        if terminal.seen.ids[0] in known:
+            return []
+        return await terminal.still_running(transport, cls.pgrep_executable)
 
     @classmethod
     async def kill_process_sessions(

@@ -16,3 +16,4 @@ class SessionResourceData(TypedDict, total=False):
     reverse_forwards: list[dict[str, Any]]
     runtime: dict[str, Any]
     session_root: Required[dict[str, Any]]
+    terminal: dict[str, Any]

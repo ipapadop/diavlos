@@ -3,7 +3,7 @@
 
 import logging
 from abc import abstractmethod
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -12,9 +12,10 @@ from diavlos.concurrency import map_bounded
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
 from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session.job import Job, JobHost, JobStatus
-from diavlos.session.job_files import JobPaths, launch_line
+from diavlos.session.job_files import JobPaths, launch_line, sessions_command
 from diavlos.session.spool import (
     drop_commands,
+    is_token,
     run_spooled,
     send_in_time,
     unreported_commands,
@@ -127,6 +128,41 @@ class SpooledSession(Session):
             SessionSetupError: If the record doesn't name a valid session root.
         """
         return _EndedJobHost(transport, recorded_session_root(data, data["handle_id"]))
+
+    @classmethod
+    async def _find_job_sessions(
+        cls, handle_id: str, data: dict[str, Any], transport: Transport, known: Sequence[int]
+    ) -> list[int]:
+        """Return the POSIX sessions in which jobs still run; see `Session._find_job_sessions()`.
+
+        The shell starts its jobs in its own POSIX session. If that one is known, nothing is looked
+        up.
+
+        Args:
+            handle_id: The handle of the session.
+            data: The session data from the registry record.
+            transport: The transport reaching the session host.
+            known: The IDs of the POSIX sessions that were already found.
+
+        Returns:
+            The session IDs that aren't in `known`.
+
+        Raises:
+            SessionSetupError: If the record doesn't name a valid session root.
+            TransportError: If the jobs can't be inspected.
+        """
+        if known:
+            return []
+        root = recorded_session_root(data, handle_id)
+        output = await transport.run(sessions_command(root / JOBS_DIRECTORY))
+        found = [line.partition(" ")[::2] for line in output.splitlines()]
+        if unknown := [job for kind, job in found if kind == "unknown" and is_token(job)]:
+            logger.warning(
+                "Session %r: can't tell whether these jobs still run: %s",
+                handle_id,
+                ", ".join(unknown),
+            )
+        return list(dict.fromkeys(int(sid) for kind, sid in found if kind == "session"))
 
     async def exec_cmd(
         self,
