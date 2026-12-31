@@ -6,7 +6,7 @@
 can find them again.
 
 ```shell
-handle=$(diavlos-cli create tmux build /srv/project --host user@host)
+handle=$(diavlos-cli create auto /srv/project --host user@host)
 diavlos-cli exec "$handle" 'make -j8 2>&1 | tail'
 diavlos-cli attach "$handle"
 diavlos-cli list
@@ -25,6 +25,8 @@ go before `COMMAND`:
 
 | Command | Arguments | Options | Effect |
 |---|---|---|---|
+| `create auto` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--need FEATURE`, `--image IMAGE` | Creates a session of the first [type that works](#automatic-sessions) on the host, and prints its handle |
+| `tools` | | `--host HOST`, `--json` | Shows which [types work](#tools-of-a-host) on a host |
 | `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files) | Creates a tmux session that starts in `WORKSPACE`, which must exist, and prints its handle |
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
 | `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
@@ -68,11 +70,60 @@ a host does not answer, `diavlos-cli` reports its sessions and keeps their recor
 If a program such as `head` closes the output early, `diavlos-cli` stops without an error and exits
 with 141, as other programs do.
 
+### Automatic sessions
+
+`create auto` picks the type of the session: tmux, screen, or dtach, the first that works on the
+host. It prints the handle on stdout, and `Picked TYPE` on stderr:
+
+```shell
+handle=$(diavlos-cli create auto /srv/project)
+diavlos-cli exec "$handle" 'pwd'
+```
+
+The session starts in `WORKSPACE`, which must exist and must not be empty. The path follows the
+[rules for hosts](#hosts). A tmux or screen session gets a random name that starts with `diavlos-`.
+
+`--need FEATURE` picks only a type that has the feature, and can be repeated:
+
+| Feature | The session can | Types |
+|---|---|---|
+| `attach` | Give the terminal to `attach` | All |
+| `capture` | Show the terminal to `capture`. A dtach session then keeps a log | All |
+| `jobs` | Run [jobs](#jobs) | All |
+| `interrupt` | Stop a command with `interrupt` | tmux and dtach |
+| `isolation` | Run apart from the host, in a container | Docker |
+
+Docker takes part only with `--need isolation`, and needs `--image`. `WORKSPACE` is then an absolute
+path in the container, also on this machine, and the container does not hold the files of the host:
+
+```shell
+diavlos-cli create auto /work --need isolation --image debian
+```
+
+The container runs the main process of the image, in a terminal. That keeps an image with an
+interactive shell running. For an image whose main process ends, use `create docker --command`.
+
+If no type can start the session, the command exits with 1 and prints the reason for each type.
+
+### Tools of a host
+
+`tools` checks which types work on a host. It creates nothing, and does not read the registry file:
+
+```shell
+diavlos-cli tools --host user@host
+```
+
+The table has a row for each type, in the order that `create auto` prefers them, with the columns
+`TYPE`, `USABLE`, `VERSION`, `FEATURES`, and `REASON`. `-` stands for a missing value. `--json`
+prints a list of objects with the keys `type`, `usable`, `version`, `features`, and `reason`. The
+command exits with 0 also if no type is usable. dtach lists `capture`, which needs the log that
+`create auto --need capture` or `create dtach --keep-log` keeps.
+
 ### Names and short handles
 
 Each command that takes a `HANDLE` also takes one of these:
 
-- **The name of the session**: the `NAME` of a tmux or screen session, or the name of a container. A
+- **The name of the session**: the name of a tmux or screen session, or of a container. A
   dtach session has no name.
 - **The start of the handle**, with at least 4 characters.
 
