@@ -221,9 +221,11 @@ Diavlos tries the next type only if the tool is the problem and nothing is left 
 | The tool is not usable, or fails to start the session | The next type is tried |
 | No type is left | `NoUsableToolError`. Its `tools` attribute holds the reason for each type |
 | The `workspace` cannot be entered | `SessionSetupError`, before any type is tried |
-| The session root, a mount, or a forward fails | `SessionSetupError`, because another tool would fail too. Its `failed_step` names the step |
+| A forward finds no free local port, or no private directory for its control socket | `ForwardSetupError`, before the session is recorded |
+| The session root, a mount, or the start of a forward fails | `SessionSetupError`, because another tool would fail too. Its `failed_step` names the step |
 | Something is left of the attempt | `SessionSetupError` with a `cleanup_error`. Pass its `handle_id` to `cleanup_session()` |
 | The host does not answer | `TransportError`, or `SessionSetupError` if the creation had begun |
+| With isolation, the Docker daemon does not answer its check | Docker is not usable, so `NoUsableToolError` if no other type is left |
 
 If `workspace` is in one of the `mounts`, it can be absent until the mount is made. Diavlos then
 does not check it first. If the tool cannot start the session, the call stops, because the

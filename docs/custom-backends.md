@@ -226,6 +226,9 @@ In the runtime class, define what the type can do and how to check its tool:
 | `read_check(output)` | Return the `ToolStatus` for the output of the snippet. It is called only if the snippet exits with 0. Any other status makes the tool not usable. Diavlos logs the `reason`, so do not put command output in it. |
 | `check_service(host)` | For a tool that a shell cannot check, such as a daemon behind an SDK: return its `ToolStatus`. The default returns `None`. This coroutine must limit its own time, and return a status that is not usable instead of raising an exception. |
 
+Use `check_command()` or `check_service()`, not both. The status that `check_service()` returns
+replaces the one of the shell check.
+
 All of them are class members, because the check runs before a runtime object exists. If a type has
 no check, automatic creation tries it when its turn comes, and `check_tools()` leaves it out.
 

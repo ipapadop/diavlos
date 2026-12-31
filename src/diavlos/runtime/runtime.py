@@ -156,7 +156,7 @@ class Runtime(ABC):
         """Return the shell snippet that checks this backend's tool on a host.
 
         The check runs the snippet with `sh -c` and a time limit, and passes its output to
-        `read_check`.
+        `read_check`. A backend uses this method or `check_service`, not both.
 
         Returns:
             The snippet, or `None` if this backend takes no part in the shell check.
@@ -181,6 +181,9 @@ class Runtime(ABC):
     @classmethod
     async def check_service(cls, host: str | None) -> ToolStatus | None:
         """Check a tool that no shell command can check, such as a daemon behind an SDK.
+
+        A backend uses this method or `check_command`, not both. The status that this method returns
+        replaces the one of the shell check.
 
         Args:
             host: The host string, such as `user@address`, or `None` for the local machine.

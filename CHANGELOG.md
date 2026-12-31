@@ -101,6 +101,8 @@ All notable changes to this project are documented in this file. The format is b
   host while its original pane is active.
 - A `diavlos-cli` command that needs a session that another command uses now fails at once, instead of
   waiting. See [Commands at the same time](docs/cli.md#commands-at-the-same-time).
+- `Session.session_type` is a property without a setter, so a custom session class that assigns
+  `self.session_type` fails with an `AttributeError`. Remove the assignment.
 - `--timeout` of `diavlos-cli exec`, `wait`, and `interrupt` now limits the whole call, with the time to
   reach the host. See [Time limits](docs/cli.md#time-limits).
 
