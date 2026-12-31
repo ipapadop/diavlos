@@ -395,7 +395,7 @@ def test_service_can_be_corrected(tmp_path: Path) -> None:
             until grep -q listening $step.log; do sleep 0.1; done
             python3 client.py; echo "status $?"
             good=$(sed -n 's/.*json to //p' $step.log | head -n 1)
-            [ "$good" ] && sed -i "s/: [0-9]*,/: $good,/" config.json
+            [ "$good" ] && echo "{\\"limit\\": $good}" > config.json
             kill $server; wait $server
         done
     """
