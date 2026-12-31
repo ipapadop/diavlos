@@ -772,16 +772,29 @@ def stopped_tmux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[N
 async def test_tmux_server_that_does_not_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(TmuxRuntime, "_runtime_timeout_seconds", 1)
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    async with asyncio.timeout(20):
+        with pytest.raises(SessionSetupError, match="did not answer within 1 seconds") as caught:
+            await diavlos.create_session("tmux", session_name="new", workspace=str(tmp_path))
+
+    assert caught.value.failed_step == "preflight"
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux missing")
+@pytest.mark.skipif(shutil.which("dtach") is None, reason="dtach missing")
+@pytest.mark.usefixtures("stopped_tmux", "short_session_root_parent")
+async def test_next_tool_after_a_tmux_server_that_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The check of the tools passes, because `tmux -V` doesn't ask the server."""
     monkeypatch.setattr(TmuxRuntime, "_runtime_timeout_seconds", 1)
     monkeypatch.setattr(ScreenRuntime, "executable", "/nonexistent")
     diavlos = Diavlos(LocalTransport(), SessionFactory())
 
     async with asyncio.timeout(20):
-        with pytest.raises(SessionSetupError, match="did not answer within 1 seconds") as caught:
-            await diavlos.create_session("tmux", session_name="new", workspace=str(tmp_path))
-        assert caught.value.failed_step == "preflight"
-
         session = await diavlos.create_auto_session(workspace=str(tmp_path))
     try:
         assert session.session_type == "dtach"
