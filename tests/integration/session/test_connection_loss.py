@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from diavlos import Diavlos, Session, SessionFactory
-from diavlos.exceptions import SessionExecutionError, TransportError
+from diavlos.exceptions import TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.transport import SSHTransport
 from tests.waiting import wait_until
@@ -185,5 +185,4 @@ async def test_lost_interrupt_ends_the_wait(
     lost = False
     monkeypatch.setattr(session.transport, "run", run)
 
-    with pytest.raises(SessionExecutionError, match="was interrupted"):
-        await asyncio.wait_for(dropped, 20)
+    await support.check_interrupted(dropped)
