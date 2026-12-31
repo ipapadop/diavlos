@@ -80,23 +80,6 @@ owns, Diavlos runs each screen session in its own private `SCREENDIR` under
 `stuff` expands `$`, `^`, and `\`, so Diavlos escapes those characters before sending text. Long
 lines are split into chunks because screen drops oversized `stuff` payloads silently.
 
-### screen
-
-A screen session needs GNU Screen 4.0 or newer on the session host. On an older version, creation
-raises `SessionSetupError`. Screen 5.x uses the same commands.
-
-The session name must meet these rules, or creation raises `SessionSetupError`:
-
-- It is not empty.
-- It contains no whitespace, control character, `/`, or backslash.
-
-Screen matches `-S` names by prefix. To ensure commands act only on the session that the record
-owns, Diavlos runs each screen session in its own private `SCREENDIR` under
-`<session root>/screen`. The directory is created with mode 0700 and removed on termination.
-
-`stuff` expands `$`, `^`, and `\`, so Diavlos escapes those characters before sending text. Long
-lines are split into chunks because screen drops oversized `stuff` payloads silently.
-
 ### dtach
 
 Diavlos derives every path of a dtach session from its session root. The socket, the FIFO, and any log are
