@@ -73,18 +73,6 @@ async def _create(
     return session
 
 
-async def _workspace(request: pytest.FixtureRequest, transport: Transport) -> str:
-    workspace = f"/tmp/diavlos-integration-{uuid.uuid4().hex}"
-    await transport.run(f"mkdir -p -- {shlex.quote(workspace)}")
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf -- {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
-    return workspace
-
-
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
 async def test_dtach_lifecycle(
     request: pytest.FixtureRequest,
@@ -94,7 +82,7 @@ async def test_dtach_lifecycle(
     transport: Transport = request.getfixturevalue(transport_fixture)
     host = transport.host if isinstance(transport, SSHTransport) else None
     token = uuid.uuid4().hex
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     result_path = f"{workspace}/result.txt"
 
     created = await _create(request, transport, isolated_registry, workspace)
@@ -156,7 +144,7 @@ async def test_ended_session_takes_nothing(
 ) -> None:
     """Its FIFO is still there, but no process may keep waiting for a reader on the host."""
     transport: Transport = request.getfixturevalue(transport_fixture)
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace)
     await transport.run(DtachRuntime._kill_command(session.socket_path))
 
@@ -180,7 +168,7 @@ async def test_exec_cmd(
     isolated_registry: SessionRegistry,
 ) -> None:
     transport: Transport = request.getfixturevalue(transport_fixture)
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace)
 
     # `exit` in a sourced command would end the session's shell, as typing it would, so a
@@ -216,7 +204,7 @@ async def test_enter_workspace(
     request: pytest.FixtureRequest, transport_fixture: str, isolated_registry: SessionRegistry
 ) -> None:
     transport: Transport = request.getfixturevalue(transport_fixture)
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
 
     session = await _create(request, transport, isolated_registry, workspace, enter_workspace=True)
 
@@ -254,7 +242,7 @@ async def test_capture_output(
 ) -> None:
     transport = local_dtach_transport
     token = uuid.uuid4().hex
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace, keep_log=True)
     directory = DtachRuntime.session_directory(session_root_path(session.handle_id))
 
@@ -286,7 +274,7 @@ async def test_old_record_spares_new_session(
 ) -> None:
     """An older record whose runtime vanished is released without touching a newer one."""
     transport = local_dtach_transport
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     older = await _create(request, transport, isolated_registry, workspace, keep_log=True)
     newer = await _create(request, transport, isolated_registry, workspace, keep_log=True)
     newer_directory = Path(DtachRuntime.session_directory(session_root_path(newer.handle_id)))
@@ -334,7 +322,7 @@ async def test_release_ignoring_sigterm(
     """A stopped process cannot act on SIGTERM; release escalates and removes its files."""
     monkeypatch.setattr(DtachRuntime, "_stop_polls", 3)
     transport: Transport = request.getfixturevalue(transport_fixture)
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace)
     pid = await _dtach_pid(transport, session.socket_path)
     await transport.run(f"kill -STOP {pid}")
@@ -356,7 +344,7 @@ async def test_failed_kill_keeps_record(
 ) -> None:
     """With no signal delivered, release fails and leaves the session for a retry."""
     transport = local_dtach_transport
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace)
     pid = await _dtach_pid(transport, session.socket_path)
     monkeypatch.setattr(DtachRuntime, "signal_command", lambda *_: "true")
@@ -390,7 +378,7 @@ async def test_interrupt(
 ) -> None:
     """An interrupt frees the shell, runs nothing after the command, and spares the jobs."""
     transport: Transport = request.getfixturevalue(transport_fixture)
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace, shell=shell)
 
     await support.check_interrupt(session, workspace, unwinds=shell == "/bin/bash")
@@ -408,7 +396,7 @@ async def test_the_end_of_the_shell_ends_the_session(
 ) -> None:
     """A signal to the whole process group must not end what marks the end of the shell."""
     transport = local_dtach_transport
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     session = await _create(request, transport, isolated_registry, workspace, shell=shell)
     job = await session.start_job("sleep 60")
     await waiting.wait_for_status(job, JobStatus.RUNNING)
@@ -431,7 +419,7 @@ async def test_no_signal_without_the_subshell(
 ) -> None:
     """In a session of an earlier version, an interrupt would run the rest of the command."""
     transport = local_dtach_transport
-    workspace = await _workspace(request, transport)
+    workspace = await support.make_directory(request, transport)
     with monkeypatch.context() as patch:
         render = DtachStartCommand.render
         patch.setattr(

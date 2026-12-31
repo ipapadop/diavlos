@@ -115,6 +115,21 @@ async def check_interrupt(
         await session.interrupt(timeout=1)
 
 
+async def make_directory(
+    request: pytest.FixtureRequest, transport: Transport, name: str = "diavlos-integration"
+) -> str:
+    """Make a private directory on the host, which is removed after the test."""
+    path = f"/tmp/{name}-{uuid.uuid4().hex}"
+    await transport.run(f"mkdir -m 700 -- {shlex.quote(path)}")
+
+    async def remove() -> None:
+        with suppress(Exception):
+            await transport.run(f"rm -rf -- {shlex.quote(path)}")
+
+    add_finalizer(request, remove)
+    return path
+
+
 def tmux_names(request: pytest.FixtureRequest, transport: Transport) -> tuple[str, str]:
     """Return a new session name and workspace, which are removed after the test."""
     token = uuid.uuid4().hex

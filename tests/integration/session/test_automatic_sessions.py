@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Sessions whose type Diavlos picks, and the check of the tools, on real hosts."""
 
-import contextlib
 import copy
 import shlex
 import uuid
@@ -60,19 +59,6 @@ def _only(
     return transport
 
 
-async def _directory(request: pytest.FixtureRequest, transport: Transport, name: str) -> str:
-    """Make a private directory on the host, which is removed after the test."""
-    path = f"/tmp/{name}-{uuid.uuid4().hex[:8]}"
-    await transport.run(f"mkdir -m 700 -- {shlex.quote(path)}")
-
-    async def remove() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf -- {shlex.quote(path)}")
-
-    support.add_finalizer(request, remove)
-    return path
-
-
 async def _create(request: pytest.FixtureRequest, diavlos: Diavlos, **arguments: object) -> Session:
     """Create an automatic session, which is released after the test if the test did not."""
     session = await diavlos.create_auto_session(**arguments)
@@ -96,25 +82,6 @@ async def _is_absent(transport: Transport, path: str) -> bool:
 
 @pytest.mark.parametrize("host", HOSTS)
 @pytest.mark.parametrize("tool", SHELL_TOOLS)
-async def test_starts_in_the_workspace(
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-    isolated_registry: SessionRegistry,
-    host: str,
-    tool: str,
-) -> None:
-    transport = _only(request, monkeypatch, host, tool)
-    workspace = await _directory(request, transport, "diavlos it's a $HOME")
-    diavlos = Diavlos(transport, SessionFactory(), isolated_registry)
-
-    session = await _create(request, diavlos, workspace=workspace)
-
-    assert session.session_type == tool
-    assert (await session.exec_cmd("pwd", timeout=20)).stdout == f"{workspace}\n"
-
-
-@pytest.mark.parametrize("host", HOSTS)
-@pytest.mark.parametrize("tool", SHELL_TOOLS)
 async def test_recovered_and_released_by_another_process(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
@@ -123,10 +90,11 @@ async def test_recovered_and_released_by_another_process(
     tool: str,
 ) -> None:
     transport = _only(request, monkeypatch, host, tool)
-    workspace = await _directory(request, transport, "diavlos")
+    workspace = await support.make_directory(request, transport, "diavlos it's a $HOME")
     session = await _create(
         request, Diavlos(transport, SessionFactory(), isolated_registry), workspace=workspace
     )
+    assert session.session_type == tool
     session.close()
 
     registry = SessionRegistry(copy.deepcopy(isolated_registry.data))
@@ -150,7 +118,7 @@ async def test_missing_workspace_leaves_nothing(
     request: pytest.FixtureRequest, isolated_registry: SessionRegistry, host: str
 ) -> None:
     transport: Transport = request.getfixturevalue(f"{host}_transport")
-    parent = await _directory(request, transport, "diavlos")
+    parent = await support.make_directory(request, transport)
     diavlos = Diavlos(transport, SessionFactory(), isolated_registry)
 
     with pytest.raises(SessionSetupError, match="not a directory that can be entered") as caught:
