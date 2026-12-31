@@ -149,9 +149,8 @@ async def create(
         name = runtime.session_type
         # A type without any check is tried, because its class opted in.
         status = await runtime.check_service(host) or tools.get(name)
-        if status is not None and not status.usable:
-            reason = status.reason or "not usable"
-            reasons[name] = _Reason(reason, reason)
+        if status is not None and status.reason is not None:
+            reasons[name] = _Reason(status.reason, status.reason)
             continue
         try:
             session = await create_session(name, host=host, user_data=user_data, **options[name])
@@ -256,16 +255,12 @@ async def _check_tools(
         SessionSetupError: If the workspace isn't a directory that can be entered.
         TransportError: If the command fails.
     """
-    runtimes = [
-        session_class.runtime_class
-        for session_class in candidates
-        if session_class.runtime_class.check_command() is not None
-    ]
+    if not candidates:
+        return {}
     # An isolated session has its workspace in the container.
     skip_workspace = skip_workspace or Feature.ISOLATION in request.needs
     workspace = None if skip_workspace else request.workspace
-    if not candidates or (not runtimes and workspace is None):
-        return {}
+    runtimes = [session_class.runtime_class for session_class in candidates]
     check = await check_host(transport, runtimes, workspace=workspace)
     if check.workspace_ok is False:
         msg = f"The workspace {workspace!r} is not a directory that can be entered on the host"

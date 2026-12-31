@@ -169,6 +169,4 @@ def _tool_status(runtime: type[Runtime], output: str, status: int, seconds: int)
         reason = f"did not answer within {seconds} seconds"
     else:
         reason = f"the check failed with status {status}"
-    return ToolStatus(
-        runtime.session_type, usable=False, version=None, features=runtime.features, reason=reason
-    )
+    return ToolStatus(runtime.session_type, None, runtime.features, reason)

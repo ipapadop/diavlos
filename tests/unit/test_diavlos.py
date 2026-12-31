@@ -976,7 +976,7 @@ def test_create_session_overloads(session_class: type[Session]) -> None:
 
 
 def _status(session_type: str) -> ToolStatus:
-    return ToolStatus(session_type, usable=True, version="1", features=frozenset(), reason=None)
+    return ToolStatus(session_type, version="1", features=frozenset(), reason=None)
 
 
 class _CustomRuntime(TmuxRuntime):

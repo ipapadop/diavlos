@@ -124,7 +124,6 @@ class TmuxRuntime(Runtime):
     _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f:./#\\]|^[$@%=-]|;\Z")
     _resolved_variable = "diavlos_tmux_session"
     _pane_variable = "diavlos_tmux_pane"
-    _version_pattern = re.compile(r"([0-9]+)\.([0-9]+)")
 
     def __init__(
         self,
@@ -526,12 +525,9 @@ class TmuxRuntime(Runtime):
         Raises:
             SessionSetupError: If the version is older than `minimum_version`.
         """
-        found = cls._version_pattern.search(version)
-        if found is None:
-            return
-        if (int(found[1]), int(found[2])) < cls.minimum_version:
-            minimum = ".".join(map(str, cls.minimum_version))
-            msg = f"Diavlos needs tmux {minimum} or later to tag its sessions; found {version!r}"
+        _, needed = cls._read_version(version, cls.minimum_version)
+        if needed is not None:
+            msg = f"Diavlos needs tmux {needed} or later to tag its sessions; found {version!r}"
             raise SessionSetupError(msg)
 
     @classmethod

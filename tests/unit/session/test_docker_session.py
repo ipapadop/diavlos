@@ -2078,9 +2078,7 @@ _DOCKER_FEATURES = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Fea
 
 
 def _unusable(reason: str) -> ToolStatus:
-    return ToolStatus(
-        "docker", usable=False, version=None, features=_DOCKER_FEATURES, reason=reason
-    )
+    return ToolStatus("docker", version=None, features=_DOCKER_FEATURES, reason=reason)
 
 
 @patch("diavlos.runtime.docker.open_client")
@@ -2100,9 +2098,7 @@ async def test_docker_version(mock_open: AsyncMock) -> None:
 
     status = await DockerRuntime.check_service("user@host")
 
-    assert status == ToolStatus(
-        "docker", usable=True, version="29.1", features=_DOCKER_FEATURES, reason=None
-    )
+    assert status == ToolStatus("docker", version="29.1", features=_DOCKER_FEATURES, reason=None)
     mock_open.assert_awaited_once_with("user@host")
     client.close.assert_called_once_with()
 

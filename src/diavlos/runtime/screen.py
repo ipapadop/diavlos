@@ -16,7 +16,6 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError
-from diavlos.host_fallbacks import has_program
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
@@ -193,7 +192,6 @@ class ScreenRuntime(Runtime):
     minimum_version = (4, 0)
     _present_sentinel = "__DIAVLOS_SCREEN_PRESENT__"
     _absent_sentinel = "__DIAVLOS_SCREEN_ABSENT__"
-    _version_pattern = re.compile(r"([0-9]+)\.([0-9]+)")
     _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f/\\]")
 
     def __init__(
@@ -269,7 +267,8 @@ class ScreenRuntime(Runtime):
         Returns:
             The snippet.
         """
-        return cls._tool_snippet("--version", "/bin/bash")
+        # Sessions of this backend call `timeout` without a replacement, so it has to be installed.
+        return cls._tool_snippet("--version", "/bin/bash", cls.timeout_executable)
 
     @classmethod
     def read_check(cls, output: str) -> ToolStatus:
@@ -337,13 +336,9 @@ class ScreenRuntime(Runtime):
         Raises:
             SessionSetupError: If the version is present and too old.
         """
-        match = self._version_pattern.search(version)
-        if match is None:
-            return
-        found = (int(match.group(1)), int(match.group(2)))
-        if found < self.minimum_version:
-            minimum = ".".join(map(str, self.minimum_version))
-            msg = f"screen {minimum} or newer is required, found {found[0]}.{found[1]}"
+        match, needed = self._read_version(version, self.minimum_version)
+        if match is not None and needed is not None:
+            msg = f"screen {needed} or newer is required, found {int(match[1])}.{int(match[2])}"
             raise SessionSetupError(msg)
 
     async def acquire(
@@ -460,11 +455,6 @@ class ScreenRuntime(Runtime):
             f"{quit_command} >/dev/null 2>&1 || true; "
             f"{cls._wait_absent_command(connection, locator)}"
         )
-
-    @classmethod
-    def _timeout_test(cls) -> str:
-        """Render the test for `timeout`, which this backend calls without a replacement."""
-        return has_program(cls.timeout_executable)
 
     @classmethod
     async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:

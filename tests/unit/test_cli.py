@@ -989,15 +989,13 @@ def test_create_auto_names_why_each_type_was_passed_over(
 _STATUSES = [
     ToolStatus(
         "tmux",
-        usable=True,
         version="3.4",
         features=frozenset({Feature.JOBS, Feature.ATTACH}),
         reason=None,
     ),
-    ToolStatus("dtach", usable=False, version="\x1b[2K", features=frozenset(), reason="bad\n\x07"),
+    ToolStatus("dtach", version="\x1b[2K", features=frozenset(), reason="bad\n\x07"),
     ToolStatus(
         "docker",
-        usable=False,
         version=None,
         features=frozenset({Feature.ISOLATION}),
         reason="no daemon",

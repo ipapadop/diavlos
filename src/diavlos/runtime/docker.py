@@ -213,7 +213,7 @@ class DockerRuntime(Runtime):
         except Exception as exc:
             logger.debug("The Docker daemon check failed: %s", type(exc).__name__)
             reason = "the Docker daemon did not answer"
-        return ToolStatus(cls.session_type, reason is None, version, cls.features, reason)
+        return ToolStatus(cls.session_type, version, cls.features, reason)
 
     async def check_staged_mounts(self) -> None:
         """Reject mounts if Docker runs containers in a virtual machine of its host.

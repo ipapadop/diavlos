@@ -2,9 +2,8 @@
 """Main diavlos module for managing sessions across multiple hosts."""
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from enum import StrEnum
-from functools import partial
 from types import EllipsisType
 from typing import Any, Literal, NamedTuple, overload
 
@@ -291,16 +290,14 @@ class Diavlos:
         classes = await self.factory.automatic_classes(docker=True)
         runtimes = [session_class.runtime_class for session_class in classes]
 
-        async def shell() -> list[ToolStatus]:
-            return list((await check_host(self.transport, runtimes)).tools.values())
-
-        async def service(runtime: type[Runtime]) -> list[ToolStatus]:
+        async def check(runtime: type[Runtime] | None) -> list[ToolStatus]:
+            """Check the service of one runtime, or for `None` all shell tools."""
+            if runtime is None:
+                return list((await check_host(self.transport, runtimes)).tools.values())
             status = await runtime.check_service(self.host)
             return [] if status is None else [status]
 
-        checks: list[Callable[[], Awaitable[list[ToolStatus]]]] = [shell]
-        checks += [partial(service, runtime) for runtime in runtimes]
-        found = await map_bounded(len(checks), lambda check: check(), checks)
+        found = await map_bounded(len(runtimes) + 1, check, [None, *runtimes])
         statuses = {status.session_type: status for group in found for status in group}
         return [
             statuses[runtime.session_type]

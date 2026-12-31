@@ -42,7 +42,7 @@ from diavlos import (
 from diavlos.runtime import DockerRuntime, Runtime
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import TmuxSession
-from diavlos.tool_check import HostCheck
+from diavlos.tool_check import HostCheck, check_host
 from tests.unit.fakes import RecordingTransport
 
 SHELL_TYPES = ["tmux", "screen", "dtach"]
@@ -52,7 +52,7 @@ ISOLATED = {"needs": {"isolation"}, "image": "debian"}
 
 
 def _status(session_type: str, reason: str | None = None) -> ToolStatus:
-    return ToolStatus(session_type, reason is None, "1.0", frozenset(), reason)
+    return ToolStatus(session_type, "1.0", frozenset(), reason)
 
 
 class _Host:
@@ -218,12 +218,16 @@ async def test_isolated_workspace_is_unchanged(host: _Host) -> None:
 
 async def test_isolation(host: _Host) -> None:
     """The workspace is a directory in the container, so nothing on the host is checked."""
+    transport = RecordingTransport()
+    host.diavlos.transport = transport
+    host.check.side_effect = check_host
     session = await host.auto(**ISOLATED)
 
     assert session.session_type == "docker"
     assert host.options()["image"] == "debian"
     assert host.options()["options"] == ContainerOptions(working_dir="/srv/project")
-    host.check.assert_not_awaited()
+    assert host.check.await_args == call(transport, [DockerRuntime], workspace=None)
+    assert transport.commands == []
     host.service.assert_awaited_once_with("user@host")
 
 
@@ -501,7 +505,8 @@ async def test_custom_type_that_isolates(host: _Host) -> None:
 
     session = await host.auto(**ISOLATED)
     assert isinstance(session, IsolatingSession)
-    assert host.check.await_args == call(host.diavlos.transport, [IsolatingRuntime], workspace=None)
+    runtimes = [IsolatingRuntime, DockerRuntime]
+    assert host.check.await_args == call(host.diavlos.transport, runtimes, workspace=None)
     host.service.assert_not_awaited()
 
 

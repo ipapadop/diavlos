@@ -24,7 +24,6 @@ class ToolStatus:
 
     Attributes:
         session_type: The name of the session type.
-        usable: `True` if the tool can start sessions on the host; `False` otherwise.
         version: The version of the tool, or `None` if it is absent or not readable.
         features: What sessions of the type can do.
         reason: Why the tool is not usable, or `None` if it is usable. It is logged, so it must
@@ -32,7 +31,11 @@ class ToolStatus:
     """
 
     session_type: str
-    usable: bool
     version: str | None
     features: frozenset[Feature]
     reason: str | None
+
+    @property
+    def usable(self) -> bool:
+        """Whether the tool can start sessions on the host."""
+        return self.reason is None

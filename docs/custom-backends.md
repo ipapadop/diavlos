@@ -259,7 +259,7 @@ class WorkspaceShellRuntime(FifoShellRuntime):
     @classmethod
     def read_check(cls, output: str) -> ToolStatus:
         reason = f"needs {cls.tail_executable}" if "missing" in output else None
-        return ToolStatus(cls.session_type, reason is None, None, cls.features, reason)
+        return ToolStatus(cls.session_type, None, cls.features, reason)
 
 
 @register_session("workspace-shell")

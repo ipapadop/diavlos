@@ -63,17 +63,13 @@ async def test_every_tool_is_usable(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert tools == {
         "tmux": ToolStatus(
             "tmux",
-            usable=True,
             version="3.6",
             features=frozenset(every | {Feature.INTERRUPT}),
             reason=None,
         ),
-        "screen": ToolStatus(
-            "screen", usable=True, version="4.09.01", features=frozenset(every), reason=None
-        ),
+        "screen": ToolStatus("screen", version="4.09.01", features=frozenset(every), reason=None),
         "dtach": ToolStatus(
             "dtach",
-            usable=True,
             version="0.9",
             features=frozenset(every | {Feature.INTERRUPT}),
             reason=None,
@@ -287,7 +283,6 @@ async def test_output_is_read_only_if_the_snippet_ran() -> None:
 
     assert status == ToolStatus(
         "tmux",
-        usable=False,
         version=None,
         features=TmuxRuntime.features,
         reason="needs /nonexistent/timeout",

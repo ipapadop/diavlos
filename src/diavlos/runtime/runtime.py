@@ -23,7 +23,6 @@ from diavlos.host_fallbacks import (
     IS_MACOS,
     PERL,
     has_program,
-    has_timeout,
     kill_sessions_command,
     proc_or,
     timeout_fallback,
@@ -535,7 +534,6 @@ class Runtime(ABC):
         """
         programs = (cls.executable, "base64", "find", cls.pgrep_executable, cls.pkill_executable)
         tests = [(name, has_program(name)) for name in (*programs, *helpers)]
-        tests.append((cls.timeout_executable, cls._timeout_test()))
         tests.append(("process information", f"{{ {HAS_PROC} || [ -x {PERL} ]; }}"))
         checks = "".join(
             f"{test} || {{ printf '%s\\n' {shlex.quote(f'missing {name}')}; absent=1; }}; "
@@ -545,9 +543,24 @@ class Runtime(ABC):
         return f'absent=; {checks}[ -n "$absent" ] || exec {version}'
 
     @classmethod
-    def _timeout_test(cls) -> str:
-        """Render the test that sessions of this backend can limit the time of a command."""
-        return has_timeout(cls.timeout_executable)
+    def _read_version(
+        cls, text: str, minimum: tuple[int, int] | None
+    ) -> tuple[re.Match[str] | None, str | None]:
+        """Find the first version in a text, and compare it with the oldest usable one.
+
+        Args:
+            text: What the program printed for its version.
+            minimum: The oldest usable version, or `None` for any.
+
+        Returns:
+            The match, whose first two groups are the major and the minor version, or `None` if the
+            text names no `<major>.<minor>`. Then `minimum` as text if the version is older, or
+            `None`.
+        """
+        match = re.search(r"([0-9]+)\.([0-9]+)[^\s,]*", text)
+        if match is None or minimum is None or (int(match[1]), int(match[2])) >= minimum:
+            return match, None
+        return match, ".".join(map(str, minimum))
 
     @classmethod
     def _tool_status(cls, output: str, minimum: tuple[int, int] | None) -> ToolStatus:
@@ -567,17 +580,18 @@ class Runtime(ABC):
             for line in output.splitlines()
             if line.startswith("missing ")
         ]
+        match, needed = cls._read_version(output, minimum)
         version = None
         reason = None
         if cls.executable in missing:
             reason = "not installed"
         elif missing:
             reason = f"needs {', '.join(missing)}"
-        elif match := re.search(r"([0-9]+)\.([0-9]+)[^\s,]*", output):
-            version = match.group(0)
-            if minimum is not None and (int(match.group(1)), int(match.group(2))) < minimum:
-                reason = f"needs {'.'.join(map(str, minimum))} or later"
-        return ToolStatus(cls.session_type, reason is None, version, cls.features, reason)
+        elif match is not None:
+            version = match[0]
+            if needed is not None:
+                reason = f"needs {needed} or later"
+        return ToolStatus(cls.session_type, version, cls.features, reason)
 
     @classmethod
     def own_processes_command(cls, pattern: str) -> str:
