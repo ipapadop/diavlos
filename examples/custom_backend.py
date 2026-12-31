@@ -59,7 +59,12 @@ class FifoShellRuntime(Runtime):
     """Seconds that a write to the FIFO can take before it fails."""
 
     def __init__(
-        self, transport: Transport, registry: SessionRegistry, *, host: str | None = None
+        self,
+        transport: Transport,
+        registry: SessionRegistry,
+        *,
+        host: str | None = None,
+        workspace: str = ".",
     ) -> None:
         """Initialize the runtime for one session.
 
@@ -67,9 +72,12 @@ class FifoShellRuntime(Runtime):
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
             host: The host string, such as `user@address`, or `None` for the local machine.
+            workspace: The directory the shell starts in. It isn't recorded, because only the
+                creation needs it.
         """
         super().__init__(transport, registry)
         self.host = host
+        self.workspace = workspace
         self._fifo = ""
 
     @classmethod
@@ -133,6 +141,7 @@ class FifoShellRuntime(Runtime):
         await self.transport.run(f"{directory} && mkfifo -m 600 -- {fifo}")
         # A second command, because the first one sets a umask that the shell must not get.
         await self.transport.run(
+            f"cd -- {shlex.quote(self.workspace)} || exit 1; "
             f"nohup {shell} -c {pipeline} </dev/null >/dev/null 2>&1 & "
             # Return only once `probe` finds the runtime.
             f"polls=0; until {self._pgrep(self._fifo)}; do "
@@ -294,7 +303,12 @@ class FifoShellSession(SpooledSession):
 
     @classmethod
     async def create(
-        cls, transport: Transport, registry: SessionRegistry, *, host: str | None = None
+        cls,
+        transport: Transport,
+        registry: SessionRegistry,
+        *,
+        host: str | None = None,
+        workspace: str = ".",
     ) -> Self:
         """Create a session and start its shell.
 
@@ -302,11 +316,12 @@ class FifoShellSession(SpooledSession):
             transport: The transport reaching the destination host.
             registry: The registry that stores the session record.
             host: The host string, such as `user@address`, or `None` for the local machine.
+            workspace: The directory the shell starts in.
 
         Returns:
             The new session.
         """
-        runtime = FifoShellRuntime(transport, registry, host=host)
+        runtime = cls.runtime_class(transport, registry, host=host, workspace=workspace)
         handle_id = await create_session(runtime)
         return cls(transport, handle_id=handle_id, host=host, registry=registry)
 

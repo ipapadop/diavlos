@@ -232,15 +232,17 @@ no check, automatic creation tries it when its turn comes, and `check_tools()` l
 If the tool is not usable after all, raise `SessionSetupError` in `preflight()`. Diavlos then tries
 the next type. Any other exception there stops the call.
 
-This excerpt adds the members to subclasses of the FIFO shell. The FIFO shell of the example has no
-workspace, so it does not take part. The subclass therefore needs a `create()` that takes a
-`workspace` and starts the shell there, which the excerpt omits.
+The FIFO shell of the example does not take part. This module, in the directory of
+`custom_backend.py`, adds a type that does. The inherited `create()` starts the shell in the
+`workspace`:
 
 ```python
 import shlex
 from typing import Any
 
-from diavlos import AutomaticRequest, Feature, ToolStatus
+from custom_backend import FifoShellRuntime, FifoShellSession
+
+from diavlos import AutomaticRequest, Feature, ToolStatus, register_session
 
 
 class WorkspaceShellRuntime(FifoShellRuntime):

@@ -4,15 +4,16 @@
 import asyncio
 import json
 import os
+import re
 import shutil
+import sys
 from pathlib import Path
-from typing import Any, Self
 
 import pytest
 
 from diavlos import (
-    AutomaticRequest,
     Diavlos,
+    Feature,
     NoUsableToolError,
     SessionCleanupError,
     SessionExecutionError,
@@ -24,9 +25,8 @@ from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.screen import ScreenRuntime
 from diavlos.runtime.tmux import TmuxRuntime
-from diavlos.session.lifecycle import create_session
 from diavlos.session_root import session_root_path
-from diavlos.transport import LocalTransport, Transport
+from diavlos.transport import LocalTransport
 from examples import custom_backend as example_custom_backend
 from examples.custom_backend import SESSION_TYPE, FifoShellRuntime, FifoShellSession
 from tests.processes import linux_commands
@@ -90,31 +90,23 @@ async def test_automatic_session(
         ("dtach", "not installed"),
     ]
 
-    class AutomaticRuntime(FifoShellRuntime):
-        session_type = "automatic-fifo"
+    # The page is the only copy of this type, so its code runs as written.
+    monkeypatch.setitem(sys.modules, "custom_backend", example_custom_backend)
+    page = Path(__file__).parents[3] / "docs" / "custom-backends.md"
+    [code] = [
+        c
+        for c in re.findall(r"```python\n(.*?)```", page.read_text(), re.DOTALL)
+        if "automatic =" in c
+    ]
+    exec(code, {"__name__": "workspace_shell"})  # noqa: S102
+    workspace = tmp_path / "it's a workspace"
+    workspace.mkdir()
 
-    class AutomaticSession(FifoShellSession):
-        runtime_class = AutomaticRuntime
-        automatic = True
-
-        @classmethod
-        async def create(
-            cls, transport: Transport, registry: SessionRegistry, *, host: str | None = None
-        ) -> Self:
-            handle_id = await create_session(AutomaticRuntime(transport, registry, host=host))
-            return cls(transport, handle_id=handle_id, host=host, registry=registry)
-
-        @classmethod
-        def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
-            return {}
-
-    SessionFactory.register("automatic-fifo", AutomaticSession)
-    session = await diavlos.create_auto_session(workspace=str(tmp_path))
+    session = await diavlos.create_auto_session(workspace=str(workspace), needs={Feature.JOBS})
     try:
-        assert isinstance(session, AutomaticSession)
         record = diavlos.registry.get_session(session.handle_id)
-        assert record["type"] == session.session_type == "automatic-fifo"
-        assert (await session.exec_cmd("printf ok", timeout=30)).stdout == "ok"
+        assert record["type"] == session.session_type == "workspace-shell"
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{workspace}\n"
     finally:
         await session.terminate()
 
