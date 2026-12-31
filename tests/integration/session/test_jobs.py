@@ -2,6 +2,7 @@
 """Jobs in real sessions of each type."""
 
 import asyncio
+import contextlib
 import json
 import shutil
 import uuid
@@ -257,6 +258,10 @@ async def test_a_pending_job_is_lost_with_the_shell(
     assert await diavlos.get_ended_session(session.handle_id) is None
 
     async def ended() -> bool:
+        if backend == "dtach":
+            # The `tail` of macOS sees that the shell is gone only when it passes a line on.
+            with contextlib.suppress(SessionExecutionError):
+                await session.run_cmd(":")
         return await diavlos.get_ended_session(session.handle_id) is not None
 
     await waiting.wait_until(ended, description="the end of the session", timeout=10)

@@ -107,6 +107,9 @@ async def test_jobs_outlive_the_shell(
     assert json.loads((await run("jobs", "--json", handle))[1])[1]["status"] == "cancelled"
 
     async def vanished() -> bool:
+        if backend == "dtach":
+            # The `tail` of macOS sees that the shell is gone only when it passes a line on.
+            await run("exec", "--timeout", "1", handle, "true")
         return [row["status"] for row in json.loads((await run("list", "--json"))[1])] == [
             "vanished"
         ]
