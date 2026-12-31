@@ -10,6 +10,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenConnection,
     ScreenRuntime,
+    ScreenStartCommand,
     chunk_stuff,
     escape_stuff,
     screen_command,
@@ -129,6 +130,17 @@ def test_validate_session_name_rejects_unsafe_names() -> None:
             ScreenRuntime.validate_session_name(name)
 
 
+def test_validate_session_name_rejects_a_name_too_long_for_the_socket() -> None:
+    """The socket path, `<SCREENDIR>/<pid>.<name>`, must fit in a socket address."""
+    screen_dir = ScreenRuntime.session_directory("12345678-1234-1234-1234-123456789012")
+    longest = "a" * 34
+
+    ScreenRuntime.validate_session_name(longest)
+    assert len(f"{screen_dir}/4194304.{longest}") == 107
+    with pytest.raises(SessionSetupError, match="longer than 34"):
+        ScreenRuntime.validate_session_name(longest + "a")
+
+
 def test_screen_command_scopes_to_screendir() -> None:
     """Rendered screen commands are scoped to the private SCREENDIR and name."""
     command = screen_command("/tmp/diavlos-session-h/screen", "mysession", "-X", "quit")
@@ -138,6 +150,14 @@ def test_screen_command_scopes_to_screendir() -> None:
     assert "screen" in command
     assert "-S mysession" in command or "-S 'mysession'" in command
     assert command.endswith("-X quit")
+
+
+def test_start_fails_without_the_workspace() -> None:
+    """The shell never starts elsewhere when the workspace can't be entered."""
+    command = ScreenStartCommand("/r/screen", "s", "/a b").render()
+
+    assert command.startswith("cd -- '/a b' && ")
+    assert "|| cd" not in command
 
 
 def test_runtime_plan_records_owned_session_name(mock_transport: MagicMock) -> None:
@@ -197,7 +217,7 @@ async def test_find_process_sessions_reads_the_window_shells(mock_transport: Mag
 
     assert sessions == [4242, 5151]
     command = mock_transport.run.call_args.args[0]
-    assert "/tmp/diavlos-session-test-handle/screen/*.sock" in command
+    assert "/tmp/diavlos-session-test-handle/screen/*.test-session" in command
     assert "pgrep" in command
     assert "-P" in command
 

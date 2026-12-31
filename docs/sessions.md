@@ -66,12 +66,16 @@ user started after the Diavlos session ended. Diavlos never types into it, captu
 ### screen
 
 A screen session needs GNU Screen 4.0 or newer on the session host. On an older version, creation
-raises `SessionSetupError`. Screen 5.x uses the same commands.
+raises `SessionSetupError`. Screen 5.x uses the same commands. screen sessions are [not supported on a
+macOS session host](requirements.md#supported-platforms).
+
+The `workspace` must be a directory that the shell can enter, or creation fails.
 
 The session name must meet these rules, or creation raises `SessionSetupError`:
 
 - It is not empty.
 - It contains no whitespace, control character, `/`, or backslash.
+- It is at most 34 bytes long, so that the path of the screen socket fits in a socket address.
 
 Screen matches `-S` names by prefix. To ensure commands act only on the session that the record
 owns, Diavlos runs each screen session in its own private `SCREENDIR` under

@@ -37,6 +37,11 @@ _STUFF_ESCAPE = str.maketrans({"\\": r"\\", "$": r"\$", "^": r"\^"})
 # failed in testing, about 600 worked; the exact limit is unknown).
 STUFF_CHUNK = 200
 
+# The socket is `<SCREENDIR>/<pid>.<name>`, and a socket address holds 107 bytes on Linux. A
+# SCREENDIR below `/tmp` takes 64 and a process ID up to 7. Screen truncates or fails on a longer
+# path, and can leave a process that no command reaches, while `screen -dm` still exits 0.
+MAX_SESSION_NAME_BYTES = 34
+
 
 def escape_stuff(text: str) -> str:
     """Escape text for a screen `stuff` command.
@@ -148,7 +153,7 @@ class ScreenStartCommand(Command):
             self.shell,
             executable=self.executable,
         )
-        return f"cd -- {shlex.quote(self.workspace)} 2>/dev/null || cd; {start}"
+        return f"cd -- {shlex.quote(self.workspace)} && {start}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +225,7 @@ class ScreenRuntime(Runtime):
 
     @classmethod
     def validate_session_name(cls, session_name: str) -> None:
-        """Reject a name that is empty or unsafe in a screen command or socket listing.
+        """Reject a name that is empty, too long, or unsafe in a screen command or socket listing.
 
         Args:
             session_name: The screen session name.
@@ -230,6 +235,12 @@ class ScreenRuntime(Runtime):
         """
         if not session_name or cls._invalid_session_name.search(session_name):
             msg = f"Invalid screen session name {session_name!r}"
+            raise SessionSetupError(msg)
+        if len(session_name.encode()) > MAX_SESSION_NAME_BYTES:
+            msg = (
+                f"Screen session name {session_name!r} is longer than "
+                f"{MAX_SESSION_NAME_BYTES} bytes"
+            )
             raise SessionSetupError(msg)
 
     @classmethod
@@ -455,9 +466,11 @@ class ScreenRuntime(Runtime):
             "use kill_children=False to leave them running"
         )
         bounded = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
+        # Screen names its socket `<pid>.<session name>`.
+        sockets = f"{shlex.quote(connection.screen_dir)}/*.{shlex.quote(locator)}"
         command = (
             f"if {available}; then "
-            f"screen_pid=; for screen_socket in {shlex.quote(connection.screen_dir)}/*.sock; do "
+            f"screen_pid=; for screen_socket in {sockets}; do "
             '[ -e "$screen_socket" ] || continue; '
             "screen_socket=${screen_socket##*/}; screen_pid=${screen_socket%%.*}; break; done; "
             '[ -n "$screen_pid" ] || exit 0; '

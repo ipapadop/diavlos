@@ -96,6 +96,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- `terminate()` of a screen session ends its jobs and the other processes of its shell. Before, they
+  kept running.
+- A screen session whose `workspace` cannot be entered is no longer created in the home directory.
+  Creation fails.
+- A screen session name longer than 34 bytes is refused. Before, creation succeeded with a session
+  that took no commands, and could leave its processes running.
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
   session whose shell has ended.
 - A dtach session whose shell has ended counts as `vanished` at once, also while a job runs or on a

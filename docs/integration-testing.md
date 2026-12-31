@@ -136,11 +136,11 @@ event loop of the test. `request.addfinalizer` would only call it.
 The integration workflow runs all integration tests on an ephemeral GitHub-hosted runner. It runs for
 each push to a pull request or to `main`, each week, and on demand.
 
-The workflow installs tmux, dtach, and SSHFS, pulls the test image, and configures the SSH server of
+The workflow installs tmux, screen, dtach, and SSHFS, pulls the test image, and configures the SSH server of
 the runner. The runner is thus the SSH host, the Docker host, and the caller. The workflow fails if a
 test is skipped, because a skip means that the runner lacks something.
 
-The macos workflow runs the tests that do not need Docker on a macOS runner. It runs for each push
+The macos workflow runs the tests that need neither Docker nor screen on a macOS runner. It runs for each push
 to a pull request or to `main`, and on demand. It installs tmux, dtach, and FUSE-T with Homebrew,
 puts tmux and dtach on the `PATH` of SSH commands, and turns on the SSH server of the runner. It
 also fails if one of these tests is skipped. Docker cannot run there, because the arm64 runners do

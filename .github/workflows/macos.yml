@@ -86,6 +86,6 @@ jobs:
           export DIAVLOS_TEST_SSHFS_SOURCE_PATH="$RUNNER_TEMP/sshfs-source"
           eval "$(ssh-agent)" # A test forwards the agent.
           ssh-add -q ~/.ssh/id_ed25519
-          uv run pytest --run-integration -m "integration and not docker" -rs | tee "$RUNNER_TEMP/tests.log"
+          uv run pytest --run-integration -m "integration and not docker and not screen" -rs | tee "$RUNNER_TEMP/tests.log"
           # A test skips itself when something it needs is missing, and here nothing may be.
           ! grep '^SKIPPED' "$RUNNER_TEMP/tests.log"

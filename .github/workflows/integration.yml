@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install session executables
-        run: sudo apt-get update && sudo apt-get install --yes tmux dtach openssh-server sshfs
+        run: sudo apt-get update && sudo apt-get install --yes tmux screen dtach openssh-server sshfs
       # The runner is its own SSH host. It is discarded after the job, and so is the key.
       - name: Prepare SSH to this runner
         run: |
