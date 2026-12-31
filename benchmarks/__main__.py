@@ -75,6 +75,13 @@ def _free_port() -> int:
         return listener.getsockname()[1]
 
 
+def _environment(run: Run) -> dict[str, str]:
+    """Return an environment in which tmux reaches the server of the run, and never that of the user."""
+    # tmux prefers TMUX, which is set if the benchmark runs inside tmux, to TMUX_TMPDIR.
+    kept = {name: value for name, value in os.environ.items() if name not in {"TMUX", "TMUX_PANE"}}
+    return {**kept, "TMUX_TMPDIR": str(run.directory / "tmux.d")}
+
+
 def _write_command(run: Run) -> None:
     """Write the wrapper that gives a run its own tmux server and its own registry."""
     sockets = run.directory / "tmux.d"
@@ -84,7 +91,9 @@ def _write_command(run: Run) -> None:
     if not run.by_hand:
         variables += f" DIAVLOS_REGISTRY={run.directory}/registry.json"
         program = run.checkout / ".venv" / "bin" / "diavlos-cli"
-    run.command.write_text(f'#!/bin/sh\nexport {variables}\nexec {program} "$@"\n')
+    run.command.write_text(
+        f'#!/bin/sh\nunset TMUX TMUX_PANE\nexport {variables}\nexec {program} "$@"\n'
+    )
     run.command.chmod(0o755)
 
 
@@ -111,8 +120,7 @@ def _clean_up(task: Task, run: Run) -> None:
     if not run.by_hand:
         for session in json.loads(call(run.command, "list", "--json", check=False) or "[]"):
             call(run.command, "terminate", session["handle_id"], check=False)
-    environment = {**os.environ, "TMUX_TMPDIR": str(run.directory / "tmux.d")}
-    subprocess.run(["tmux", "kill-server"], env=environment, check=False, capture_output=True)
+    subprocess.run(["tmux", "kill-server"], env=_environment(run), check=False, capture_output=True)
     if task.clean_up:
         task.clean_up(run)
 
@@ -153,10 +161,19 @@ def _run_agent(run: Run, prompt: str, agent: int, options: argparse.Namespace) -
             stdout=output,
             text=True,
             cwd=run.directory,
+            env=_environment(run),
             timeout=AGENT_SECONDS,
             check=False,
         )
-    return transcript.read_text().splitlines()
+    return transcript.read_text(errors="replace").splitlines()
+
+
+def _check(task: Task, run: Run, prepared: Prepared, answer: str) -> list[str]:
+    """Name what is wrong with a run. The agent can leave its files in any state."""
+    try:
+        return task.check(run, prepared.expected, answer)
+    except Exception as error:
+        return [f"the check failed: {type(error).__name__}"]
 
 
 def run_once(
@@ -200,7 +217,7 @@ def run_once(
                 counts, answer, error = measure.measure(_run_agent(run, prompt, agent, options))
                 problems = [error] if error else []
                 if agent == len(prepared.prompts) and not error:
-                    problems = task.check(run, prepared.expected, answer)
+                    problems = _check(task, run, prepared, answer)
                 version = "-" if by_hand else options.commit
                 rows.append(
                     measure.Row(
@@ -279,6 +296,10 @@ def main(arguments: list[str] | None = None) -> int:
             print(f"SSH does not reach a host with the name {REMOTE_HOST}", file=sys.stderr)
             return 1
     options.checkout = options.checkout.resolve()
+    program = options.checkout / ".venv" / "bin" / "diavlos-cli"
+    if not program.exists() and not set(options.instructions) <= set(BY_HAND):
+        print(f"{program} does not exist. Run `uv sync` in the checkout.", file=sys.stderr)
+        return 1
     options.commit = call("git", "-C", options.checkout, "describe", "--always", "--dirty")
     results = options.out / "results.csv"
     rows: list[measure.Row] = []
@@ -290,15 +311,19 @@ def main(arguments: list[str] | None = None) -> int:
             for number in range(1, options.runs + 1)
             for instructions in options.instructions
         }
-        for future in as_completed(futures):
-            try:
-                done = future.result()
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"{futures[future]}: {error}", file=sys.stderr)
-                failed = True
-                continue
-            measure.append(results, done)
-            rows += done
+        try:
+            for future in as_completed(futures):
+                try:
+                    done = future.result()
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    print(f"{futures[future]}: {error}", file=sys.stderr)
+                    failed = True
+                    continue
+                measure.append(results, done)
+                rows += done
+        except BaseException:  # such as Ctrl-C: start no more agents
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     if rows:
         print(f"\n{measure.report(rows)}\nThe results are in {results}")
     return int(failed or any(row.problems for row in rows))

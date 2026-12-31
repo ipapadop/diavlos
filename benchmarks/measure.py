@@ -78,8 +78,14 @@ def measure(lines: Iterable[str]) -> tuple[dict[str, int], str, str]:
     totals = dict.fromkeys(("input_tokens", "cache_write_tokens", "cache_read_tokens"), 0)
     tool_calls = 0
     result: dict[str, Any] = {}
-    for line in lines:
-        event = json.loads(line)
+    lines = list(lines)
+    for number, line in enumerate(lines, 1):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if number < len(lines):
+                raise
+            break  # the agent was stopped while it wrote this line
         if event["type"] == "result":
             result = event
         if event["type"] != "stream_event" or event.get("parent_tool_use_id"):
@@ -156,7 +162,7 @@ def report(rows: Iterable[Row]) -> str:
         rows: The results.
 
     Returns:
-        A table for each task, with the median and the range of its runs.
+        A table for each task, with the median and the range of its correct runs.
     """
     tasks: dict[str, dict[tuple[str, str], dict[int, list[Row]]]] = defaultdict(dict)
     for row in rows:
@@ -171,10 +177,19 @@ def _table(task: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> st
 
     def spread(runs: dict[int, list[Row]], value: Callable[[Row], float]) -> str:
         numbers = values(runs, value)
+        if not numbers:
+            return "-"
         return f"{statistics.median(numbers):,.0f} ({min(numbers):,.0f} to {max(numbers):,.0f})"
 
+    # An agent that gave up early is not cheap, so only correct runs count.
+    correct = {
+        key: {run: rows for run, rows in runs.items() if not any(row.problems for row in rows)}
+        for key, runs in groups.items()
+    }
     costs = {
-        key: statistics.median(values(runs, lambda row: row.cost)) for key, runs in groups.items()
+        key: statistics.median(values(runs, lambda row: row.cost))
+        for key, runs in correct.items()
+        if runs
     }
     base = next((costs[name, "-"] for name in BASELINES if (name, "-") in costs), None)
     lines = [
@@ -183,9 +198,12 @@ def _table(task: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> st
         "| Seconds | Correct |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for key, runs in groups.items():
-        change = "" if base is None or key[1] == "-" else f"{100 * costs[key] / base - 100:+.0f}%"
-        correct = sum(not any(row.problems for row in rows) for rows in runs.values())
+    for key, runs in correct.items():
+        change = (
+            ""
+            if base is None or key not in costs or key[1] == "-"
+            else f"{100 * costs[key] / base - 100:+.0f}%"
+        )
         cells = (
             *key,
             spread(runs, lambda row: row.cost),
@@ -194,7 +212,7 @@ def _table(task: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> st
             spread(runs, lambda row: row.context_added),
             spread(runs, lambda row: row.output_tokens),
             spread(runs, lambda row: row.seconds),
-            f"{correct} of {len(runs)}",
+            f"{len(runs)} of {len(groups[key])}",
         )
         lines.append(f"| {' | '.join(cells)} |")
     return "\n".join(lines) + "\n"

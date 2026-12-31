@@ -67,7 +67,7 @@ so run 3 has the same data with each kind of instructions.
 | `pipeline` | Start three jobs in one shell. A second agent finds them, and corrects and repeats one that failed. | 2 |
 
 A run is correct if the last answer has all values, and the files, sessions, and processes that the task
-names are as they should be. The check does not look for processes that an agent left on `buildbox`.
+names are as they should be. The medians of a report are those of the correct runs. The check does not look for processes that an agent left on `buildbox`.
 
 ## Instructions
 

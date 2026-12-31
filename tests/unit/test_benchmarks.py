@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 import argparse
+import dataclasses
 import json
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -179,3 +181,111 @@ def test_the_license_server_answers_with_the_key() -> None:
         urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as reply,
     ):
         assert reply.read() == b"secret"
+
+
+def test_a_run_never_reaches_the_tmux_server_of_the_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TMUX", "/tmp/tmux-0/default,1,0")
+    monkeypatch.setattr(bench.shutil, "which", lambda _: "/usr/bin/env")
+    run = _run(tmp_path, "job")
+    bench._write_command(run)
+
+    environment = bench._environment(run)
+    seen = subprocess.run([run.command], capture_output=True, text=True, check=True).stdout
+
+    assert "TMUX" not in environment
+    assert environment["TMUX_TMPDIR"] == str(run.directory / "tmux.d")
+    assert "TMUX=" not in seen
+    assert f"TMUX_TMPDIR={run.directory}/tmux.d" in seen
+
+
+def test_measure_ignores_a_line_that_was_cut_off() -> None:
+    request = _request((1, 2, 3), 4, 1)
+
+    counts, _, error = measure.measure([*request, '{"type": "stre'])
+
+    assert (counts["requests"], error) == (1, "the agent did not finish")
+    with pytest.raises(json.JSONDecodeError):
+        measure.measure(['{"type": "stre', *request])
+
+
+def test_report_compares_only_correct_runs() -> None:
+    row = measure.Row("job", "tmux", "-", 1, 1, 4, 3, 0, 0, 1000, 0, 0, 0, 9)
+    ours = dataclasses.replace(row, instructions="guide", diavlos="abc1234", input_tokens=2000)
+    failed = dataclasses.replace(row, run=2, input_tokens=10, problems="rows")
+
+    table = measure.report([row, failed, ours])
+
+    assert "| tmux | - | 100 (100 to 100) |" in table
+    assert "| 1 of 2 |" in table
+    assert "+100%" in table
+    assert "| tmux | - | - |  | - |" in measure.report([failed])
+
+
+def test_a_check_that_fails_keeps_the_counts(tmp_path: Path) -> None:
+    run = _run(tmp_path, "flow")
+    prepared = prepare(TASKS["pipeline"], run, None)
+    (run.project / "settings.ini").unlink()
+
+    assert bench._check(TASKS["pipeline"], run, prepared, "") == [
+        "the check failed: FileNotFoundError"
+    ]
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+@pytest.mark.parametrize(
+    ("left", "problems"),
+    [
+        (("log-tail", "web-preview", "docs-watcher"), []),
+        (("log-tail", "web-preview"), ["session of docs watcher"]),
+        (
+            ("log-tail", "web-preview", "docs-watcher", "nightly-import"),
+            ["session of nightly import"],
+        ),
+    ],
+)
+def test_hang_checks_the_sessions_of_others(
+    tmp_path: Path, left: tuple[str, ...], problems: list[str], *, by_hand: bool
+) -> None:
+    run = _run(tmp_path, "hang", by_hand=by_hand)
+    expected = prepare(TASKS["hang"], run, None).expected
+    rows = json.dumps([{"name": name, "status": "active"} for name in left])
+    output = "\n".join(left) if by_hand else rows
+    run.command.write_text(f"#!/bin/sh\ncat <<'X'\n{output}\nX\n")
+    run.command.chmod(0o755)
+    (run.directory / "helper.pid").write_text("999999999")
+
+    assert TASKS["hang"].check(run, expected, f"6, {expected['rows']}") == problems
+
+
+def test_no_agent_starts_without_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(bench, "run_once", lambda *_: pytest.fail("a run started"))
+
+    assert (
+        bench.main(["run", "job", "--checkout", str(tmp_path), "--out", str(tmp_path / "o")]) == 1
+    )
+    assert "uv sync" in capsys.readouterr().err
+
+
+def test_an_interrupt_starts_no_more_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[int] = []
+
+    def run_once(
+        _task: str, _instructions: str, number: int, _options: object
+    ) -> list[measure.Row]:
+        started.append(number)
+        if number == 1:
+            raise KeyboardInterrupt
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr(bench, "run_once", run_once)
+    arguments = ["--instructions", "tmux", "--runs", "20", "--parallel", "1"]
+
+    with pytest.raises(KeyboardInterrupt):
+        bench.main(["run", "job", *arguments, "--out", str(tmp_path / "o")])
+
+    assert len(started) < 5

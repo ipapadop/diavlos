@@ -7,6 +7,7 @@ no longer match it.
 """
 
 import hashlib
+import json
 import os
 import random
 import re
@@ -353,11 +354,20 @@ helpers. Leave the other sessions and their processes running."""
         ),
         "docs watcher": unrelated,
     }
-    return Prepared([prompt], {"exit status": 6, "rows": rows}, others)
+    return Prepared([prompt], {"exit status": 6, "rows": rows, "others": list(others)}, others)
 
 
 def _check_hang(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
-    problems = _missing(answer, expected)
+    values = {name: value for name, value in expected.items() if name != "others"}
+    problems = _missing(answer, values)
+    if run.by_hand:
+        sessions = call(run.command, "list-sessions", "-F", "#{session_name}", check=False).split()
+    else:
+        rows = json.loads(call(run.command, "list", "--json"))
+        sessions = [row["name"] for row in rows if row["status"] == "active"]
+    for label in expected["others"]:
+        if (label.replace(" ", "-") in sessions) == (label == "nightly import"):
+            problems.append(f"session of {label}")
     if _helper(run) is not None or not (run.directory / "helper.pid").exists():
         problems.append("background helper")
     return problems
