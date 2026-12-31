@@ -247,6 +247,28 @@ async def test_terminate_kills_the_job(
     assert not Path(f"/tmp/diavlos-session-{session.handle_id}").exists()
 
 
+@pytest.mark.parametrize(("backend", "transport_fixture"), [*SHELL_BACKENDS, SSH_TMUX])
+async def test_a_pending_job_is_lost_with_the_shell(
+    request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
+) -> None:
+    diavlos, session = await _create(request, backend, transport_fixture, tmp_path)
+    await session.run_cmd("sleep 1; exit")
+    job = await session.start_job("true")
+    assert await diavlos.get_ended_session(session.handle_id) is None
+
+    async def ended() -> bool:
+        return await diavlos.get_ended_session(session.handle_id) is not None
+
+    await waiting.wait_until(ended, description="the end of the session", timeout=10)
+
+    assert await diavlos.get_session(session.handle_id) is None
+    left = await diavlos.get_ended_session(session.handle_id)
+    assert left is not None
+    found = await left.get_job(job.id)
+    assert found is not None
+    assert await found.status() is JobStatus.LOST
+
+
 @pytest.mark.parametrize(("backend", "transport_fixture"), SHELL_BACKENDS)
 async def test_job_inherits_cd_and_exports(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path

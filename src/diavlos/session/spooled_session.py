@@ -5,6 +5,7 @@ import logging
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import PurePosixPath
+from typing import Any
 
 from diavlos.command import CommandResult, validate_command_scope
 from diavlos.concurrency import map_bounded
@@ -18,7 +19,7 @@ from diavlos.session.spool import (
     send_in_time,
     unreported_commands,
 )
-from diavlos.session_root import JOBS_DIRECTORY
+from diavlos.session_root import JOBS_DIRECTORY, recorded_session_root
 from diavlos.transport import Transport
 
 from .session import Session
@@ -35,7 +36,35 @@ async def _cancel_pending(job: Job) -> None:
         await job.cancel()
 
 
-class _ShellJobHost(JobHost):
+class _EndedJobHost(JobHost):
+    """The jobs that a session left in its session root when its shell ended."""
+
+    def __init__(self, transport: Transport, session_root: PurePosixPath) -> None:
+        """Give access to the jobs of one session.
+
+        Args:
+            transport: The transport reaching the session host.
+            session_root: The session root, which holds the jobs.
+        """
+        self.root = session_root
+        self.parent = self.root / JOBS_DIRECTORY
+        self._transport = transport
+
+    async def run(self, command: str) -> str:
+        """Run a command on the session host; see `JobHost.run()`."""
+        return await self._transport.run(command)
+
+    async def launch(self, paths: JobPaths) -> None:
+        """Refuse to start a job, because no shell is left; see `JobHost.launch()`."""
+        msg = f"Session ended before it took job {paths.directory.name}"
+        raise SessionExecutionError(msg)
+
+    async def can_start(self, paths: JobPaths) -> bool:  # noqa: ARG002
+        """Return `False`, because no shell is left; see `JobHost.can_start()`."""
+        return False
+
+
+class _ShellJobHost(_EndedJobHost):
     """The jobs of a session that has a shell: in its session root, started by that shell."""
 
     def __init__(
@@ -53,15 +82,9 @@ class _ShellJobHost(JobHost):
             send: A callback handing one line of shell to the session's shell.
             is_alive: A check for whether the session can still answer.
         """
-        self.root = session_root
-        self.parent = self.root / JOBS_DIRECTORY
-        self._transport = transport
+        super().__init__(transport, session_root)
         self._send = send
         self._is_alive = is_alive
-
-    async def run(self, command: str) -> str:
-        """Run a command on the session host; see `JobHost.run()`."""
-        return await self._transport.run(command)
 
     async def launch(self, paths: JobPaths) -> None:
         """Have the session's shell start a job; see `JobHost.launch()`."""
@@ -84,6 +107,22 @@ class SpooledSession(Session):
     `exec_cmd()` collects the exit code and output through the spool in `spool.py`; a
     backend supplies only how one line reaches its shell.
     """
+
+    @classmethod
+    def record_job_host(cls, data: dict[str, Any], transport: Transport) -> JobHost | None:
+        """Return access to the jobs that an ended session left; see `Session.record_job_host()`.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the session host.
+
+        Returns:
+            The access.
+
+        Raises:
+            SessionSetupError: If the record doesn't name a valid session root.
+        """
+        return _EndedJobHost(transport, recorded_session_root(data, data["handle_id"]))
 
     async def exec_cmd(
         self,

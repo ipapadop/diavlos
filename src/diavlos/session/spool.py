@@ -440,7 +440,8 @@ async def _wait_for_result(
                     "Session ended before reporting the outcome of the command; whether "
                     f"it completed is unknown: {command}"
                 )
-                raise SessionExecutionError(msg)
+                stdout, stderr = await _partial_output(transport, paths, sentinel)
+                raise SessionExecutionError(msg, stdout=stdout, stderr=stderr)
             next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
 
         remaining = None if deadline is None else deadline - time.monotonic()

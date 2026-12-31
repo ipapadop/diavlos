@@ -156,6 +156,10 @@ diavlos-cli remove-job "$handle" "$job"
 `wait` and `logs` do not change the job, so you can run them again. For a cancelled or lost job,
 `wait` fails, and `logs` still prints the output. See [Durable jobs](sessions.md#durable-jobs).
 
+If a tmux or dtach session has ended by itself, `jobs`, `logs`, `wait`, `cancel`, and `remove-job`
+still work until you release the session with `terminate` or `reconcile`. Cancel a job that still
+runs before that. See [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
+
 ### File copies
 
 `push` and `pull` take the source first:
@@ -294,8 +298,8 @@ options](sessions.md#container-options), and [Custom backends](custom-backends.m
 
 **Caution:** Use a registry file from one machine only, and always with the same `DOCKER_HOST` and
 `TMUX_TMPDIR`. A session without `--host` is recorded as local, and its record does not name the
-machine. From another machine, the session looks vanished, and `reconcile`, `exec`, or `attach`
-deletes its record while the session still runs. If machines share your home directory, give each
+machine. From another machine, the session looks vanished, and `reconcile` deletes its record while
+the session still runs. If machines share your home directory, give each
 machine its own `DIAVLOS_REGISTRY`.
 
 `diavlos-cli` uses the first of these files that is set:

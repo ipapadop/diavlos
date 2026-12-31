@@ -1255,14 +1255,49 @@ def test_exec_and_start_pass_the_scope(file: cli.RegistryFile, session: MagicMoc
     session.start_job.assert_awaited_once_with("true", **scope)
 
 
-def test_exec_timeout_prints_partial_output(
-    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("error_type", [SessionTimeoutError, SessionExecutionError])
+def test_exec_failure_prints_partial_output(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    error_type: type[SessionTimeoutError | SessionExecutionError],
 ) -> None:
-    session.exec_cmd.side_effect = SessionTimeoutError("too slow", stdout="out", stderr="err")
+    session.exec_cmd.side_effect = error_type("no result", stdout="out", stderr="err")
 
     assert _run(file, "exec", "--timeout", "1", "h", "true") == cli.FAILURE
 
-    assert capsys.readouterr() == ("out", "err\ndiavlos-cli: too slow\n")
+    assert capsys.readouterr() == ("out", "err\ndiavlos-cli: no result\n")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["exec", "h", "true"],
+        ["pull", "h", "/a", "b"],
+        ["forward", "h", "80"],
+        ["jobs", "docker"],
+    ],
+)
+def test_an_ended_session_is_kept(
+    file: cli.RegistryFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+) -> None:
+    """Only `terminate` and `reconcile` release it. A Docker session leaves no jobs."""
+    monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=None))
+    _add(file.read(), "h")
+    _add(file.read(), "docker")
+
+    assert _run(file, *arguments) == cli.FAILURE
+
+    handle = arguments[1]
+    assert capsys.readouterr().err == (
+        f"diavlos-cli: Session {handle!r} no longer runs; "
+        f"release it with: diavlos-cli terminate {handle}\n"
+    )
+    assert _handles(file) == ["h", "docker"]
 
 
 def test_interrupt_and_capture(

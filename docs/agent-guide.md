@@ -67,8 +67,9 @@ need a shell that keeps its state, a container, a remote host, or a job that out
 | `create dtach WORKSPACE` | Work on a host without tmux. It does not enter `WORKSPACE`, so run `cd` first. | The directory and exported variables stay |
 | `create docker IMAGE` | Work in a container. | Only files stay. Start each command with `cd DIR &&` |
 
-In tmux and dtach, do not run `exit` in a command, because it ends the session. Use `false` or a
-subshell, such as `(exit 3)`, to return a status.
+In tmux and dtach, do not run `exit` or `set -e` in a command. `exit` ends the session, and after
+`set -e`, so does the first command that fails. Use a subshell instead, such as `(exit 3)` or
+`(set -e; make; make install)`.
 
 ## Read the result of exec
 
@@ -82,7 +83,8 @@ of `diavlos-cli` exits with 1 or 2, as a command can too, so check stderr to tel
 | 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs) |
 | 1 | `diavlos-cli: The session did not answer within ...` | The timeout elapsed before the command started, so it did not run | Run it again, with a longer timeout |
 | 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
-| 1 | `diavlos-cli: Session ... no longer runs` | The session is gone, and its record was released | Create a new session |
+| 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#recover), then create a new session |
+| 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
 | 2 | A line that starts with `usage: diavlos-cli`, then a line with `error:` | The arguments of `diavlos-cli` are wrong, and no command ran | Correct the arguments |
@@ -206,7 +208,7 @@ sessions a label with `create ... --label TEXT`, so that you can tell them from 
 | Status | Meaning | What to do |
 |---|---|---|
 | `active` | The session runs | Continue to use its handle |
-| `vanished` | Its runtime is gone | `diavlos-cli terminate HANDLE` releases what is left |
+| `vanished` | Its runtime is gone | Read its jobs with `jobs` and `logs`, and `cancel` those that still run. Then `diavlos-cli terminate HANDLE` releases what is left and deletes their output |
 | `incomplete` | It is being created, or its creation or release was interrupted | If no process still works on it, run `diavlos-cli terminate HANDLE` |
 | `unusable` | Its record cannot be read | Report it to the user |
 | `unreachable` | Its host did not answer; `error` gives the reason | Keep it, and try again later |
