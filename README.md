@@ -11,7 +11,7 @@
 **Agents:** to run your work in Diavlos sessions, start with the [quick reference][agent-quick-reference].
 To change the code of Diavlos, read [`AGENTS.md`][agents].
 
-**Status:** version 0.1.0, alpha. The API may change between minor versions while Diavlos is at 0.x.
+**Status:** version 0.1.0. The API may change between minor versions while Diavlos is at 0.x.
 
 Diavlos is a Python library for crash-safe sessions in Docker, tmux, screen, or dtach, on the local machine
 or on a remote host over SSH. A session continues to run after your program exits. Diavlos records
@@ -48,9 +48,15 @@ write around them:
 | Change the host or the session type | You write other commands | The same calls work locally, over SSH, and in containers, with [some differences][sessions] |
 
 Use the plain tools if you need only one command whose shell does not have to stay, or a terminal that
-only you type in. Diavlos also has costs: it needs Python, and it is alpha software. It does not reduce
-the tokens that an agent uses. In our tests, the median token cost of an agent with the quick reference
-was between 5% lower and 10% higher than with the plain tools.
+only you type in.
+
+**Tokens of an agent:** the more of these features a task needs, the more an agent should save with
+Diavlos. With the plain tools, it has to write, check, and debug each one itself, and every extra step
+costs tokens. With Diavlos, each one is a short command.
+
+Only for simple work is the cost about equal. We measured commands in one shell, a build job, a command
+that hangs, and work on a remote host. The median cost with the quick reference was between 5% lower
+and 10% higher than with the plain tools. We have not measured tasks that need more features.
 
 ## How it works
 
