@@ -103,7 +103,7 @@ Implement these methods:
 |---|---|
 | `locator` | The name of the runtime that this creation will own, such as a path. It is a property, and it must be known after `plan()`. |
 | `plan(handle_id)` | Return the complete session data, with the runtime in the state `PLANNED`. It must not change anything outside the process. Also store the locator in a top-level field named by `locator_key`, unless you override `recorded_locator()`. |
-| `acquire(handle_id, mounts)` | Start the runtime and return its locator. Return only when `probe()` finds the runtime. |
+| `acquire(handle_id, mounts)` | Start the runtime and return its locator. Return only when `probe()` finds the runtime. If the tool refuses, raise `SessionSetupError`. |
 | `probe(connection, locator)` | Return `PRESENT` or `ABSENT`. If you cannot tell, raise an exception. The session then stays in the registry. |
 | `kill(connection, locator, stop_timeout=...)` | Stop the runtime. Return only when `needs_kill()` no longer finds it. If it does not stop, raise an exception. |
 
@@ -238,6 +238,12 @@ no check, automatic creation tries it when its turn comes, and `check_tools()` l
 
 If the tool is not usable after all, raise `SessionSetupError` in `preflight()`. Diavlos then tries
 the next type. Any other exception there stops the call.
+
+If the tool refuses to start the session, raise `SessionSetupError` in `acquire()`, or let the
+`TransportError` of a command that exits with an error pass. Diavlos then tries the next type if the
+rollback is complete. Any other exception stops the call, because the tool may still start the session
+later. Do not turn a lost connection or a timeout into a `SessionSetupError`, unless you raise it
+`from` a `TransportError` without an exit code.
 
 The FIFO shell of the example does not take part. This module, in the directory of
 `custom_backend.py`, adds a type that does. The inherited `create()` starts the shell in the

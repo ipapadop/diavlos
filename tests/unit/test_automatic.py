@@ -9,9 +9,12 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, ClassVar
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
+import docker
+import paramiko
 import pytest
+import requests
 
 from diavlos import (
     ContainerOptions,
@@ -104,6 +107,17 @@ class _Host:
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> _Host:
     return _Host(monkeypatch)
+
+
+@pytest.fixture
+def docker_host(monkeypatch: pytest.MonkeyPatch, local_session_root: Path) -> MagicMock:
+    """A client of a Docker daemon that passes its check and has no container."""
+    del local_session_root
+    client = MagicMock()
+    client.containers.get.side_effect = docker.errors.NotFound("gone")
+    monkeypatch.setattr("diavlos.runtime.docker.docker.from_env", lambda: client)
+    monkeypatch.setattr(DockerRuntime, "check_service", AsyncMock(return_value=_status("docker")))
+    return client
 
 
 def _failure(step: Any = "runtime", cause: BaseException | None = None, **kwargs: Any) -> Exception:
@@ -299,7 +313,9 @@ async def test_unreachable_host(host: _Host) -> None:
 
 
 @pytest.mark.parametrize("step", ["preflight", "runtime"])
-@pytest.mark.parametrize("cause", [None, TransportError("exited", exit_code=1)])
+@pytest.mark.parametrize(
+    "cause", [TransportError("exited", exit_code=1), SessionSetupError("refused")], ids=repr
+)
 async def test_next_tool(host: _Host, step: str, cause: Exception | None) -> None:
     host.failures = {"tmux": _failure(step, cause)}
 
@@ -325,6 +341,8 @@ def _nested(cause: Exception) -> Exception:
         _failure(None),
         _failure("preflight", TransportError("ssh down")),
         _failure("runtime", _nested(TransportError("ssh down"))),
+        _failure("runtime", TimeoutError("no answer")),
+        _failure("runtime", ValueError("bad")),
         ValueError("bad"),
         DiavlosError("unknown"),
         TransportError("exited", exit_code=1),
@@ -714,6 +732,43 @@ async def test_next_tool_after_a_silent_failure(
         assert roots == [f"{session_root.SESSION_ROOT_PREFIX}{session.handle_id}"]
     finally:
         await session.terminate()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.ReadTimeout("read timed out"),
+        requests.exceptions.ConnectionError("connection aborted"),
+        paramiko.SSHException("session not active"),
+        EOFError(),
+    ],
+    ids=repr,
+)
+async def test_docker_daemon_lost_during_the_creation(
+    docker_host: MagicMock, error: Exception
+) -> None:
+    """The daemon can still finish the container, so nobody may say that nothing is left."""
+    docker_host.containers.run.side_effect = error
+
+    with pytest.raises(SessionSetupError) as caught:
+        await Diavlos(LocalTransport(), SessionFactory()).create_auto_session(
+            workspace="/w", **ISOLATED
+        )
+
+    assert not isinstance(caught.value, NoUsableToolError)
+    assert caught.value.failed_step == "runtime"
+    assert caught.value.__cause__ is error
+
+
+async def test_docker_daemon_refuses_the_container(docker_host: MagicMock) -> None:
+    docker_host.containers.run.side_effect = docker.errors.APIError("409", explanation="no space")
+
+    with pytest.raises(NoUsableToolError) as caught:
+        await Diavlos(LocalTransport(), SessionFactory()).create_auto_session(
+            workspace="/w", **ISOLATED
+        )
+
+    assert "no space" in dict(caught.value.tools)["docker"]
 
 
 async def test_missing_workspace_on_a_real_host(tmp_path: Path) -> None:

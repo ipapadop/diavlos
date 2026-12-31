@@ -204,6 +204,10 @@ failed.
 - **Blame the tool only for its own failure.** The next type is tried only after a failure in the
   `preflight` or `runtime` step whose rollback is complete. After any other failure, a second
   attempt could leave two sessions, or hide a mistake of the caller.
+- **Stop in case of doubt.** In the `runtime` step, only a `SessionSetupError` of the runtime, or a
+  command that exits with an error, says that the tool refused. After any other error, such as a lost
+  connection to the Docker daemon, the tool can still start the session after the rollback looked for
+  it. This rule holds for every type, so `automatic.py` knows no error of a backend.
 - **A class opts in itself.** An inherited `automatic` does not count. Otherwise, a registered
   subclass would take part although its author did not choose that.
 - **Nothing is remembered.** Each call checks the host again, so the same host and arguments give

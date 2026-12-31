@@ -271,6 +271,8 @@ async def _check_tools(
 def _allows_next_tool(error: SessionSetupError, *, workspace_in_mount: bool) -> bool:
     """Return whether a failed creation leaves nothing behind and is the fault of the tool.
 
+    In case of doubt, it is not.
+
     Args:
         error: The failure.
         workspace_in_mount: `True` if the workspace was not checked because of a mount, and can
@@ -281,6 +283,10 @@ def _allows_next_tool(error: SessionSetupError, *, workspace_in_mount: bool) -> 
     if workspace_in_mount and error.failed_step == "runtime":
         return False
     cause = error.__cause__
+    # A runtime says with a `SessionSetupError` that the tool refused. A command that exits says it
+    # too. After any other error, such as a lost connection, the tool may still start the session.
+    if cause is not None and not isinstance(cause, (SessionSetupError, TransportError)):
+        return False
     while cause is not None:
         # The host did not answer, so what the attempt did there is not known.
         if isinstance(cause, TransportError) and cause.exit_code is None:

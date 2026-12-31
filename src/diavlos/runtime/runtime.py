@@ -338,6 +338,12 @@ class Runtime(ABC):
 
         Returns:
             The locator naming the started runtime.
+
+        Raises:
+            SessionSetupError: If the tool refused to start the runtime. After a complete rollback,
+                automatic creation then tries the next type. It also does so after a
+                `TransportError` with an exit code. Any other exception stops it, because the
+                runtime may still start. Don't turn a lost connection into this error.
         """
 
     def activation_data(self) -> dict[str, Any]:
