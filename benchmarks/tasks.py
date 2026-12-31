@@ -8,6 +8,7 @@ no longer match it.
 
 import configparser
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -241,11 +242,15 @@ End the session when you are done."""
 
 
 def _same_shell(run: Run, steps: int) -> list[str]:
-    """Check that each step ran once, in order, and in one shell."""
+    """Check that all steps ran in order, and in one shell.
+
+    An agent can repeat a step, for example if it lost the output. That costs more, but is not wrong.
+    """
     audit = run.directory / "audit"
     lines = [line.split() for line in audit.read_text().splitlines()] if audit.exists() else []
     problems: list[str] = []
-    if [line[0] for line in lines] != [str(i + 1) for i in range(steps)]:
+    order = [step for step, _ in itertools.groupby(line[0] for line in lines)]
+    if order != [str(i + 1) for i in range(steps)]:
         problems.append("order of the steps")
     if len({line[1] for line in lines}) > 1:
         problems.append("same shell")
@@ -855,8 +860,9 @@ def _check_matrix(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
             problems.append(f"result of {name}")
     audit = run.project / "audit"
     events = [line.split()[0] for line in audit.read_text().splitlines()] if audit.exists() else []
-    if events != ["start"] * len(expected) + ["end"] * len(expected):
-        problems.append("one run of each, at the same time")
+    running = list(itertools.accumulate(1 if event == "start" else -1 for event in events))
+    if len(expected) not in running:
+        problems.append("all at the same time")
     return problems
 
 

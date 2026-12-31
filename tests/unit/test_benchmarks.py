@@ -132,6 +132,28 @@ def test_the_steps_of_state_lead_to_the_end(tmp_path: Path) -> None:
     assert (run.directory / "audit").read_text().count("\n") == len(codes)
 
 
+@pytest.mark.parametrize(
+    ("steps", "shells", "problems"),
+    [
+        ([1, 2, 3, 4, 5, 6, 7, 8], {1}, []),
+        ([1, 2, 2, 3, 4, 5, 6, 7, 8], {1}, []),
+        ([1, 3, 2, 4, 5, 6, 7, 8], {1}, ["order of the steps"]),
+        ([1, 2, 3, 4, 5, 6, 7, 8], {1, 2}, ["same shell"]),
+    ],
+)
+def test_a_repeated_step_is_not_wrong(
+    tmp_path: Path, steps: list[int], shells: set[int], problems: list[str]
+) -> None:
+    run = _run(tmp_path, "state")
+    expected = prepare(TASKS["state"], run, None).expected
+    order = sorted(shells)
+    lines = [f"{step} {order[i % len(order)]}" for i, step in enumerate(steps)]
+    (run.directory / "audit").write_text("\n".join(lines))
+
+    answer = f"{expected['codes']} {expected['final']}"
+    assert TASKS["state"].check(run, expected, answer) == problems
+
+
 def test_check_names_each_wrong_value(tmp_path: Path) -> None:
     run = _run(tmp_path, "job")
     expected = prepare(TASKS["job"], run, None).expected
@@ -402,9 +424,10 @@ def test_matrix_must_run_at_the_same_time(tmp_path: Path) -> None:
     )
     starts, ends = ([f"{kind} {name}" for name in expected] for kind in ("start", "end"))
     problems = []
-    for lines in (starts + ends, [*starts[:1], *ends[:1], *starts[1:], *ends[1:]]):
+    in_turn = [*starts[:1], *ends[:1], *starts[1:], *ends[1:]]
+    for lines in (starts + ends, in_turn, in_turn + starts + ends):
         (run.project / "audit").write_text("\n".join(lines))
         problems.append(TASKS["matrix"].check(run, expected, answer))
 
-    assert problems == [[], ["one run of each, at the same time"]]
+    assert problems == [[], ["all at the same time"], []]
     assert TASKS["matrix"].check(run, expected, "")[0] == "result of debug"
