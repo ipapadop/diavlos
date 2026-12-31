@@ -25,7 +25,7 @@ from diavlos.runtime.dtach import DtachPaths, DtachRuntime
 from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import SHELLS, active_record, dtach_feed, dtach_shell, registry_mock
+from tests.unit.fakes import SHELLS, active_record, dtach_feed, registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
@@ -80,7 +80,7 @@ async def test_run_cmd_is_verbatim(monkeypatch, tmp_path: Path, command: str) ->
     fifo = tmp_path / "a fifo"
     os.mkfifo(fifo)
     session = _dtach_session(LocalTransport())
-    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
+    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), str(tmp_path / "ended")))
 
     with subprocess.Popen(["tail", "-f", fifo], stdout=subprocess.PIPE) as reader:
         try:
@@ -96,7 +96,7 @@ async def test_run_cmd_without_reader(monkeypatch, tmp_path: Path) -> None:
     os.mkfifo(fifo)
     monkeypatch.setattr("diavlos.session.dtach_session.READER_POLLS", 1)
     session = _dtach_session(LocalTransport())
-    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
+    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), str(tmp_path / "ended")))
 
     with pytest.raises(SessionExecutionError, match="nothing reads its FIFO"):
         await session.run_cmd("true")
@@ -110,7 +110,7 @@ def test_write_never_waits_for_reader(monkeypatch, tmp_path: Path, shell: str, r
     os.mkfifo(fifo)
     monkeypatch.setattr("diavlos.session.dtach_session.READER_POLLS", 20 if reader == "late" else 1)
     session = _dtach_session(MagicMock(spec=Transport))
-    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), None))
+    monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), str(tmp_path / "ended")))
     # Longer than the FIFO holds, so that the write is under way when its reader ends.
     line = "x" * 100_000 if reader == "ends" else "line"
     held = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK) if reader == "ends" else None
@@ -136,10 +136,28 @@ def test_write_never_waits_for_reader(monkeypatch, tmp_path: Path, shell: str, r
             writer.kill()
 
 
+async def test_an_ended_shell_gets_no_line(monkeypatch, tmp_path: Path) -> None:
+    """The `tail` of macOS still reads then, and a line would end the dtach process."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    (tmp_path / "ended").touch()
+    session = _dtach_session(LocalTransport())
+    paths = DtachPaths("socket", str(fifo), str(tmp_path / "ended"))
+    monkeypatch.setattr(session, "paths", paths)
+    reader = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        with pytest.raises(SessionExecutionError, match="Session ended"):
+            await session.run_cmd("true")
+        with pytest.raises(BlockingIOError):
+            os.read(reader, 1)
+    finally:
+        os.close(reader)
+
+
 async def test_run_cmd_without_directory(monkeypatch, tmp_path: Path) -> None:
     """Any other failure isn't taken for an ended session."""
     session = _dtach_session(LocalTransport())
-    paths = DtachPaths("socket", str(tmp_path / "missing" / "fifo"), None)
+    paths = DtachPaths("socket", str(tmp_path / "missing" / "fifo"), str(tmp_path / "ended"))
     monkeypatch.setattr(session, "paths", paths)
 
     with pytest.raises(TransportError):
@@ -562,7 +580,8 @@ def test_start_command_tees_log() -> None:
     command = DtachStartCommand(
         "/tmp/s.sock", "/tmp/fifo", "/bin/sh", "/tmp/s.log", ended="/tmp/ended"
     )
-    inner = f"{dtach_feed('/tmp/fifo')} | {dtach_shell('/bin/sh', '/tmp')} 2>&1 | tee -a /tmp/s.log"
+    feed, shell = dtach_feed("/tmp/fifo"), "( trap : INT TERM; /bin/sh; : >| /tmp/ended )"
+    inner = f"trap : INT TERM; {feed} | {shell} 2>&1 | tee -a /tmp/s.log"
 
     assert command.render() == f"dtach -n /tmp/s.sock /bin/sh -c {shlex.quote(inner)}"
 

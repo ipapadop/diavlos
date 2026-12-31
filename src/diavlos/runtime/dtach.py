@@ -72,6 +72,9 @@ def interruptible(line: str) -> str:
 _ENDED_MARK = "ended"
 """The name of the file, beside the socket, that marks that the shell of the session has ended."""
 
+_OUTLIVE_SHELL = "trap : INT TERM"
+"""What keeps a shell alive on a signal that ends the shell of the session, which it waits for."""
+
 
 @dataclass(frozen=True, slots=True)
 class DtachPaths:
@@ -116,9 +119,10 @@ class DtachStartCommand(Command):
     def render(self) -> str:
         """Render the dtach command, with the FIFO piped into the shell.
 
-        The dtach process can outlive the shell, so the subshell around the shell marks its end. The
-        trap keeps a Ctrl+C on the terminal from ending the subshell before the mark, and doesn't
-        apply to the shell.
+        The dtach process can outlive the shell, so the subshell around the shell marks its end. A
+        Ctrl+C on the terminal, or a `kill 0` in a command, signals every process of the group. The
+        traps let the subshell live until the mark, and the outer shell too, because the terminal
+        closes with it. They don't apply to the shell of the session.
 
         Returns:
             The dtach shell command string.
@@ -126,8 +130,10 @@ class DtachStartCommand(Command):
         lines = f"echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {shlex.quote(self.fifo)}"
         shell = shlex.quote(self.shell)
         if self.ended is not None:
-            shell = f"( trap : INT; {shell}; : >| {shlex.quote(self.ended)} )"
+            shell = f"( {_OUTLIVE_SHELL}; {shell}; : >| {shlex.quote(self.ended)} )"
         inner_command = f"{{ {lines}; }} | {shell}"
+        if self.ended is not None:
+            inner_command = f"{_OUTLIVE_SHELL}; {inner_command}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
         return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
@@ -378,7 +384,20 @@ class DtachRuntime(Runtime):
         Returns:
             The session ID; empty if the dtach process is gone.
         """
-        processes = cls.own_processes_command(cls._process_pattern(cls.recorded_locator(data)))
+        return await cls._leaders(transport, cls._process_pattern(cls.recorded_locator(data)))
+
+    @classmethod
+    async def _leaders(cls, transport: Transport, pattern: str) -> list[int]:
+        """Return the child of each dtach process whose command line matches a pattern.
+
+        Args:
+            transport: The transport reaching the destination host.
+            pattern: The extended regular expression.
+
+        Returns:
+            The process IDs.
+        """
+        processes = cls.own_processes_command(pattern)
         output = await transport.run(
             f"{timeout_fallback(cls.timeout_executable)}"
             f"dtach_pids=$( {processes} ); dtach_rc=$?; "  # `$((` would start arithmetic
@@ -400,6 +419,9 @@ class DtachRuntime(Runtime):
         ended before that, it would go on with the next one. A background process of the shell
         ignores the signal.
 
+        Without that subshell, as in a session of an earlier version, the grandchild is a program of
+        the command, and the shell would run the rest of it. Nothing is signalled then either.
+
         Args:
             data: The session data from the registry record.
             transport: The transport reaching the destination host.
@@ -410,7 +432,8 @@ class DtachRuntime(Runtime):
         # Bit 1 is SIGINT.
         from_proc = 'grep -qs "^SigCgt:.*[2367abef]$" "/proc/$shell/status"'
         catches = catches_interrupt_command('"$shell"', with_proc=from_proc)
-        for leader in await cls._find_process_sessions(data, transport):
+        pattern = f"{cls._process_pattern(cls.recorded_locator(data))}.*>[|] .*/{_ENDED_MARK}"
+        for leader in await cls._leaders(transport, pattern):
             script = (
                 f"{timeout_fallback(cls.timeout_executable)}{cls._define_children()}\n"
                 f"for shell in $(dtach_children $(dtach_children {leader})); do\n"

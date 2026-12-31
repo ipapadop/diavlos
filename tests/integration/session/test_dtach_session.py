@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import contextlib
+import dataclasses
 import shlex
 import stat
 import uuid
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from diavlos import Diavlos
+from diavlos import Diavlos, JobStatus
 from diavlos.exceptions import (
     SessionCleanupError,
     SessionExecutionError,
@@ -16,7 +17,7 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.registry import SessionRecordState, SessionRegistry
-from diavlos.runtime.dtach import DtachRuntime
+from diavlos.runtime.dtach import DtachRuntime, DtachStartCommand
 from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session import DtachSession, SessionFactory
 from diavlos.session_root import session_root_path
@@ -357,3 +358,55 @@ async def test_interrupt(
     session = await _create(request, transport, isolated_registry, workspace, shell=shell)
 
     await support.check_interrupt(session, workspace, unwinds=shell == "/bin/bash")
+
+
+@pytest.mark.local
+@pytest.mark.parametrize("command", ["exit", "kill 0", "kill -INT 0", 'kill -9 "$$"'])
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/sh"])
+async def test_the_end_of_the_shell_ends_the_session(
+    request: pytest.FixtureRequest,
+    local_dtach_transport: Transport,
+    isolated_registry: SessionRegistry,
+    shell: str,
+    command: str,
+) -> None:
+    """A signal to the whole process group must not end what marks the end of the shell."""
+    transport = local_dtach_transport
+    workspace = await _workspace(request, transport)
+    session = await _create(request, transport, isolated_registry, workspace, shell=shell)
+    job = await session.start_job("sleep 60")
+    await waiting.wait_for_status(job, JobStatus.RUNNING)
+
+    await session.run_cmd(command)
+
+    async def ended() -> bool:
+        return await session.runtime_status() is RuntimeStatus.ABSENT
+
+    await waiting.wait_until(ended, description="the end of the session", timeout=10)
+    await session.terminate()
+
+
+@pytest.mark.local
+async def test_no_signal_without_the_subshell(
+    request: pytest.FixtureRequest,
+    local_dtach_transport: Transport,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a session of an earlier version, an interrupt would run the rest of the command."""
+    transport = local_dtach_transport
+    workspace = await _workspace(request, transport)
+    with monkeypatch.context() as patch:
+        render = DtachStartCommand.render
+        patch.setattr(
+            DtachStartCommand, "render", lambda self: render(dataclasses.replace(self, ended=None))
+        )
+        session = await _create(request, transport, isolated_registry, workspace)
+    program = "import time; print('up', flush=True); time.sleep(4)"
+    running = asyncio.create_task(session.exec_cmd(f'python3 -c "{program}"; echo $?'))
+    await asyncio.sleep(1.5)
+
+    with pytest.raises(SessionTimeoutError, match="still busy"):
+        await session.interrupt(timeout=1)
+
+    assert (await running).stdout == "up\n0\n"
