@@ -229,6 +229,7 @@ instructions that the agent always loads instead. `diavlos-cli --help` prints th
 | [Architecture][architecture] | Components, design rules, and code map |
 | [Custom backends][custom-backends] | How to add a session type |
 | [Integration testing][integration-testing] | Tests against real hosts and daemons |
+| [Releasing][releasing] | The steps for an agent that prepares a release |
 | [Changelog][changelog] | Changes in each version |
 
 ## Contributing
@@ -269,6 +270,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 [examples]: https://github.com/ipapadop/diavlos/blob/main/examples/README.md
 [forwards]: https://github.com/ipapadop/diavlos/blob/main/docs/forwards.md
 [integration-testing]: https://github.com/ipapadop/diavlos/blob/main/docs/integration-testing.md
+[releasing]: https://github.com/ipapadop/diavlos/blob/main/docs/releasing.md
 [license]: https://github.com/ipapadop/diavlos/blob/main/LICENSE
 [registry]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md
 [registry-persistence]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md#persistence

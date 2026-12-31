@@ -12,7 +12,6 @@ def test_publishable_project_metadata() -> None:
 
     project = document["project"]
     assert project["name"] == "diavlos"
-    assert project["version"] == "0.1.0"
     assert project["requires-python"] == ">=3.11"
     assert project["readme"] == "README.md"
     assert project["license"] == "Apache-2.0"
@@ -42,3 +41,17 @@ def test_publishable_project_metadata() -> None:
 def test_metadata_files_exist() -> None:
     assert (ROOT / "README.md").stat().st_size > 0
     assert (ROOT / "LICENSE").stat().st_size > 0
+
+
+def test_version_is_the_same_everywhere() -> None:
+    """`tests/unit/test_skill.py` compares the manifests for agents."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+
+    assert [each["version"] for each in packages if each["name"] == "diavlos"] == [version]
+    assert f"**Status:** version {version}." in (ROOT / "README.md").read_text()
+    assert f"The current version is {version}." in (ROOT / "SECURITY.md").read_text()
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    assert re.findall(r"^## \[(\d.*?)\]", changelog, re.MULTILINE)[0] == version
+    assert f"/compare/v{version}...HEAD" in changelog
+    assert f"/releases/tag/v{version}" in changelog

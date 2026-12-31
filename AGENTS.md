@@ -27,6 +27,7 @@ component:
 | Anything that affects trust or exposure | [Security policy](SECURITY.md) |
 | The skill for agents, or its manifests | [Agent skill](docs/agent-skill.md) |
 | Integration tests | [Integration testing](docs/integration-testing.md) |
+| The version, or a release | [Releasing](docs/releasing.md) |
 
 ## Design rules
 
