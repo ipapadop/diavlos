@@ -1172,11 +1172,14 @@ def test_status_shows_the_jobs_and_forwards(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _add(file.read(), "h", host="box")
-    session.forwards = session.reverse_forwards = []
+    session.forwards = [ResolvedForward(ForwardSpec(remote_port=80), 8080)]
+    session.reverse_forwards = []
     session.list_jobs.return_value = [_job()]
     printed = (
         "handle: h\nname: diavlos-h\ntype: tmux\nhost: box\nstatus: active\n"
         f"JOB{' ' * 31}STATUS     COMMAND\n{'a' * 32}  running    make\n"
+        f"TYPE     OPEN  LOCAL{' ' * 18}REMOTE\n"
+        f"forward  no    127.0.0.1:8080{' ' * 9}127.0.0.1:80\n"
     )
 
     assert _run(file, "status", "h") == 0
@@ -1185,46 +1188,70 @@ def test_status_shows_the_jobs_and_forwards(
     assert _run(file, "status", "--json", "h") == 0
     report = json.loads(capsys.readouterr().out)
     assert report["jobs"] == [{"id": "a" * 32, "status": "running", "command": "make"}]
-    assert report["forwards"] == []
-
-    assert _run(file, "status") == 0
-    assert capsys.readouterr().out == printed
+    assert [row["local_port"] for row in report["forwards"]] == [8080]
 
 
 def test_status_of_all_sessions(
-    file: cli.RegistryFile,
-    session: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """One session can't hide the others, and one with forwards isn't opened, or it restores."""
+    """It opens only what it can't change, and no session hides the others or its own name."""
     assert _run(file, "status") == 0
     assert capsys.readouterr().out == ""
-    _add(file.read(), "ok")
-    _add(file.read(), "busy")
-    _add(file.read(), "forwards")
-    file.read().update_session_data("forwards", {"forwards": [{"any": 1}]})
-    monkeypatch.setattr(Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.ACTIVE))
+    registry = file.read()
+    for handle_id in ("ok", "broken", "forwards", "gone"):
+        _add(registry, handle_id)
+    _add(registry, "down", host="box")
+    _add(registry, "new", state=SessionRecordState.CREATING)
+    registry.update_session_data("forwards", {"forwards": [{"any": 1}]})
+
+    async def session_status(_: Diavlos, handle_id: str) -> cli.SessionStatus:
+        if handle_id == "down":
+            msg = "no route"
+            raise TransportError(msg)
+        special = {"gone": cli.SessionStatus.VANISHED, "new": cli.SessionStatus.INCOMPLETE}
+        return special.get(handle_id, cli.SessionStatus.ACTIVE)
+
+    session = _session_mock()
     session.forwards = session.reverse_forwards = []
-    session.list_jobs.return_value = []
-    opened = AsyncMock(
-        side_effect=[contextlib.nullcontext(session), cli.SessionStateError("busy now")]
-    )
-    monkeypatch.setattr(cli, "open_jobs", opened)
+    session.list_jobs.return_value = [_job()]
+    ended = MagicMock(spec=cli.EndedSession)
+    ended.list_jobs.return_value = [_job(JobStatus.FINISHED)]
+    opened: list[str] = []
+
+    async def get_session(_: Diavlos, handle_id: str) -> MagicMock:
+        opened.append(handle_id)
+        if handle_id == "broken":
+            msg = "bad record"
+            raise cli.SessionStateError(msg)
+        return session
+
+    monkeypatch.setattr(Diavlos, "session_status", session_status)
+    monkeypatch.setattr(Diavlos, "get_session", get_session)
+    monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=ended))
+    # The lock file must not be opened for several sessions, because closing it drops all locks.
+    monkeypatch.setattr(cli.RegistryFile, "session", MagicMock(side_effect=AssertionError))
 
     assert _run(file, "status", "--json") == 0
 
-    ok, busy, forwards = json.loads(capsys.readouterr().out)
-    assert (ok["jobs"], ok["status"]) == ([], "active")
-    assert busy == {"handle_id": "busy", "error": "busy now"}
-    assert (forwards["jobs"], forwards["forwards"], forwards["status"]) == (None, None, "active")
-    assert opened.await_count == 2
+    rows = {row["handle_id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert sorted(opened) == ["broken", "ok"]
+    assert {key: (row["status"], row["error"]) for key, row in rows.items()} == {
+        "ok": ("active", None),
+        "broken": ("active", "bad record"),
+        "forwards": ("active", None),
+        "gone": ("vanished", None),
+        "down": ("unreachable", "no route"),
+        "new": ("incomplete", None),
+    }
+    assert {key for key, row in rows.items() if row["jobs"]} == {"ok", "gone"}
 
-    opened.side_effect = [contextlib.nullcontext(session), cli.SessionStateError("busy now")]
     assert _run(file, "status") == 0
-    out = capsys.readouterr().out
-    assert "\n\nhandle: busy\nerror: busy now\n\n" in out
-    assert out.endswith("jobs and forwards: run diavlos-cli status forwards\n")
+
+    printed = {text.split()[1]: text for text in capsys.readouterr().out.split("\n\n")}
+    assert "jobs and forwards: run diavlos-cli status forwards" in printed["forwards"]
+    assert "name: diavlos-down\n" in printed["down"]
+    assert "host: box\nstatus: unreachable\nerror: no route" in printed["down"]
+    assert printed["new"].endswith("status: incomplete\n")
 
 
 def test_status_of_a_session_that_ended(

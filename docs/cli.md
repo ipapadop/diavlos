@@ -29,7 +29,7 @@ go before `COMMAND`:
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
 | `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
 | `list` | | `--json` | Lists the sessions with their name, status, time of creation, and [label](#labels). `--json` prints JSON |
-| `status` | `[HANDLE]` | `--json` | Shows a session with its [jobs](#jobs) and [forwards](#port-forwards). Without `HANDLE`, it shows all sessions, but for one that has mounts or forwards, only that it exists, because opening it would restore them. `--json` prints JSON |
+| `status` | `[HANDLE]` | `--json` | Shows a session with its [jobs](#jobs) and [forwards](#port-forwards). Without `HANDLE`, it shows all sessions, but leaves out the jobs and forwards of a running session that has mounts or forwards, because opening it would restore them. `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
 | `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation. See [Reading session output](sessions.md#reading-session-output) |
@@ -204,8 +204,9 @@ command does nothing.
 `wait` and `logs` do not change the job, so you can run them again. For a cancelled or lost job,
 `wait` fails, and `logs` still prints the output. See [Durable jobs](sessions.md#durable-jobs).
 
-If a tmux or dtach session has ended by itself, `status`, `jobs`, `logs`, `wait`, `cancel`, and `remove-job`
-still work until you release the session with `terminate` or `reconcile`. Before you do, see [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
+If a tmux or dtach session has ended by itself, `status`, `jobs`, `logs`, `wait`, `cancel`, and
+`remove-job` still work until you release the session with `terminate` or `reconcile`. Before you
+do, see [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
 
 ### File copies
 
