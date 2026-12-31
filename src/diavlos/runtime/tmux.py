@@ -330,15 +330,13 @@ class TmuxRuntime(Runtime):
                 self.session_name, self.workspace, self.executable, owner=handle_id
             )
         )
-        # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane. Its option
-        # for another variable needs tmux 3.2.
+        # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
+        pane_format = "#{pane_pid} TMUX=*,#{pid},#{session_id}"
         pane = self.targeted_command(
-            *(self.session_name, "display-message", "-p", "#{pane_pid} #{pid},#{session_id}"),
-            owner=handle_id,
-            pane=True,
+            *(self.session_name, "display-message", "-p", pane_format), owner=handle_id, pane=True
         )
         self._terminal = await Terminal.see(
-            self.transport, f"{{ {pane}; }} | tr -d '$'", self.pgrep_executable, "TMUX"
+            self.transport, f"{{ {pane}; }} | tr -d '$'", self.pgrep_executable
         )
         return self.session_name
 

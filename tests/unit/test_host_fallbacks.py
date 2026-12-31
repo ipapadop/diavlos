@@ -213,7 +213,7 @@ async def test_unreadable_start_is_not_another_session(monkeypatch: pytest.Monke
     with subprocess.Popen(["sleep", "30"], start_new_session=True) as process:
         try:
             recorded = await ProcessSessions.seen_now(LocalTransport(), [process.pid])
-            assert await recorded.still_running(LocalTransport(), "pgrep") == [process.pid]
+            assert await recorded.still_running(LocalTransport(), "pgrep") == ([process.pid], [])
 
             unreadable = "{ no warnings; *start = sub { return undef } }\n"
             monkeypatch.setattr(
@@ -221,6 +221,11 @@ async def test_unreadable_start_is_not_another_session(monkeypatch: pytest.Monke
             )
             with pytest.raises(TransportError, match="recorded one"):
                 await recorded.still_running(LocalTransport(), "pgrep")
+            # A first release looks for a mark, and leaves what it can't tell.
+            assert await recorded.still_running(LocalTransport(), "pgrep", mark="^A=b$") == (
+                [],
+                [process.pid],
+            )
         finally:
             process.kill()
 

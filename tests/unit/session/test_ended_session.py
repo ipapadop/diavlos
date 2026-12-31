@@ -74,11 +74,9 @@ async def test_a_release_names_the_jobs_it_cannot_find(caplog: pytest.LogCapture
     transport = MagicMock(spec=Transport)
     transport.run.return_value = f"unknown {job}\nunknown $(reboot)\nsession 11\nsession 11\n"
 
-    found = await TmuxSession._find_job_sessions("h", tmux_data("h"), transport, [])
+    found = await TmuxSession._find_job_sessions(tmux_data("h"), transport)
 
     assert found == [11]
     assert [record.getMessage() for record in caplog.records] == [
         f"Session 'h': can't tell whether these jobs still run: {job}"
     ]
-    assert await TmuxSession._find_job_sessions("h", tmux_data("h"), transport, [11]) == []
-    transport.run.assert_awaited_once()

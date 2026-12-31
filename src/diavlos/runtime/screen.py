@@ -24,7 +24,7 @@ from diavlos.session_root import SCREEN_DIRECTORY, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
-from .process_sessions import SESSION_VARIABLE, Terminal
+from .process_sessions import with_session_variable
 from .runtime import Runtime, RuntimeStatus
 
 STOP_TIMEOUT_SECONDS = 2
@@ -151,8 +151,7 @@ class ScreenStartCommand(Command):
             self.shell,
             executable=self.executable,
         )
-        if self.owner is not None:
-            start = f"{SESSION_VARIABLE}={shlex.quote(self.owner)} {start}"
+        start = with_session_variable(start, self.owner)
         return f"cd -- {shlex.quote(self.workspace)} 2>/dev/null || cd; {start}"
 
 
@@ -342,11 +341,7 @@ class ScreenRuntime(Runtime):
             )
         )
         windows = self._windows_command(screen_dir)
-        self._terminal = await Terminal.see(
-            self.transport,
-            f"terminal_id=$( {windows} ) && echo $terminal_id {shlex.quote(handle_id)}",
-            self.pgrep_executable,
-        )
+        await self._see_terminal(windows, handle_id)
         return self.session_name
 
     @classmethod

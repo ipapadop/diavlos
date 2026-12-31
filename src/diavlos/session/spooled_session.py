@@ -3,7 +3,7 @@
 
 import logging
 from abc import abstractmethod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -130,29 +130,23 @@ class SpooledSession(Session):
         return _EndedJobHost(transport, recorded_session_root(data, data["handle_id"]))
 
     @classmethod
-    async def _find_job_sessions(
-        cls, handle_id: str, data: dict[str, Any], transport: Transport, known: Sequence[int]
-    ) -> list[int]:
+    async def _find_job_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
         """Return the POSIX sessions in which jobs still run; see `Session._find_job_sessions()`.
 
-        The shell starts its jobs in its own POSIX session. If that one is known, nothing is looked
-        up.
+        The shell starts its jobs in its own POSIX session.
 
         Args:
-            handle_id: The handle of the session.
             data: The session data from the registry record.
             transport: The transport reaching the session host.
-            known: The IDs of the POSIX sessions that were already found.
 
         Returns:
-            The session IDs that aren't in `known`.
+            The session IDs.
 
         Raises:
             SessionSetupError: If the record doesn't name a valid session root.
             TransportError: If the jobs can't be inspected.
         """
-        if known:
-            return []
+        handle_id = data["handle_id"]
         root = recorded_session_root(data, handle_id)
         output = await transport.run(sessions_command(root / JOBS_DIRECTORY))
         found = [line.partition(" ")[::2] for line in output.splitlines()]
