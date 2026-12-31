@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for the check of the shell tools of a host, on a real shell with fake programs."""
 
+import os
 import shutil
+import signal
+import time
+from collections.abc import Generator
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -49,7 +54,7 @@ async def check(*runtimes: type[Runtime]) -> dict[str, ToolStatus]:
 
 async def test_every_tool_is_usable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # macOS has no `timeout`, which screen needs.
-    program = fake_program(tmp_path, "fake-timeout", 'shift; exec "$@"')
+    program = fake_program(tmp_path, "fake-timeout", 'shift 2; exec "$@"')
     monkeypatch.setattr(ScreenRuntime, "timeout_executable", program)
 
     tools = await check(*SHELL_TOOLS)
@@ -136,11 +141,109 @@ async def test_hanging_tool_does_not_affect_others(
     assert tools["dtach"].usable
 
 
+@pytest.fixture
+def child_pid_file(tmp_path: Path) -> Generator[Path]:
+    """Name a file for the ID of a child that a fake tool starts, and end that child."""
+    pid_file = tmp_path / "child"
+    yield pid_file
+    if pid_file.exists():
+        with suppress(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+async def test_a_child_that_keeps_the_output_is_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_pid_file: Path
+) -> None:
+    fake_program(tmp_path, "tmux", f"sleep 20 &\necho $! > '{child_pid_file}'\necho 'tmux 3.6'")
+    monkeypatch.setattr(tool_check, "TOOL_SECONDS", 1)
+    started = time.monotonic()
+
+    tools = await check(TmuxRuntime, DtachRuntime)
+
+    assert time.monotonic() - started < 10
+    os.kill(int(child_pid_file.read_text()), 0)  # the child still runs
+    assert (tools["tmux"].usable, tools["tmux"].version) == (True, "3.6")
+    assert tools["dtach"].usable
+
+
+@pytest.mark.skipif(shutil.which("timeout") is None, reason="the replacement only sends SIGTERM")
+async def test_a_tool_that_ignores_sigterm_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_pid_file: Path
+) -> None:
+    fake_program(tmp_path, "tmux", f"trap '' TERM\nsleep 20 &\necho $! > '{child_pid_file}'\nwait")
+    monkeypatch.setattr(tool_check, "TOOL_SECONDS", 1)
+    started = time.monotonic()
+
+    tools = await check(TmuxRuntime, DtachRuntime)
+
+    assert time.monotonic() - started < 10
+    assert tools["tmux"].reason == "did not answer within 1 seconds"
+    assert tools["dtach"].usable
+
+
+@pytest.mark.parametrize("status", [124, 137, 143])
+async def test_statuses_of_a_time_limit(tmp_path: Path, status: int) -> None:
+    fake_program(tmp_path, "tmux", f"exit {status}")
+
+    tool = (await check(TmuxRuntime))["tmux"]
+
+    assert tool.reason == "did not answer within 5 seconds"
+
+
+@pytest.mark.parametrize("runtime", SHELL_TOOLS)
+def test_missing_process_information(runtime: type[Runtime]) -> None:
+    status = runtime.read_check("missing process information\n")
+
+    assert (status.usable, status.reason) == (False, "needs process information")
+
+
+@pytest.mark.parametrize("runtime", [ScreenRuntime, DtachRuntime])
+def test_missing_bash(runtime: type[Runtime]) -> None:
+    command = runtime.check_command()
+    assert command is not None
+    assert "missing /bin/bash" in command
+
+    status = runtime.read_check("missing /bin/bash\n")
+
+    assert (status.usable, status.reason) == (False, "needs /bin/bash")
+
+
+def test_screen_that_is_too_old() -> None:
+    status = ScreenRuntime.read_check("Screen version 3.09.15 (GNU) 2-Jan-03\n")
+
+    assert (status.usable, status.version, status.reason) == (
+        False,
+        "3.09.15",
+        "needs 4.0 or later",
+    )
+
+
+async def test_a_workspace_check_that_runs_out_of_time_says_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = fake_program(tmp_path, "expired-timeout", "exit 137")
+    monkeypatch.setattr(Runtime, "timeout_executable", program)
+
+    checked = await check_host(LocalTransport(), [], workspace=str(tmp_path))
+
+    assert checked.workspace_ok is False
+
+
+async def test_workspace_without_timeout_is_checked_without_a_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Runtime, "timeout_executable", "/nonexistent/timeout")
+
+    checked = await check_host(LocalTransport(), [], workspace=str(tmp_path))
+
+    assert checked.workspace_ok is True
+
+
 def host_without_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Leave only `sh` on `PATH`, so that the host has no `timeout`."""
     bin_directory = tmp_path / "bin"
     bin_directory.mkdir()
-    for name in ("sh", "base64", "find", "sleep"):
+    for name in ("sh", "base64", "find", "sed", "sleep"):
         program = shutil.which(name)
         assert program is not None
         (bin_directory / name).symlink_to(program)
