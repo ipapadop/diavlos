@@ -3,6 +3,7 @@
 
 import contextlib
 import shlex
+import sys
 import uuid
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock
 import docker
 import pytest
 
-from diavlos import Diavlos
+from diavlos import Diavlos, JobStatus, SessionStatus
 from diavlos.exceptions import SessionCleanupError, TransportError
 from diavlos.mount import MountSpec
 from diavlos.registry import SessionRegistry
@@ -75,6 +76,8 @@ async def _start(
     transport: Transport,
     registry: SessionRegistry,
     line: str,
+    *,
+    exact: bool = True,
 ) -> tuple[Session, _Child]:
     host = transport.host if isinstance(transport, SSHTransport) else None
     name = {"session_name": f"diavlos-{uuid.uuid4().hex}"} if kind is SessionType.TMUX else {}
@@ -90,7 +93,8 @@ async def _start(
 
     support.add_finalizer(request, cleanup)
     await session.run_cmd(line.format(child.command))
-    await waiting.wait_until(child.started, description="the child process to start")
+    started = child.started if exact else child.runs
+    await waiting.wait_until(started, description="the child process to start")
     return session, child
 
 
@@ -261,8 +265,9 @@ async def test_the_commands_work_with_busybox(
         assert run(f"pgrep -s {session_id}")
 
         seen = await ProcessSessions.seen_now(transport, [session_id])
-        assert await seen.still_running(transport, "pgrep") == [session_id]
-        assert await seen._replace(seen_at=1).still_running(transport, "pgrep") == []
+        assert await seen.still_running(transport, "pgrep") == ([session_id], [])
+        younger = seen._replace(seen_at=1)
+        assert await younger.still_running(transport, "pgrep") == ([], [session_id])
 
         await DtachRuntime.kill_process_sessions(transport, [session_id], 1)
 
@@ -316,3 +321,100 @@ async def test_busy_mount_is_released(
 
     assert not await child.runs()
     assert not Path(target).exists()
+
+
+async def _end_shell(diavlos: Diavlos, session: Session) -> None:
+    """Kill the shell of a session, as a crash does."""
+    await session.run_cmd('kill -9 "$$"')
+
+    async def vanished() -> bool:
+        return await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+
+    await waiting.wait_until(vanished, description="the end of the session")
+
+
+@pytest.mark.parametrize("release", ["terminate", "reconcile", "keep"])
+@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
+async def test_job_of_an_ended_session(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    release: str,
+) -> None:
+    """The files of a job that runs lead to the processes of the terminal."""
+    transport = request.getfixturevalue(transport_fixture)
+    session, child = await _start(request, kind, transport, isolated_registry, NOHUP)
+    host = transport.host if isinstance(transport, SSHTransport) else None
+    diavlos = Diavlos(transport, SessionFactory(), isolated_registry, host=host)
+    job = await session.start_job("exec sleep 600")
+    await waiting.wait_for_status(job, JobStatus.RUNNING)
+    await _end_shell(diavlos, session)
+    assert await child.runs()
+
+    if release == "reconcile":
+        assert (await diavlos.reconcile()).released == [session.handle_id]
+    else:
+        await diavlos.terminate_session(session.handle_id, kill_children=release == "terminate")
+
+    assert await child.runs() == (release == "keep")
+    assert isolated_registry.get_session(session.handle_id) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "transport_fixture"), [backend for backend in BACKENDS if "local" in str(backend.id)]
+)
+async def test_leftover_of_an_ended_session(
+    request: pytest.FixtureRequest,
+    kind: SessionType,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """Without a job, only the environment of a process leads to it."""
+    transport = request.getfixturevalue(transport_fixture)
+    diavlos = Diavlos(transport, SessionFactory(), isolated_registry)
+    # Python, because macOS hides the environment of the programs that it includes.
+    python = f"{sys.executable} -c 'import time; time.sleep(600)' {{}} >/dev/null 2>&1 &"
+    session, child = await _start(
+        request, kind, transport, isolated_registry, f"nohup {python}", exact=False
+    )
+    await _end_shell(diavlos, session)
+    assert await child.runs()
+
+    await diavlos.terminate_session(session.handle_id)
+
+    assert not await child.runs()
+
+
+@pytest.mark.local
+@pytest.mark.tmux
+async def test_job_of_an_ended_window(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """The window that still runs doesn't lead to the job, and must not hide it."""
+    session, child = await _start(
+        request, SessionType.TMUX, local_tmux_transport, isolated_registry, NOHUP
+    )
+    # As if the host hid the environment, so that only the files of the job lead to the terminal.
+    record = isolated_registry.get_session(session.handle_id)
+    assert record is not None
+    terminal = record["data"]["terminal"] | {"seen_at": 1, "mark": "TMUX=*,0,0"}
+    isolated_registry.update_session_data(session.handle_id, {"terminal": terminal})
+    job = await session.start_job("exec sleep 600")
+    await waiting.wait_for_status(job, JobStatus.RUNNING)
+    target = shlex.quote(f"={session.runtime_data()['session_name']}:")
+    await local_tmux_transport.run(f"tmux new-window -d -t {target}")
+    await session.run_cmd('kill -9 "$$"')
+
+    async def ended() -> bool:
+        panes = await local_tmux_transport.run(f"tmux list-panes -s -t {target}")
+        return len(panes.splitlines()) == 1
+
+    await waiting.wait_until(ended, description="the end of the first window")
+    assert await child.runs()
+
+    await session.terminate()
+
+    assert not await child.runs()

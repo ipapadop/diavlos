@@ -173,7 +173,7 @@ async def test_terminate_records_pending_first(
         rendered = command.render() if isinstance(command, Command) else command
         if "__DIAVLOS_TMUX_PRESENT__" in rendered:
             return "__DIAVLOS_TMUX_PRESENT__"
-        if "list-panes" in rendered:
+        if "list-panes" in rendered or "/jobs/*" in rendered:
             return ""
         assert rendered == TmuxRuntime.targeted_command(
             "test-session", "kill-session", owner="test-handle"

@@ -162,9 +162,9 @@ def test_screen_command_scopes_to_screendir() -> None:
 
 def test_start_fails_without_the_workspace() -> None:
     """The shell never starts elsewhere when the workspace can't be entered."""
-    command = ScreenStartCommand("/r/screen", "s", "/a b").render()
+    command = ScreenStartCommand("/r/screen", "s", "/a b", owner="h").render()
 
-    assert command.startswith("cd -- '/a b' && ")
+    assert command.startswith("cd -- '/a b' && DIAVLOS_SESSION=h SCREENDIR=/r/screen screen ")
     assert "|| cd" not in command
 
 
@@ -225,7 +225,7 @@ async def test_find_process_sessions_reads_the_window_shells(mock_transport: Mag
 
     assert sessions == [4242, 5151]
     command = mock_transport.run.call_args.args[0]
-    assert "/tmp/diavlos-session-test-handle/screen/*.test-session" in command
+    assert "/tmp/diavlos-session-test-handle/screen/*; do" in command
     assert "pgrep" in command
     assert "-P" in command
 

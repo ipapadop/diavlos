@@ -35,6 +35,8 @@ from diavlos.session_root import session_root_path, validate_session_root_parent
 from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
+from .process_sessions import SESSION_VARIABLE, TERMINAL_FIELD, ProcessSessions, Terminal
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,6 +135,7 @@ class Runtime(ABC):
         """
         self.transport = transport
         self.registry = registry
+        self._terminal: Terminal | None = None
         self.session_root_parent = (
             None
             if session_root_parent is None
@@ -303,9 +306,12 @@ class Runtime(ABC):
         Returns:
             The session-data fields marking the runtime owned.
         """
-        return self.activation_data() | {
+        payload = self.activation_data() | {
             "runtime": OwnedResource(locator, ResourceState.OWNED).to_dict(self.locator_key)
         }
+        if self._terminal is not None:
+            payload[TERMINAL_FIELD] = self._terminal.to_dict()
+        return payload
 
     @abstractmethod
     def plan(self, handle_id: str) -> dict[str, Any]:
@@ -701,6 +707,67 @@ class Runtime(ABC):
             The session IDs.
         """
         return []
+
+    async def _see_terminal(self, shells: str, handle_id: str) -> None:
+        """Remember the terminal of a runtime that was started with `with_session_variable()`.
+
+        Args:
+            shells: The shell command that prints the process ID of each shell.
+            handle_id: The handle of the session.
+
+        Raises:
+            TransportError: If the host can't be reached.
+        """
+        mark = shlex.quote(f"{SESSION_VARIABLE}={handle_id}")
+        lookup = f"terminal_ids=$( {shells} ) && echo $terminal_ids {mark}"
+        self._terminal = await Terminal.see(self.transport, lookup, self.pgrep_executable)
+
+    @classmethod
+    async def left_process_sessions(
+        cls,
+        data: dict[str, Any],
+        transport: Transport,
+        recorded: ProcessSessions,
+        known: Sequence[int],
+    ) -> list[int]:
+        """Return the recorded POSIX sessions in which a process is left.
+
+        It needs no running runtime, unlike `process_sessions`. A session that may be another one
+        with the same ID is left alone and logged.
+
+        Args:
+            data: The session data from the registry record, which can name the terminal.
+            transport: The transport reaching the destination host.
+            recorded: The sessions that an earlier release recorded.
+            known: The session IDs that were already found.
+
+        Returns:
+            The session IDs that aren't in `known`.
+
+        Raises:
+            SessionSetupError: If the recorded terminal is malformed.
+            TransportError: If the processes can't be looked up.
+        """
+        looks = [(recorded, "")]
+        if (raw := data.get(TERMINAL_FIELD)) is not None:
+            terminal = Terminal.from_record(raw)
+            looks.append((terminal.seen, terminal.pattern))
+        found: list[int] = []
+        doubtful: list[int] = []
+        for seen, mark in looks:
+            ids = tuple(sid for sid in seen.ids if sid not in known and sid not in found)
+            if ids:
+                same, other = await seen._replace(ids=ids).still_running(
+                    transport, cls.pgrep_executable, mark=mark
+                )
+                found += same
+                doubtful += other
+        if left := sorted(set(doubtful).difference(found)):
+            logger.warning(
+                "Left the processes in sessions %s running: they may not be the recorded ones",
+                ", ".join(map(str, left)),
+            )
+        return found
 
     @classmethod
     async def kill_process_sessions(

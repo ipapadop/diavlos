@@ -567,10 +567,9 @@ if ended is not None:
 It returns an `EndedSession`, which has only `get_job()` and `list_jobs()`. It returns `None` if the
 session still runs, and for a Docker session, whose jobs end with the container.
 
-**Caution:** Cancel a job that still runs before you release such a session. `terminate_session()`
-and `reconcile()` delete the files that `cancel()` needs. In tmux, they can no longer find the
-processes of the job, which then keep running. In dtach, they usually still find and end them,
-because a running job keeps the dtach process.
+**Caution:** `terminate_session()` and `reconcile()` end a job that still runs, and delete its files.
+To keep it running, use `terminate_session(kill_children=False)`. After that, Diavlos cannot find the
+job any more.
 
 ## Finding a session again
 
@@ -768,6 +767,23 @@ process that was started with `nohup`. `terminate()` kills these processes too:
 
 `terminate()` cannot find a process that started a session of its own, for example with `setsid`.
 That process keeps running.
+
+If the shell of the session has already ended, a release must first prove that the processes left in
+its terminal belong to the session. One of these is sufficient for all of them:
+
+- A job of the session still runs in the terminal.
+- A process in the terminal has the environment of the session. In a dtach or screen session, the
+  variable `DIAVLOS_SESSION` holds the handle. In a tmux session, tmux sets `TMUX`.
+
+Without proof, Diavlos leaves the processes running and logs a warning. This occurs in these cases:
+
+- On macOS, the system hides the environment of the programs that it includes, such as `/bin/bash`.
+- A program was started with an empty environment, for example with `env -i`.
+
+If the session is from an earlier version, or its host had no `pgrep` when it was created, only a job
+that runs leads to the processes. Diavlos then gives no warning about other processes. The same
+applies to the processes in a tmux pane other than the first, and in a screen window that was opened
+later.
 
 ### Leave the processes running
 

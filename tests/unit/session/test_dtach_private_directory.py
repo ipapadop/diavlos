@@ -238,7 +238,11 @@ async def test_start_command_paths() -> None:
     directory = f"{ROOT}-{session.handle_id}/dtach"
     assert (
         DtachStartCommand(
-            f"{directory}/socket", f"{directory}/fifo", "/bin/bash", ended=f"{directory}/ended"
+            f"{directory}/socket",
+            f"{directory}/fifo",
+            "/bin/bash",
+            ended=f"{directory}/ended",
+            owner=session.handle_id,
         ).render()
         in transport.commands
     )

@@ -106,9 +106,10 @@ async def test_missing_workspace_fails(
     transport: Transport = request.getfixturevalue(transport_fixture)
     diavlos = _diavlos(transport, isolated_registry)
 
-    with pytest.raises(SessionSetupError):
+    with pytest.raises(SessionSetupError) as caught:
         await _create(request, diavlos, str(tmp_path / "absent"))
 
+    assert (caught.value.failed_step, caught.value.cleanup_error) == ("runtime", None)
     assert isolated_registry.list_sessions(include_incomplete=True) == []
 
 

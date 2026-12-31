@@ -2,7 +2,7 @@
 """Jobs that a session left, read from the files on a real host."""
 
 from pathlib import Path, PurePosixPath
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -16,6 +16,7 @@ from diavlos import (
 )
 from diavlos.session import DtachSession, ScreenSession, SpooledSession, TmuxSession
 from diavlos.session.job_files import JobPaths, write_job_command
+from diavlos.transport import Transport
 from tests.unit.fakes import registry_mock, tmux_data
 
 FINISHED, NEVER_STARTED, UNKNOWN = "a" * 32, "b" * 32, "c" * 32
@@ -65,3 +66,17 @@ async def test_an_ended_session_starts_no_job() -> None:
     assert host is not None
     with pytest.raises(SessionExecutionError, match="Session ended before it took job"):
         await host.launch(JobPaths(host.parent / FINISHED, host.root))
+
+
+async def test_a_release_names_the_jobs_it_cannot_find(caplog: pytest.LogCaptureFixture) -> None:
+    """Only a warning, so that a damaged file can't keep a session forever."""
+    job = "a" * 32
+    transport = MagicMock(spec=Transport)
+    transport.run.return_value = f"unknown {job}\nunknown $(reboot)\nsession 11\nsession 11\n"
+
+    found = await TmuxSession._find_job_sessions(tmux_data("h"), transport)
+
+    assert found == [11]
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Session 'h': can't tell whether these jobs still run: {job}"
+    ]

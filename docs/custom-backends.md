@@ -146,6 +146,10 @@ collects the exit code and the output through files in the session root. The com
 shell of the session, so a command such as `exit 3` ends the session. `SpooledSession` also supplies
 [durable jobs](sessions.md#durable-jobs).
 
+**Caution:** Start the shell of a `SpooledSession` in a POSIX session of its own, for example with
+`setsid`. If a job runs when `terminate()` is called, Diavlos kills every process in the POSIX session
+of that job.
+
 If you write a transport that limits the time of each command, return that limit from
 `call_time_limit()`. `exec_cmd()` then waits on the host for less than that time.
 

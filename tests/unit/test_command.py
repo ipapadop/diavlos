@@ -33,9 +33,9 @@ def test_dtach_command_render() -> None:
 )
 def test_dtach_enters_the_workspace(workspace: str, enter: str) -> None:
     """A workspace is one argument of `cd`, and `-` is a directory, not `$OLDPWD`."""
-    cmd = DtachStartCommand("/s", "/f", workspace=workspace)
+    cmd = DtachStartCommand("/s", "/f", workspace=workspace, owner="h")
 
-    assert cmd.render().startswith(f"{enter} && dtach -n /s ")
+    assert cmd.render().startswith(f"{enter} && DIAVLOS_SESSION=h dtach -n /s ")
 
 
 def test_tmux_quotes_values() -> None:

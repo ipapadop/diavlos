@@ -23,6 +23,7 @@ from diavlos.session.job_files import (
     probe_command,
     read_command,
     remove_command,
+    sessions_command,
     validate_job_id,
     write_job_command,
 )
@@ -443,3 +444,42 @@ def test_job_directory_is_private(paths: JobPaths) -> None:
     directory = Path(paths.directory)
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert {stat.S_IMODE(path.stat().st_mode) for path in directory.iterdir()} == {0o600}
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_sessions_of_running_jobs(
+    paths: JobPaths, session_shell: subprocess.Popen[str], shell: str
+) -> None:
+    """Only a job that runs leads to the terminal that started it."""
+    jobs = paths.directory.parent
+    assert _sh(sessions_command(jobs), shell) == ""
+    _start(session_shell, paths, "sleep 60")
+    _wait_for(paths, "alive")
+    ended = JobPaths(jobs / uuid.uuid4().hex, paths.root)
+    _start(session_shell, ended, "true")
+    assert _wait_for(ended, "gone")[:3] == ["gone", "0", "0"]
+    pending = JobPaths(jobs / uuid.uuid4().hex, paths.root)
+    _write(pending, "true")
+
+    assert _sh(sessions_command(jobs), shell) == f"session {session_shell.pid}\n"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name", ["x\nsession 4242", "x\\nsession 4242", "session 4242"])
+def test_name_of_a_directory_forges_no_session(tmp_path: Path, name: str, shell: str) -> None:
+    """Another user can make the directory again after `/tmp` was cleaned."""
+    (tmp_path / name).mkdir()
+
+    assert _sh(sessions_command(PurePosixPath(tmp_path)), shell) == ""
+
+
+@pytest.mark.parametrize("text", ["x\n", "12 (sh) S 1 1\nboot\n", "fifo"])
+def test_damaged_job_has_no_known_session(paths: JobPaths, text: str) -> None:
+    """Code in the session can change the file, and the look must still end."""
+    _write(paths, "true")
+    if text == "fifo":
+        os.mkfifo(paths.process)
+    else:
+        Path(paths.process).write_text(text)
+
+    assert _sh(sessions_command(paths.directory.parent)) == f"unknown {paths.directory.name}\n"
