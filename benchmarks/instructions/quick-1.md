@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+Run durable shell sessions with `diavlos-cli`. Options go before the handle.
+
+- `diavlos-cli create tmux NAME WORKSPACE [--host HOST] [--label TEXT]` prints a handle. The shell
+  starts in WORKSPACE, and keeps its directory and exported variables between calls. With `--host`,
+  WORKSPACE is an absolute path on that host.
+- `diavlos-cli list [--json]` shows every session with its handle, status, and label.
+- `diavlos-cli exec --timeout SECONDS HANDLE 'COMMAND LINE'` runs in that shell, prints the output
+  when the command ends, and exits with its status. After a timeout, the command still runs and
+  blocks the shell, so do not repeat it. Never run `exit`.
+- `diavlos-cli interrupt HANDLE` stops the running command, as Ctrl+C does, and keeps the shell.
+  `diavlos-cli capture HANDLE` prints the terminal.
+- `diavlos-cli start HANDLE 'COMMAND LINE'` starts a background job and prints its ID. The shell
+  stays free. `diavlos-cli wait --timeout SECONDS HANDLE JOB` prints all output of the job and exits
+  with its status. If the time elapses, it exits with 1, and you can call it again.
+  `diavlos-cli logs HANDLE JOB` prints the output so far. `diavlos-cli cancel HANDLE JOB` ends it.
+- `diavlos-cli push HANDLE LOCAL REMOTE` and `diavlos-cli pull HANDLE REMOTE LOCAL` copy a file or
+  directory. Use absolute paths in the session.
+- `diavlos-cli forward HANDLE REMOTE_PORT` prints a local port that reaches the port of the session.
+  `diavlos-cli remove-forward HANDLE LOCAL_PORT` closes it.
+- `diavlos-cli terminate HANDLE` ends the session, its jobs, and its forwards. It does not find a
+  process that was started with `setsid`. End only the sessions that you created.
+
+Each call of your shell tool makes you read your whole context again, so use few calls and short
+output:
+
+- Put all steps that do not need a decision from you in one call. Keep the handle and the job ID in
+  variables, and print them once for later calls:
+  `h=$(diavlos-cli create tmux NAME WORKSPACE); job=$(diavlos-cli start "$h" 'make > build.log 2>&1');
+  echo "$h $job"; diavlos-cli wait --timeout 100 "$h" "$job"; echo "status $?";
+  diavlos-cli exec --timeout 30 "$h" 'grep -n error build.log | head; tail -n 5 build.log'`
+- Write long output to a file, and print only the lines that you need.
+- Run `terminate` in the same call as the last command. A file in the workspace stays after it.
+
+Commands have an empty input. Keep secrets out of command text, because other users can see it. An
+error of Diavlos itself starts with `diavlos-cli:` on stderr.
+Details: https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md

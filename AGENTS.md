@@ -71,6 +71,7 @@ These rules protect the resources of users. The architecture page gives the reas
 | Run the integration tests | See [Integration testing](docs/integration-testing.md) |
 | Build the release artifacts | `uv build --no-sources` |
 | Run an example | See [Examples](examples/README.md) |
+| Measure the tokens of an agent | See [Token benchmark](benchmarks/README.md). It costs money, so ask first. |
 
 ## Coding standards
 
