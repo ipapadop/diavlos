@@ -2,29 +2,27 @@
 
 # Guide for agents that use Diavlos
 
-This page tells an agent how to run its work in Diavlos sessions: create a session, run commands in
-it, follow long jobs, and end it. If you change the code of Diavlos itself, read
-[`AGENTS.md`](../AGENTS.md) instead.
+This page is for an agent that runs its work in Diavlos sessions. It shows one task, then covers
+what can go wrong and how to recover. The [quick reference for agents](agent-quick-reference.md) is a
+shorter text for the instructions that an agent always loads. If you know it already, read only the
+section that you need here. If you change the code of Diavlos itself, read [`AGENTS.md`](../AGENTS.md)
+instead.
 
 A session keeps running between your tool calls, and after your own process ends. Use one when you
 need a shell that keeps its state, a container, a remote host, or a job that outlives one call.
 
-For a short text to put in the instructions that an agent always loads, see the [quick reference for
-agents](agent-quick-reference.md).
-
 ## Rules
 
-- **Keep the handle.** `create` prints it, and every other command needs it. If you lose it, run
-  `diavlos-cli list --json`.
+- **Give each session a name that no other session has.** Every command takes the name, the handle that
+  `create` prints, or the first 4 or more characters of the handle. A dtach session has no name. See
+  [Names and short handles](cli.md#names-and-short-handles).
 - **Use one session for each agent.** A tmux or dtach session has one shell. Parallel agents
   therefore block each other, and change each other's directory and environment.
 - **End only the sessions that you created.** The registry file can also list sessions of the user
   or of other agents. `terminate` kills their processes.
 - **Set a timeout for each command.** Without one, `exec` waits until the command ends. The timeout
   includes the time to reach the host.
-- **Answer prompts in advance.** A command has an empty input, so pass options such as `--yes`, or
-  pipe the answers into it. Do not run a program that asks for a password. See
-  [Programs that ask for input](#programs-that-ask-for-input).
+- **Answer prompts in advance.** See [Programs that ask for input](#programs-that-ask-for-input).
 - **Leave `attach` to the user.** It needs a terminal.
 - **Keep secrets out of command text.** Other users of the host can see it. Put a secret in a file
   that only the session user can read. See [Secrets in commands](sessions.md#secrets-in-commands).
@@ -33,36 +31,20 @@ agents](agent-quick-reference.md).
 
 ## Do a task from the command line
 
-1. Create a session, and keep its handle:
+```shell
+diavlos-cli create tmux my-task /srv/project --label "my task"
+diavlos-cli exec --timeout 120 my-task 'git status --short && ls'
+diavlos-cli terminate my-task
+```
 
-   ```shell
-   handle=$(diavlos-cli create tmux my-task /srv/project --label "my task")
-   ```
-
-   For a remote host, add `--host user@host`. SSH must authenticate without a prompt. If your tool
-   calls do not share shell variables, write the handle itself in the later commands.
-
-2. Run each command, and read its output and exit status:
-
-   ```shell
-   diavlos-cli exec --timeout 120 "$handle" 'git status --short && ls'
-   ```
-
-   Put the options before the handle. Put a line of shell in single quotes, so that your own shell
-   does not expand it.
-
-3. When the task is complete, end the session:
-
-   ```shell
-   diavlos-cli terminate "$handle"
-   ```
-
-   The task is complete when `terminate` exits with 0. If it fails, it names what was not released.
-   Run it again to retry.
-
-   In tmux and dtach, `terminate` cannot find a process that was started with `setsid`, so end such
-   a process yourself. See [Processes that outlive the
-   terminal](sessions.md#processes-that-outlive-the-terminal).
+- For a remote host, add `--host user@host` to `create`. SSH must authenticate without a prompt.
+- Put the options before the name. Put a line of shell in single quotes, so that your own shell does
+  not expand it.
+- The task is complete when `terminate` exits with 0. If it fails, it names what was not released. Run
+  it again to retry.
+- In tmux and dtach, `terminate` cannot find a process that was started with `setsid`, so end such a
+  process yourself. See [Processes that outlive the
+  terminal](sessions.md#processes-that-outlive-the-terminal).
 
 [Command line](cli.md) describes every command and option.
 
@@ -104,12 +86,12 @@ Run a command that can take long as a [job](#run-a-long-job) instead.
 
 ### Stop a command that hangs
 
-In tmux and dtach, `diavlos-cli interrupt "$handle"` stops the command, as Ctrl+C does. The session
+In tmux and dtach, `diavlos-cli interrupt my-task` stops the command, as Ctrl+C does. The session
 and its jobs go on. The rest of the command line does not run. If it exits with 1, the command
 ignored the interrupt, so end the session. In Docker, commands do not block each other, and
 `interrupt` fails.
 
-In tmux, `diavlos-cli capture "$handle"` prints what the terminal shows, for example a prompt that
+In tmux, `diavlos-cli capture my-task` prints what the terminal shows, for example a prompt that
 waits for an answer.
 
 ## Programs that ask for input
@@ -119,7 +101,7 @@ continues with an empty answer and can still exit with 0. Read its output. To an
 option of the program, or pipe the answers into it:
 
 ```shell
-diavlos-cli exec --timeout 30 "$handle" 'echo /usr/local | ./configure.sh'
+diavlos-cli exec --timeout 30 my-task 'echo /usr/local | ./configure.sh'
 ```
 
 **Caution:** In tmux and dtach, do not run a program that reads the terminal itself, as `sudo` and
@@ -129,70 +111,49 @@ terminal, [interrupt it](#stop-a-command-that-hangs).
 
 ## Run a long job
 
-1. Start the job, and keep its ID. `start` returns at once, and the session stays free for other
-   commands:
+A job runs in the background, so the session stays free for other commands:
 
-   ```shell
-   job=$(diavlos-cli start "$handle" 'make -j8')
-   ```
+```shell
+job=$(diavlos-cli start my-task 'make -j8')
+diavlos-cli wait --timeout 60 my-task "$job"
+```
 
-2. Wait for the job, for a limited time in each call:
+- `wait` prints the output of the job when the job ends, and exits with its status. If the time
+  elapsed, it exits with 1 and prints `diavlos-cli: Job ... did not end within ...`. The job still
+  runs, so call `wait` again.
+- To see the progress, read only the end of the output: `diavlos-cli logs my-task "$job" 2>&1 | tail`.
+- If you lose the ID, run `diavlos-cli jobs my-task`.
+- `terminate` also kills the jobs of the session and deletes their output, so wait for a job before
+  you end the session. `diavlos-cli cancel my-task "$job"` ends one job.
+- In Docker, a job starts in the directory of the container. Start its command with `cd DIR &&`.
 
-   ```shell
-   diavlos-cli wait --timeout 60 "$handle" "$job"
-   ```
-
-   `wait` prints the output of the job when the job ends, and exits with its status. If the time
-   elapsed, it exits with 1 and prints `diavlos-cli: Job ... did not end within ...`. The job still
-   runs, so call `wait` again.
-
-3. To see the progress, read the end of the output, not all of it:
-
-   ```shell
-   diavlos-cli logs "$handle" "$job" 2>&1 | tail -n 50
-   ```
-
-If you lose the ID, run `diavlos-cli jobs "$handle"`. To end a job early, run `diavlos-cli cancel
-"$handle" "$job"`. `terminate` also kills the jobs of the session and deletes their output, so wait
-for a job before you end the session. See [Durable jobs](sessions.md#durable-jobs).
-
-In Docker, a job starts in the directory of the container. Start its command with `cd DIR &&`.
+See [Durable jobs](sessions.md#durable-jobs).
 
 ## Copy files
 
-Give the source first, and use an absolute path in the session:
-
-```shell
-diavlos-cli push "$handle" data/input.csv /tmp/input.csv
-diavlos-cli pull "$handle" /tmp/report.txt report.txt
-```
+`diavlos-cli push my-task LOCAL REMOTE` and `diavlos-cli pull my-task REMOTE LOCAL` copy a file or
+directory. Use an absolute path in the session. To copy many files at once, see [Copies from a
+manifest](cli.md#copies-from-a-manifest).
 
 **Caution:** `pull` follows symlinks. If the session runs code that you do not trust, that code can
 make `pull` copy another file of the session host. See [File copies](cli.md#file-copies).
-
-To copy many files at once, list them in a JSON file and run `diavlos-cli push-manifest`. See
-[Copies from a manifest](cli.md#copies-from-a-manifest).
 
 ## Reach a port
 
 To reach a server in a session on another host, forward its port. `forward` prints the local port:
 
 ```shell
-port=$(diavlos-cli forward "$handle" 8000)
+port=$(diavlos-cli forward my-task 8000)
 curl --max-time 10 "http://127.0.0.1:$port/"
-diavlos-cli remove-forward "$handle" "$port"
+diavlos-cli remove-forward my-task "$port"
 ```
 
-Start the server as a [job](#run-a-long-job), so that it does not block the session. The forward
-stays open until you remove it or end the session. If you lose the port, run `diavlos-cli forwards
---json "$handle"`.
-
-For a container on your own machine, declare the port when you create the session, because `forward`
-fails there: `diavlos-cli create docker IMAGE --forward 8000`. Then read the local port from
-`forwards --json`.
-
-To let the session reach a server on your machine, run `diavlos-cli reverse-forward "$handle" PORT`.
-It prints the address to use in the session.
+- Start the server as a [job](#run-a-long-job), so that it does not block the session.
+- If you lose the port, run `diavlos-cli forwards --json my-task`.
+- For a container on your own machine, `forward` fails. Declare the port with `diavlos-cli create
+  docker IMAGE --forward 8000`, and read the local port from `forwards --json`.
+- To let the session reach a server on your machine, run `diavlos-cli reverse-forward my-task PORT`. It
+  prints the address to use in the session.
 
 **Caution:** Other local users can connect to a forward, and Diavlos adds no authentication. Before
 you forward a service that does not authenticate its clients, ask the user. See [Port
@@ -206,7 +167,7 @@ If your process was interrupted, find your sessions first:
 diavlos-cli list --json
 ```
 
-The list gives the type, host, status, time of creation, and label of each session. Give your
+The list gives the name, type, host, status, time of creation, and label of each session. Give your
 sessions a label with `create ... --label TEXT`, so that you can tell them from others. For more, run
 `diavlos-cli inspect HANDLE`, which prints the record.
 
@@ -226,40 +187,15 @@ Use a registry file from one machine only. See [Registry file](cli.md#registry-f
 
 ## Use Diavlos from Python
 
-The library also offers what `diavlos-cli` does not, such as [mounts](sshfs-mounts.md) that are
-declared at creation and every [container option](sessions.md#container-options). This program gives
-one task a container and always releases it:
+The library also offers what `diavlos-cli` does not, such as every [container
+option](sessions.md#container-options). The [README](../README.md#run-a-command-in-a-local-session)
+has a first program. Note these points:
 
-```python
-import asyncio
-
-from diavlos import Diavlos, LocalTransport, SessionFactory, SessionTimeoutError, SessionType
-
-
-async def main() -> None:
-    diavlos = Diavlos(LocalTransport(), SessionFactory())
-    session = await diavlos.create_session(SessionType.DOCKER, image="alpine:3.20")
-    try:
-        result = await session.exec_cmd("uname -a", timeout=60, cwd="/tmp")
-        print(result.exit_code, result.stdout, result.stderr)
-    except SessionTimeoutError as error:
-        print("The command still runs in the session. Its output so far:", error.stdout)
-    finally:
-        await session.terminate()
-
-
-asyncio.run(main())
-```
-
+- End each session in a `finally` block, with `await session.terminate()`.
 - A command that fails is a result, not an exception. Check `result.ok`, or call `result.check()` to
-  raise `SessionExecutionError`.
-- All package errors derive from `DiavlosError`.
-- The registry is in memory. If a later process must find the session, use a `FileSessionRegistry`,
-  or save each change in your own way. See [Persistence](registry.md#persistence).
+  raise `SessionExecutionError`. All package errors derive from `DiavlosError`.
+- After a `SessionTimeoutError`, the command still runs. `stdout` of the error holds its output so far.
+- The registry is in memory. If a later process must find the session, use a `FileSessionRegistry`.
+  See [Persistence](registry.md#persistence).
 
-## Related pages
-
-- [Command line](cli.md): every command, and the registry file.
-- [Sessions](sessions.md): session types, commands, output, and termination.
-- [Requirements](requirements.md): the programs that each session type needs.
-- [Security policy](../SECURITY.md#known-limits): what a session can reach.
+The [requirements](requirements.md) list the programs that each session type needs.

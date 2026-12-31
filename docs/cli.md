@@ -71,8 +71,8 @@ with 141, as other programs do.
 
 Each command that takes a `HANDLE` also takes one of these:
 
-- **The name of the session**: the `NAME` of a tmux session, or the name of a container. A dtach
-  session has no name.
+- **The name of the session**: the `NAME` of a tmux or screen session, or the name of a container. A
+  dtach session has no name.
 - **The start of the handle**, with at least 4 characters.
 
 ```shell
