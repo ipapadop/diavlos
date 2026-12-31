@@ -4,7 +4,7 @@
 
 [`skills/diavlos`](../skills/diavlos/SKILL.md) is a skill in the [Agent
 Skills](https://agentskills.io) format. It teaches an agent to run long, remote, and stateful shell
-work with `diavlos-cli`. The agent sees only its description, about 250 tokens, until a task needs it.
+work with `diavlos-cli`. The agent sees only its description, about 320 tokens, until a task needs it.
 It then loads the main file, about 2,300 tokens, and opens a reference file only for a special case.
 
 Use the skill if only some of the work needs sessions. If almost all of it does, put the [quick
@@ -42,8 +42,8 @@ Version 0.1.0, the latest release, does not have `create auto`, which the skill 
 | Amp | `amp skill add ipapadop/diavlos` | Add it again |
 | OpenCode, Cline, Kilo Code, and others | `npx skills add ipapadop/diavlos` | `npx skills update` |
 
-We installed the plugin with Claude Code, Codex, Copilot CLI, Gemini CLI, and Qwen Code from a local
-checkout, and found the skill with `npx skills`. We did not run the commands for the other
+We installed the plugin with Claude Code and Codex from GitHub, and with Copilot CLI, Gemini CLI, and
+Qwen Code from a local checkout, and found the skill with `npx skills`. We did not run the commands for the other
 agents. They are from the documentation of each agent, or for Antigravity from a README of a third party. Only Claude Code ran the [evaluation](../evals/README.md).
 
 An agent without any of this can use a copy of the directory `skills/diavlos` in its own directory for
