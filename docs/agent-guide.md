@@ -108,9 +108,9 @@ read the exit code and the output from it:
 diavlos-cli exec --timeout 120 HANDLE 'cat DIR/rc; echo; cat DIR/out DIR/err'
 ```
 
-The first line is the exit code. The shell runs one command at a time, so the first one has ended when this one runs. The files stay for
-at least 10 minutes after that. If `DIR` or `DIR/rc` does not exist within that time, the first command
-did not run, and you can run it again. Later, a missing `DIR` proves nothing.
+The first line is the exit code. Do this soon, because the files do not stay forever. For how long, and
+what it means if they do not exist, see [Lost connection during a
+command](sessions.md#lost-connection-during-a-command).
 
 ### Stop a command that hangs
 

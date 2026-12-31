@@ -170,12 +170,17 @@ async def test_collected_spool_is_removed_later(local_session_root) -> None:
     assert {path.name for path in old.iterdir()} == {"started", "out", "err", "rc", "read"}
     (unread / "read").unlink()
     an_hour_ago = time.time() - 3600
-    for path in (old / "read", unread / "rc", unread):
+    for path in (old / "read", old, unread / "rc", unread):
         os.utime(path, (an_hour_ago, an_hour_ago))
 
     (last,) = await run()
 
     assert set(spool.iterdir()) == {recent, unread, last}
+
+
+def _without_end(line: str) -> str:
+    """Return a line without its `; :`, so that it fits in the command that hands it over."""
+    return line.rstrip(": ").rstrip("; ")
 
 
 class LossyTransport(LocalTransport):
@@ -291,7 +296,7 @@ async def test_lost_start_is_not_repeated(tmp_path: Path, *, merged: bool) -> No
             send,
             session_root=PurePosixPath(tmp_path / "root"),
             command=f"echo ran >> {ran}",
-            line_command=lambda line: line.rstrip(": ").rstrip("; ") if merged else None,
+            line_command=lambda line: _without_end(line) if merged else None,
         )
 
     assert ran.read_text() == "ran\n"
@@ -323,7 +328,7 @@ async def test_command_that_was_not_sent() -> None:
             AsyncMock(),
             session_root=_root(),
             command=f": {'x' * 3_000_000}",
-            line_command=lambda line: line.rstrip(": ").rstrip("; "),
+            line_command=_without_end,
         )
 
     assert "may still run" not in str(error.value)
