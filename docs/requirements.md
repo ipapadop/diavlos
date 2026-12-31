@@ -34,6 +34,7 @@ programs of the features that use it.
 | tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
 | screen sessions, not on macOS | | `screen` 4.0 or later, `/bin/bash`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and [process information](#process-information) |
 | dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and [process information](#process-information) |
+| [Automatic sessions](sessions.md#automatic-sessions) and the check of the tools | | `sed`, and what the picked session type needs |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
 | Reverse forwards into Docker sessions | | `ss` or `netstat`. Also `GatewayPorts clientspecified` in the configuration of `sshd`, unless Docker [runs containers in a virtual machine](forwards.md#reverse-forwards-of-a-remote-docker-session) |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |
@@ -143,6 +144,7 @@ The integration suite covers these features:
 | Feature | Tested with |
 |---|---|
 | Commands and output capture | tmux, dtach, and Docker sessions, each local and over SSH |
+| Automatic sessions, and the check of the tools | tmux, screen, dtach, and Docker, each local and over SSH |
 | Creation, `exec_cmd()`, the end of jobs at termination, and rebuild from a registry | screen sessions, each local and over SSH |
 | Interrupts | tmux and dtach sessions, each local and over SSH |
 | Jobs | tmux, dtach, and Docker sessions, each local; tmux and Docker sessions over SSH |
@@ -153,6 +155,7 @@ The integration suite covers these features:
 | SSHFS mounts declared at creation | tmux, dtach, and Docker sessions |
 | SSHFS mounts added later | tmux and Docker sessions |
 | `diavlos-cli`: sessions, commands, and jobs | Local tmux sessions |
+| `diavlos-cli`: `create auto` | tmux sessions, local and over SSH |
 | `diavlos-cli`: file copies | tmux, dtach, and Docker sessions, each local and over SSH |
 | `diavlos-cli`: forwards and reverse forwards | tmux and Docker sessions over SSH |
 | `diavlos-cli`: interrupts and terminal output | Local tmux sessions |

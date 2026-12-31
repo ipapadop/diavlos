@@ -10,6 +10,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `Diavlos.create_auto_session()` and `diavlos-cli create auto`, which create a session without the
+  name of a type. Diavlos picks the first of tmux, screen, and dtach that works on the host, or
+  Docker if you ask for isolation. `Session.session_type` names the picked type. See [Automatic
+  sessions](docs/sessions.md#automatic-sessions).
+- `Diavlos.check_tools()` and `diavlos-cli tools`, which report which session types work on a host,
+  with their version, their features, and the reason if one does not work.
+- Custom backends can take part in both. See [Take part in automatic
+  creation](docs/custom-backends.md#5-take-part-in-automatic-creation).
+- `enter_workspace` for dtach sessions, which starts the shell in the `workspace`.
+- `SessionSetupError.failed_step`, which names the step at which a creation failed.
 - `diavlos-cli` takes the name of a session, or the first characters of its handle, in place of the
   handle. `list` shows the names. See [Names and short handles](docs/cli.md#names-and-short-handles).
 - `diavlos-cli status`, which shows a session with its jobs and forwards in one call.

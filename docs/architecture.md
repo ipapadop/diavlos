@@ -189,7 +189,27 @@ clean up an interrupted creation. The shared protocol has this order:
 6. Start the forwards, then the reverse forwards.
 7. Record the runtime data and change the state to `active`.
 
-A failure rolls back what the attempt acquired.
+A failure rolls back what the attempt acquired. `SessionSetupError.failed_step` names the step that
+failed.
+
+### Automatic creation
+
+`create_auto_session()` picks a session type and then uses the same creation. These rules apply:
+
+- **Isolation is explicit.** Docker takes part only if the caller asks for isolation. Otherwise, a
+  host without tmux would move a command into a container that lacks the files of the host.
+- **One command checks the host.** It holds a snippet of each shell tool and the check of the
+  workspace. Each snippet has a time limit and prints between markers of its own, so a tool that
+  hangs or fails does not affect the others. The check writes nothing on the host.
+- **Blame the tool only for its own failure.** The next type is tried only after a failure in the
+  `preflight` or `runtime` step whose rollback is complete. After any other failure, a second
+  attempt could leave two sessions, or hide a mistake of the caller.
+- **A class opts in itself.** An inherited `automatic` does not count. Otherwise, a registered
+  subclass would take part although its author did not choose that.
+- **Nothing is remembered.** Each call checks the host again, so the same host and arguments give
+  the same type.
+
+See [Automatic sessions](sessions.md#automatic-sessions).
 
 ### Release
 
@@ -549,7 +569,9 @@ or of the lock.
 | Path | Purpose |
 |---|---|
 | `__init__.py` | Public API. Imports `DockerSession` on first use and adds the `NullHandler` for logging. |
-| `diavlos.py` | `Diavlos`, the entry point, with `session_status()` and the `reconcile()` sweep over every record. |
+| `diavlos.py` | `Diavlos`, the entry point, with `check_tools()`, `session_status()`, and the `reconcile()` sweep over every record. |
+| `automatic.py` | Automatic creation: the candidates, their order, and the rule for the next type. See [Automatic creation](#automatic-creation). |
+| `automatic_request.py` | `AutomaticRequest`, which each session class maps to the arguments of its `create()`. Imports only models, because `session/session.py` needs it. |
 | `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
 | `command.py` | Command rendering, and what an `exec_cmd()` call reports: the `CommandResult`, or the partial output. |
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
@@ -562,6 +584,8 @@ or of the lock.
 | `session_root.py` | `SessionRoot`: the private root of a session, the rules for its path, its record field, and the names of the subdirectories that each backend keeps in it. |
 | `symlinks.py` | Refuses a copy that would follow a symlink out of what it copies: a push of a directory, and a pull from a container. |
 | `session_type.py` | The built-in session types, and the rule for the name of a session type. |
+| `tool_check.py` | `check_host`, the one command that checks the shell tools and the workspace on a host. |
+| `tools.py` | `Feature` and `ToolStatus`. Imports nothing from the package, so that runtimes can use it. |
 | `py.typed` | Marks the package as typed. |
 
 #### The command line
@@ -633,9 +657,10 @@ See [Command line](cli.md).
 
 | Path | Purpose |
 |---|---|
-| `runtime.py` | `Runtime`, the base class: plan, acquire, probe, kill, and release from the record, and killing the processes that outlive a runtime. `stages_mounts` and `publishes_ports` state whether a backend has a mount namespace and a network of its own. |
+| `runtime.py` | `Runtime`, the base class: the check of the tool, plan, acquire, probe, kill, and release from the record, and killing the processes that outlive a runtime. `stages_mounts` and `publishes_ports` state whether a backend has a mount namespace and a network of its own. |
 | `process_sessions.py` | `ProcessSessions`, the recorded POSIX session IDs of processes that can outlive a runtime. |
 | `tmux.py` | The tmux runtime. |
+| `screen.py` | The screen runtime. |
 | `dtach.py` | The dtach runtime. |
 | `docker.py` | The Docker runtime. |
 | `docker_network.py` | `ContainerNetwork` and the rules for how the ports of a container are reached. The Docker runtime uses them at creation, and its session uses them while it runs. |
@@ -656,8 +681,9 @@ See [Command line](cli.md).
 | `docker_session.py` | The Docker session, based on the Docker SDK. `SessionFactory` or the `__getattr__` of a package imports it on first use, so that importing Diavlos skips the SDK. |
 | `docker_data.py` | The schema of a Docker record, registered without importing the SDK. |
 | `tmux_session.py` | The tmux session. |
+| `screen_session.py` | The screen session. |
 | `dtach_session.py` | The dtach session. |
-| `session_factory.py` | Registration, creation, and rebuild of sessions. |
+| `session_factory.py` | Registration, creation, and rebuild of sessions, and the order of the types for automatic creation. |
 
 ### Transports: `src/diavlos/transport/`
 

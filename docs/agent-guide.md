@@ -120,8 +120,8 @@ diavlos-cli exec --timeout 30 HANDLE 'echo /usr/local | ./configure.sh'
 
 **Caution:** In tmux, screen, and dtach, do not run a program that reads the terminal itself, as
 `sudo` and `ssh` do for a password. It takes your next command as its answer, and that command does
-not run. Use `sudo -n` and `ssh -o BatchMode=yes`, which fail instead. If a program already waits for the
-terminal, [stop it](#stop-a-command-that-hangs).
+not run. Use `sudo -n` and `ssh -o BatchMode=yes`, which fail instead. If a program already waits
+for the terminal, [stop it](#stop-a-command-that-hangs).
 
 ## Run a long job
 
@@ -135,8 +135,7 @@ diavlos-cli wait --timeout 60 HANDLE "$job"
 - `wait` prints the output of the job when the job ends, and exits with its status. If the time
   elapsed, it exits with 1 and prints `diavlos-cli: Job ... did not end within ...`. The job still
   runs, so call `wait` again.
-- To see the progress, read only the end of the output: 
-  `diavlos-cli logs HANDLE "$job" 2>&1 | tail`.
+- To see the progress, read the end of the output: `diavlos-cli logs HANDLE "$job" 2>&1 | tail`.
 - If you lose the ID, or take over from another agent, run `diavlos-cli status HANDLE`. It shows the
   jobs and forwards of the session. Without a handle, it shows all sessions.
 - `terminate` also kills the jobs of the session and deletes their output, so wait for a job before

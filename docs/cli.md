@@ -28,13 +28,14 @@ go before `COMMAND`:
 | `create auto` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--need FEATURE`, `--image IMAGE` | Creates a session of the first [type that works](#automatic-sessions) on the host, and prints its handle |
 | `tools` | | `--host HOST`, `--json` | Shows which [types work](#tools-of-a-host) on a host |
 | `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files) | Creates a tmux session that starts in `WORKSPACE`, which must exist, and prints its handle |
+| `create screen` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT` | Creates a [screen session](sessions.md#screen) that starts in `WORKSPACE`, which must exist, and prints its handle |
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
 | `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
 | `list` | | `--json` | Lists the sessions with their name, status, time of creation, and [label](#labels). `--json` prints JSON |
 | `status` | `[HANDLE]` | `--json` | Shows a session with its [jobs](#jobs) and [forwards](#port-forwards). Without `HANDLE`, it shows all sessions, but leaves out the jobs and forwards of a running session that has mounts or forwards, because opening it would restore them. `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
-| `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation. See [Reading session output](sessions.md#reading-session-output) |
+| `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation, or `create auto --need capture`. See [Reading session output](sessions.md#reading-session-output) |
 | `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE` | Runs a command, prints its output when it ends, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
 | `interrupt` | `HANDLE` | `--timeout SECONDS` | Stops the command that keeps a tmux or dtach session busy. Jobs go on. See [Stop a command](#stop-a-command). `--timeout` is 10 by default. See [Time limits](#time-limits) |
 | `start` | `HANDLE COMMAND...` | `--cwd DIR`, `--env NAME=VALUE` | Starts a command in the background, and prints the ID of its [job](#jobs) |
@@ -100,10 +101,11 @@ path in the container, also on this machine, and the container does not hold the
 diavlos-cli create auto /work --need isolation --image debian
 ```
 
-The container runs the main process of the image, in a terminal. That keeps an image with an
-interactive shell running. For an image whose main process ends, use `create docker --command`.
+For an image whose main process ends, use `create docker --command`. See
+[Isolation](sessions.md#isolation).
 
-If no type can start the session, the command exits with 1 and prints the reason for each type.
+If no type can start the session, the command exits with 1 and prints the reason for each type. See
+[When the next type is tried](sessions.md#when-the-next-type-is-tried).
 
 ### Tools of a host
 
