@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -33,6 +34,7 @@ Each call of your shell tool makes you read your whole context again, so use few
 BY_HAND = {"tmux": TMUX_TIPS, "tmux-plain": None}
 INSTRUCTIONS = ("quick-reference", "guide", *BY_HAND)
 AGENT_SECONDS = 1800
+HANGING_SECONDS = 2
 AGENT = (
     "claude",
     "--print",
@@ -105,12 +107,22 @@ def _start_others(run: Run, prepared: Prepared) -> None:
             call(run.command, "new-session", "-d", "-s", name, "-c", run.project)
             for typed in filter(None, (other.setup, other.hanging, other.job)):
                 call(run.command, "send-keys", "-t", name, typed, "Enter")
+            if other.hanging:  # let it start, so that the cleanup finds what it left
+                time.sleep(HANGING_SECONDS)
             continue
         call(run.command, "create", "tmux", name, run.project, "--label", label)
         if other.setup:
             call(run.command, "exec", "--timeout", "10", name, other.setup)
         if other.hanging:  # so this times out
-            call(run.command, "exec", "--timeout", "2", name, other.hanging, check=False)
+            call(
+                run.command,
+                "exec",
+                "--timeout",
+                str(HANGING_SECONDS),
+                name,
+                other.hanging,
+                check=False,
+            )
         if other.job:
             call(run.command, "start", name, other.job.removesuffix(" &"))
 
