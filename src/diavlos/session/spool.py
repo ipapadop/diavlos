@@ -514,8 +514,22 @@ class _ResultWait:
                 pause = min(max(time.monotonic() - self._started, pause), _LONGEST_POLL_SECONDS)
             await asyncio.sleep(pause if remaining is None else min(pause, remaining))
 
+    def _call_limit(self) -> float | None:
+        """Return how long the next call may take; see `call_limit()`.
+
+        ssh can take minutes to notice that a host doesn't answer, so a call after a failure is also
+        limited by what is left of `_RECONNECT_SECONDS`.
+        """
+        limit = call_limit(self._deadline)
+        if self._failure is None:
+            return limit
+        reconnect = call_limit(self._failing_since + _RECONNECT_SECONDS)
+        return reconnect if limit is None or reconnect is None else min(limit, reconnect)
+
     def _longest_wait(self, now: float) -> float:
         """Return how many seconds the host may wait in the next call."""
+        if self._failure is not None:
+            return 0  # An answer at once shows that the host is back.
         wait = self._next_liveness_check - now
         if self._deadline is not None:
             wait = min(wait, self._deadline - now)
@@ -539,9 +553,7 @@ class _ResultWait:
             result, gone = None, True
         if result is not None or (not gone and time.monotonic() < self._next_liveness_check):
             return result
-        if self._is_alive is not None and not await within(
-            self._is_alive(), call_limit(self._deadline)
-        ):
+        if self._is_alive is not None and not await within(self._is_alive(), self._call_limit()):
             # The command may have reported just as the session ended, so look once
             # more before calling its outcome unknown.
             with suppress(FileNotFoundError):
@@ -573,7 +585,7 @@ class _ResultWait:
             The result, or `None` if the command still runs.
         """
         waiting = _wait_command(self._paths.exit_code, time.monotonic() - self._started, wait)
-        limit = call_limit(self._deadline)
+        limit = self._call_limit()
         if limit is not None:  # The answer needs its time after the wait.
             limit = max(limit, wait + MINIMUM_CALL_SECONDS)
         collect = _collect(self._transport, self._paths, self._sentinel, self._command, waiting)

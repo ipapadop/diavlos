@@ -236,9 +236,13 @@ async def test_lost_host(monkeypatch, timeout: float | None, reconnect: float) -
 
 
 @pytest.mark.usefixtures("local_session_root")
-async def test_silent_host_after_a_failure(monkeypatch) -> None:
-    """The reason of the failure isn't lost if the next call only runs out of time."""
+@pytest.mark.parametrize(("timeout", "reconnect"), [(None, 0.3), (60, 0.3), (0.3, 60)])
+async def test_silent_host_after_a_failure(
+    monkeypatch, timeout: float | None, reconnect: float
+) -> None:
+    """A call that hangs doesn't extend the wait, or hide the reason of the failure."""
     monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.1)
+    monkeypatch.setattr("diavlos.session.spool._RECONNECT_SECONDS", reconnect)
 
     class Transport(LossyTransport):
         async def run(self, command: str | Command) -> str:
@@ -246,14 +250,16 @@ async def test_silent_host_after_a_failure(monkeypatch) -> None:
                 await asyncio.sleep(60)
             return await super().run(command)
 
+    started = time.monotonic()
     with pytest.raises(TransportError, match="Connection refused"):
         await run_spooled(
             Transport(2, reached=False),
             AsyncMock(),
             session_root=_root(),
             command="deploy",
-            timeout=0.3,
+            timeout=timeout,
         )
+    assert time.monotonic() - started < 5
 
 
 async def test_lost_liveness_check(monkeypatch) -> None:
