@@ -68,7 +68,6 @@ LOCK_POLL_SECONDS = 0.05
 FAILURE = 1
 INTERRUPTED = 130
 BROKEN_PIPE = 141
-MAX_LINES = 20
 
 logger = logging.getLogger(__name__)
 
@@ -633,7 +632,7 @@ def write_output(
         if limit < 0 or count <= limit:
             stream.write(text)
             continue
-        where = "--max-lines -1 prints all"
+        where = "without --max-lines, all are printed"
         if save is not None:
             try:
                 where = f"all are in {save(name, text)}"
@@ -1310,10 +1309,10 @@ def add_line_limit(add_argument: Callable[..., argparse.Action]) -> None:
     add_argument(
         "--max-lines",
         type=line_limit,
-        default=MAX_LINES,
+        default=-1,
         metavar="N",
         help="most lines to print of stdout, and of stderr, without the middle of a longer one; "
-        "-1 prints all; the default is %(default)s",
+        "the default, -1, prints all",
     )
 
 

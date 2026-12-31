@@ -760,7 +760,7 @@ def test_write_output_leaves_out_the_middle(
 ) -> None:
     cli.write_output(text, text, limit)
 
-    assert capsys.readouterr() == (printed.format("--max-lines -1 prints all"),) * 2
+    assert capsys.readouterr() == (printed.format("without --max-lines, all are printed"),) * 2
 
 
 def test_exec_keeps_the_whole_of_a_long_output(
@@ -768,7 +768,7 @@ def test_exec_keeps_the_whole_of_a_long_output(
 ) -> None:
     session.exec_cmd.return_value = CommandResult("make", 3, _numbered(21), "err\n")
 
-    assert _run(file, "exec", "h", "make") == 3
+    assert _run(file, "exec", "--max-lines", "20", "h", "make") == 3
 
     out, err = capsys.readouterr()
     kept = file.path.with_name("sessions.json.output") / "h.stdout"
@@ -779,7 +779,7 @@ def test_exec_keeps_the_whole_of_a_long_output(
     assert stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
     assert list(kept.parent.iterdir()) == [kept]
 
-    assert _run(file, "exec", "--max-lines", "-1", "h", "make") == 3
+    assert _run(file, "exec", "h", "make") == 3
     assert capsys.readouterr().out == _numbered(21)
 
 
@@ -790,7 +790,7 @@ def test_exec_prints_all_that_it_cannot_keep(
     file.path.parent.mkdir(parents=True)
     file.path.with_name("sessions.json.output").touch()  # in the place of the directory
 
-    assert _run(file, "exec", "h", "make") == 0
+    assert _run(file, "exec", "--max-lines", "20", "h", "make") == 0
 
     assert capsys.readouterr().out == _numbered(99)
 
@@ -823,13 +823,13 @@ def test_logs_and_wait_limit_the_lines(
     job.stream = stream
     job.wait.return_value = CommandResult("make", 3, "1\n2\n33\n4\n5\n", "err")
     session.get_job.return_value = job
-    cut = "1\n[diavlos-cli: 1 lines left out; --max-lines -1 prints all]\n33\n4\n5\n"
+    cut = "1\n[diavlos-cli: 1 lines left out; without --max-lines, all are printed]\n33\n4\n5\n"
 
     for command, status in (("logs", 0), ("wait", 3)):
         assert _run(file, command, "--max-lines", "4", "h", "a" * 32) == status
         assert capsys.readouterr() == (cut, "err")
-    for option in ("--max-lines=-1", "--follow"):
-        assert _run(file, "logs", option, "h", "a" * 32) == 0
+    for options in ([], ["--max-lines", "-1"], ["--follow"]):
+        assert _run(file, "logs", *options, "h", "a" * 32) == 0
         assert capsys.readouterr() == ("1\n2\n33\n4\n5\n", "err")
 
 
@@ -845,7 +845,7 @@ def test_logs_prints_what_it_read_before_an_error(
     job.stream = stream
     session.get_job.return_value = job
 
-    assert _run(file, "logs", "h", "a" * 32) == cli.FAILURE
+    assert _run(file, "logs", "--max-lines", "9", "h", "a" * 32) == cli.FAILURE
     assert capsys.readouterr() == ("out\n", "diavlos-cli: gone\n")
 
 
