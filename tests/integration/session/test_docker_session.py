@@ -271,15 +271,18 @@ async def test_pull_stays_in_the_container(
         made = await session.exec_cmd(
             "mkdir -p /data/good /data/bad/sub && echo content >/data/good/file && "
             "ln -s file /data/good/link && ln -s /etc/hostname /data/report && "
-            "ln -s ../../../../../../../../etc/hostname /data/bad/sub/link"
+            "ln -s /etc/hostname /data/bad/sub/link && mkdir /data/relative && "
+            "ln -s ../../../../../../../../etc/hostname /data/relative/link"
         )
         assert made.ok
 
         await session.sync_remote_to_local("/data/good", tmp_path / "good")
         assert (tmp_path / "good" / "link").read_text() == "content\n"
 
-        for name in ("report", "bad"):
-            with pytest.raises(TransportError, match="lead out of it"):
+        # Some versions of `docker cp` refuse the relative link themselves.
+        refused = {"report": "lead out", "bad": "lead out", "relative": "lead out|invalid symlink"}
+        for name, message in refused.items():
+            with pytest.raises(TransportError, match=message):
                 await session.sync_remote_to_local(f"/data/{name}", tmp_path / name)
             assert not (tmp_path / name).exists()
     finally:
