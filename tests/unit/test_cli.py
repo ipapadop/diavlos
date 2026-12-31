@@ -1147,6 +1147,146 @@ def test_a_job_is_cancelled_and_removed(
     getattr(job, method).assert_awaited_once_with()
 
 
+def test_a_job_is_found_by_the_start_of_its_id(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    jobs = [_job(), _job(), _job()]
+    for job, job_id in zip(jobs, ("abcd1" * 6 + "ab", "abcd2" * 6 + "ab", "ef" * 16), strict=True):
+        job.id = job_id
+    session.list_jobs.return_value = jobs
+
+    assert _run(file, "cancel", "h", "abcd2") == 0
+    jobs[1].cancel.assert_awaited_once_with()
+
+    assert _run(file, "cancel", "h", "abcd") == cli.FAILURE
+    assert capsys.readouterr().err == (
+        f"diavlos-cli: Several jobs match 'abcd': {jobs[0].id}, {jobs[1].id}\n"
+    )
+    assert _run(file, "cancel", "h", "efe") == cli.FAILURE  # too short
+    assert _run(file, "cancel", "h", "0000") == cli.FAILURE
+    jobs[0].cancel.assert_not_awaited()
+    jobs[2].cancel.assert_not_awaited()
+
+
+def test_status_shows_the_jobs_and_forwards(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _add(file.read(), "h", host="box")
+    session.forwards = [ResolvedForward(ForwardSpec(remote_port=80), 8080)]
+    session.reverse_forwards = []
+    session.list_jobs.return_value = [_job()]
+    printed = (
+        "handle: h\nname: diavlos-h\ntype: tmux\nhost: box\nstatus: active\n"
+        f"JOB{' ' * 31}STATUS     COMMAND\n{'a' * 32}  running    make\n"
+        f"TYPE     OPEN  LOCAL{' ' * 18}REMOTE\n"
+        f"forward  no    127.0.0.1:8080{' ' * 9}127.0.0.1:80\n"
+    )
+
+    assert _run(file, "status", "h") == 0
+    assert capsys.readouterr().out == printed
+
+    assert _run(file, "status", "--json", "h") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["jobs"] == [{"id": "a" * 32, "status": "running", "command": "make"}]
+    assert [row["local_port"] for row in report["forwards"]] == [8080]
+
+
+def test_status_of_all_sessions(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It opens only what it can't change, and no session hides the others or its own name."""
+    assert _run(file, "status") == 0
+    assert capsys.readouterr().out == ""
+    registry = file.read()
+    for handle_id in ("ok", "broken", "forwards", "gone"):
+        _add(registry, handle_id)
+    _add(registry, "down", host="box")
+    _add(registry, "new", state=SessionRecordState.CREATING)
+    registry.update_session_data("forwards", {"forwards": [{"any": 1}]})
+
+    async def session_status(_: Diavlos, handle_id: str) -> cli.SessionStatus:
+        if handle_id == "down":
+            msg = "no route"
+            raise TransportError(msg)
+        special = {"gone": cli.SessionStatus.VANISHED, "new": cli.SessionStatus.INCOMPLETE}
+        return special.get(handle_id, cli.SessionStatus.ACTIVE)
+
+    session = _session_mock()
+    session.forwards = session.reverse_forwards = []
+    session.list_jobs.return_value = [_job()]
+    ended = MagicMock(spec=cli.EndedSession)
+    ended.list_jobs.return_value = [_job(JobStatus.FINISHED)]
+    opened: list[str] = []
+
+    async def get_session(_: Diavlos, handle_id: str) -> MagicMock:
+        opened.append(handle_id)
+        if handle_id == "broken":
+            msg = "bad record"
+            raise cli.SessionStateError(msg)
+        return session
+
+    monkeypatch.setattr(Diavlos, "session_status", session_status)
+    monkeypatch.setattr(Diavlos, "get_session", get_session)
+    monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=ended))
+    # The lock file must not be opened for several sessions, because closing it drops all locks.
+    monkeypatch.setattr(cli.RegistryFile, "session", MagicMock(side_effect=AssertionError))
+
+    assert _run(file, "status", "--json") == 0
+
+    rows = {row["handle_id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert sorted(opened) == ["broken", "ok"]
+    assert {key: (row["status"], row["error"]) for key, row in rows.items()} == {
+        "ok": ("active", None),
+        "broken": ("active", "bad record"),
+        "forwards": ("active", None),
+        "gone": ("vanished", None),
+        "down": ("unreachable", "no route"),
+        "new": ("incomplete", None),
+    }
+    assert {key for key, row in rows.items() if row["jobs"]} == {"ok", "gone"}
+
+    assert _run(file, "status") == 0
+
+    printed = {text.split()[1]: text for text in capsys.readouterr().out.split("\n\n")}
+    assert "jobs and forwards: run diavlos-cli status forwards" in printed["forwards"]
+    assert "name: diavlos-down\n" in printed["down"]
+    assert "host: box\nstatus: unreachable\nerror: no route" in printed["down"]
+    assert printed["new"].endswith("status: incomplete\n")
+
+
+async def test_for_each_finishes_every_call_before_it_fails() -> None:
+    """The caller closes the session after an error, so no call may still use it."""
+    finished: list[int] = []
+
+    async def call(item: int) -> None:
+        if item == 0:
+            msg = "first"
+            raise ValueError(msg)
+        await asyncio.sleep(0.01)
+        finished.append(item)
+
+    with pytest.raises(ValueError, match="first"):
+        await cli.for_each(call, range(3))
+
+    assert finished == [1, 2]
+
+
+def test_status_of_a_session_that_ended(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ended = MagicMock(spec=cli.EndedSession)
+    ended.list_jobs.return_value = [_job(JobStatus.FINISHED)]
+    opened = contextlib.nullcontext(ended)
+    monkeypatch.setattr(cli, "open_jobs", AsyncMock(return_value=opened))
+    _add(file.read(), "h")
+
+    assert _run(file, "status", "h") == 0
+
+    out = capsys.readouterr().out
+    assert "status: vanished\n" in out
+    assert f"{'a' * 32}  finished   make\n" in out
+
+
 @pytest.mark.parametrize("command", ["logs", "wait", "cancel", "remove-job"])
 def test_an_unknown_job_is_an_error(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str], command: str
@@ -1518,6 +1658,7 @@ def test_exec_failure_prints_partial_output(
         ["pull", "h", "/a", "b"],
         ["forward", "h", "80"],
         ["jobs", "h"],
+        ["status", "h"],
     ],
 )
 def test_an_ended_session_is_kept(

@@ -124,7 +124,8 @@ diavlos-cli wait --timeout 60 my-task "$job"
   elapsed, it exits with 1 and prints `diavlos-cli: Job ... did not end within ...`. The job still
   runs, so call `wait` again.
 - To see the progress, read only the end of the output: `diavlos-cli logs my-task "$job" 2>&1 | tail`.
-- If you lose the ID, run `diavlos-cli jobs my-task`.
+- If you lose the ID, or take over from another agent, run `diavlos-cli status my-task`. It shows the
+  jobs and forwards of the session. Without a name, it shows all sessions.
 - `terminate` also kills the jobs of the session and deletes their output, so wait for a job before
   you end the session. `diavlos-cli cancel my-task "$job"` ends one job.
 - In Docker, a job starts in the directory of the container. Start its command with `cd DIR &&`.

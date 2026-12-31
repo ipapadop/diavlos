@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - `diavlos-cli` takes the name of a session, or the first characters of its handle, in place of the
   handle. `list` shows the names. See [Names and short handles](docs/cli.md#names-and-short-handles).
+- `diavlos-cli status`, which shows a session with its jobs and forwards in one call.
+- `diavlos-cli` takes the first characters of the ID of a job in place of the ID.
 - `--max-lines` for `diavlos-cli exec`, `wait`, and `logs`, which limits how many lines they print. See
   [Long output](docs/cli.md#long-output).
 - `FileSessionRegistry`, an optional registry that saves each change to a JSON file. Several processes
