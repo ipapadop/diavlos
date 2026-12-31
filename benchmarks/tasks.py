@@ -951,7 +951,9 @@ def prepare(task: Task, run: Run, instructions: str | None) -> Prepared:
         The run, with whole prompts.
     """
     prepared = task.prepare(run, random.Random(f"{task.seed}{run.number}"))
-    guide = run.checkout / "docs" / "agent-guide.md"
+    guide = run.checkout / "skills" / "diavlos" / "SKILL.md"
+    if not guide.exists():  # An older checkout has the guide in one page.
+        guide = run.checkout / "docs" / "agent-guide.md"
     if run.by_hand:
         tool = _fill(task.by_hand, command=run.command)
     else:

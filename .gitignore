@@ -14,5 +14,8 @@ sessions.json
 .coverage
 htmlcov/
 .superpowers/
-.agents/
+.agents/*
+!.agents/plugins/
+.agents/plugins/*
+!.agents/plugins/marketplace.json
 .codex/

@@ -78,7 +78,7 @@ names are as they should be. The medians of a report are those of the correct ru
 | Name | The prompt has |
 |---|---|
 | `quick-reference` | The text of the [quick reference](../docs/agent-quick-reference.md) |
-| `guide` | The order to read the [guide for agents](../docs/agent-guide.md) |
+| `guide` | The order to read the [skill](../skills/diavlos/SKILL.md) |
 | `tmux` | The order to use the plain tools, and four tips that save tokens |
 | `tmux-plain` | The same without the tips |
 

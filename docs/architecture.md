@@ -724,6 +724,7 @@ See [Command line](cli.md).
 | `unit/` | Unit tests for Diavlos, sessions, transports, manifests, and exceptions. |
 | `unit/test_static_conventions.py` | Enforces the rules for blocking calls, threads, and `TYPE_CHECKING`. |
 | `unit/test_logging.py` | Enforces the logging rules. |
+| `unit/test_skill.py` | Compares the skill, the quick reference, and the manifests with the code. |
 | `unit/session/test_custom_backend.py` | Runs the custom backend example on a real local shell. |
 | `integration/` | Opt-in tests against real tmux, dtach, Docker, SSH, and SSHFS. See [Integration testing](integration-testing.md). |
 | `release/` | Contract tests for distribution metadata and workflows. |
@@ -754,8 +755,25 @@ See [Command line](cli.md).
 |---|---|
 | `__main__.py` | Runs agents on the tasks, or compares the results of a file. |
 | `tasks.py` | The prompts, the files, and the check of each task. |
+| `agents.py` | Starts and stops agents, also for `evals/`. |
 | `measure.py` | Counts the tokens of an agent, and writes the comparison. |
 | `results.csv`, `RESULTS.md` | The recorded results. `tests/unit/test_benchmarks.py` keeps them the same. |
+
+### Agent skill: `skills/` and `evals/`
+
+| Path | Purpose |
+|---|---|
+| `skills/diavlos/SKILL.md` | What an agent loads with the skill. `tests/unit/test_skill.py` limits its size. |
+| `skills/diavlos/references/` | Pages that the agent opens only for a special case. |
+| `evals/cases.py` | Tasks for an agent with the skill, and the check of what is left on the machine. |
+| `evals/triggers.json` | Requests that must load the skill, and requests that must not. |
+| `evals/__main__.py` | Runs the agents and reports the results. |
+
+### Release: `scripts/`
+
+| Path | Purpose |
+|---|---|
+| `prepare_release.py` | Changes the version everywhere, and closes the changelog section. See [Releasing](releasing.md). |
 
 ### GitHub files: `.github/`
 
@@ -788,6 +806,7 @@ lists the pages.
 | [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting, threat model, and known limits |
 | [`CHANGELOG.md`](../CHANGELOG.md) | History in the Keep a Changelog format; user-visible changes go under `Unreleased` |
 | [`LICENSE`](../LICENSE) | Apache 2.0 license of the distribution |
+| `plugin.json`, `gemini-extension.json`, `.agents/plugins/`, `.claude-plugin/`, `.cursor-plugin/`, `.kimi-plugin/` | Manifests that let agents install the skill. See [Agent skill](agent-skill.md#the-manifests) |
 | `pyproject.toml`, `uv.lock` | Package metadata, tool configuration, and locked dependencies |
 | `.pre-commit-config.yaml` | Optional local hooks that run ruff and pyright through `uv` |
 

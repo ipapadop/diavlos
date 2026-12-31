@@ -58,6 +58,8 @@ All notable changes to this project are documented in this file. The format is b
   [Container options](docs/cli.md#container-options).
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
+- A [skill for agents](docs/agent-skill.md), which replaces the guide for agents, and manifests that let
+  Claude Code, Codex, Copilot, Cursor, Gemini CLI, and other agents install it from this repository.
 - A [quick reference for agents](docs/agent-quick-reference.md), a short text for the instructions
   that an agent always loads.
 

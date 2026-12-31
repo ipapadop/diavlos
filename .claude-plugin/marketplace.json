@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "diavlos",
+  "description": "The agent skill of Diavlos",
+  "owner": {
+    "name": "Yiannis Papadopoulos"
+  },
+  "plugins": [
+    {
+      "name": "diavlos",
+      "source": "./",
+      "description": "Run long, remote, and stateful shell work in durable tmux, screen, dtach, or Docker sessions with diavlos-cli"
+    }
+  ]
+}

@@ -8,8 +8,8 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/diavlos)](https://pypi.org/project/diavlos/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)][license]
 
-**Agents:** to run your work in Diavlos sessions, start with the [quick reference][agent-quick-reference].
-To change the code of Diavlos, read [`AGENTS.md`][agents].
+**Agents:** to run your work in Diavlos sessions, start with the [skill][agent-skill-file] or the
+shorter [quick reference][agent-quick-reference]. To change the code of Diavlos, read [`AGENTS.md`][agents].
 
 **Status:** version 0.1.0. The API may change between minor versions while Diavlos is at 0.x.
 
@@ -200,16 +200,23 @@ feature, such as jobs, the registry, file copies, forwards, and mounts.
 
 ### Use Diavlos from an agent
 
-Copy the [quick reference for agents][agent-quick-reference] into the instructions that the agent
-always loads. The agent opens the longer [guide for agents][agent-guide] only when it needs more, for
-example to recover from an error. `diavlos-cli --help` prints the address of the guide.
+Install the [agent skill][agent-skill]. The agent then loads the instructions only for work that needs
+a session. This repository is a plugin marketplace for it. In Claude Code:
+
+```text
+/plugin install diavlos --marketplace ipapadop/diavlos
+```
+
+[Agent skill][agent-skill] has the commands for Codex, Copilot, Cursor, Gemini CLI, and other agents.
+If most of the work needs sessions, copy the [quick reference][agent-quick-reference] into the
+instructions that the agent always loads instead. `diavlos-cli --help` prints the address of the skill.
 
 ## Documentation
 
 | Page | Content |
 |---|---|
 | [Quick reference for agents][agent-quick-reference] | A short text for the instructions of an agent |
-| [Guide for agents][agent-guide] | Errors, recovery, and session types, for an agent that needs more |
+| [Agent skill][agent-skill] | How to install the skill in each agent, and its manifests |
 | [Requirements][requirements] | Platforms, programs for each feature, and tested versions |
 | [Sessions][sessions] | Session types, commands, output, file copies, and termination |
 | [Transports][transports] | Local and SSH transports, shared connections, and SSH configuration |
@@ -222,6 +229,7 @@ example to recover from an error. `diavlos-cli --help` prints the address of the
 | [Architecture][architecture] | Components, design rules, and code map |
 | [Custom backends][custom-backends] | How to add a session type |
 | [Integration testing][integration-testing] | Tests against real hosts and daemons |
+| [Releasing][releasing] | The steps for an agent that prepares a release |
 | [Changelog][changelog] | Changes in each version |
 
 ## Contributing
@@ -246,8 +254,9 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 
 <!-- Full addresses, because PyPI shows this page without the repository. -->
 
-[agent-guide]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md
 [agent-quick-reference]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-quick-reference.md
+[agent-skill]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-skill.md
+[agent-skill-file]: https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md
 [agents]: https://github.com/ipapadop/diavlos/blob/main/AGENTS.md
 [architecture]: https://github.com/ipapadop/diavlos/blob/main/docs/architecture.md
 [automatic-sessions]: https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md#automatic-sessions
@@ -261,6 +270,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 [examples]: https://github.com/ipapadop/diavlos/blob/main/examples/README.md
 [forwards]: https://github.com/ipapadop/diavlos/blob/main/docs/forwards.md
 [integration-testing]: https://github.com/ipapadop/diavlos/blob/main/docs/integration-testing.md
+[releasing]: https://github.com/ipapadop/diavlos/blob/main/docs/releasing.md
 [license]: https://github.com/ipapadop/diavlos/blob/main/LICENSE
 [registry]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md
 [registry-persistence]: https://github.com/ipapadop/diavlos/blob/main/docs/registry.md#persistence

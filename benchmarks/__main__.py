@@ -9,10 +9,8 @@ import argparse
 import contextlib
 import http.server
 import json
-import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -23,7 +21,7 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from benchmarks import measure
+from benchmarks import agents, measure
 from benchmarks.tasks import REMOTE_HOST, REPOSITORY, TASKS, Prepared, Run, Task, call, prepare
 
 TMUX_TIPS = """\
@@ -37,19 +35,12 @@ BY_HAND = {"tmux": TMUX_TIPS, "tmux-plain": None}
 INSTRUCTIONS = ("quick-reference", "guide", *BY_HAND)
 AGENT_SECONDS = 1800
 HANGING_SECONDS = 2
-KILL_SECONDS = 3
 JOBS = 3  # that `forwards` and `killed` start
 AGENT = (
-    "claude",
-    "--print",
-    "--output-format=stream-json",
+    *agents.AGENT,
     "--include-partial-messages",
-    "--verbose",
     "--tools=Bash,Read",
     "--allowedTools=Bash,Read",
-    "--strict-mcp-config",
-    "--setting-sources=",
-    "--no-session-persistence",
 )
 
 
@@ -82,10 +73,7 @@ def _free_port() -> int:
 
 
 def _environment(run: Run) -> dict[str, str]:
-    """Return an environment in which tmux reaches the server of the run, and never that of the user."""
-    # tmux prefers TMUX, which is set if the benchmark runs inside tmux, to TMUX_TMPDIR.
-    kept = {name: value for name, value in os.environ.items() if name not in {"TMUX", "TMUX_PANE"}}
-    return {**kept, "TMUX_TMPDIR": str(run.directory / "tmux.d")}
+    return agents.environment(run.directory / "tmux.d")
 
 
 def _write_command(run: Run) -> None:
@@ -176,20 +164,6 @@ def _license_server(port: int, key: str | None) -> Generator[threading.Event]:
             server.shutdown()
 
 
-def _kill_tree(process_id: int) -> None:
-    """Kill an agent with the commands that it waits for, but not what it left in the background."""
-    children: dict[int, list[int]] = {}
-    for line in call("ps", "-eo", "pid=,ppid=").splitlines():
-        child, parent = map(int, line.split())
-        children.setdefault(parent, []).append(child)
-    tree = [process_id]
-    for parent in tree:
-        tree += children.get(parent, [])
-    for each in tree:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(each, signal.SIGKILL)
-
-
 def _run_agent(
     run: Run,
     prompt: Path,
@@ -206,26 +180,15 @@ def _run_agent(
         options: The arguments of the program.
         kill_at: Kill the agent a moment after this event.
     """
-    command = [*AGENT, f"--max-budget-usd={options.max_usd}"]
-    if options.model:
-        command.append(f"--model={options.model}")
-    transcript = run.directory / f"agent{agent}.jsonl"
-    deadline = time.monotonic() + AGENT_SECONDS
-    with prompt.open() as text, transcript.open("w") as output:
-        process = subprocess.Popen(
-            command, stdin=text, stdout=output, cwd=run.directory, env=_environment(run)
-        )
-        try:
-            while process.poll() is None and time.monotonic() < deadline:
-                if kill_at and kill_at.is_set():
-                    time.sleep(KILL_SECONDS)
-                    break
-                time.sleep(0.1)
-        finally:
-            if process.poll() is None:
-                _kill_tree(process.pid)
-            process.wait()
-    return transcript.read_text(errors="replace").splitlines()
+    return agents.run_agent(
+        [*AGENT, *agents.limits(options.max_usd, options.model)],
+        prompt,
+        run.directory / f"agent{agent}.jsonl",
+        run.directory,
+        _environment(run),
+        seconds=AGENT_SECONDS,
+        kill_at=kill_at,
+    )
 
 
 def _check(task: Task, run: Run, prepared: Prepared, answer: str) -> list[str]:
@@ -360,11 +323,9 @@ def main(arguments: list[str] | None = None) -> int:
     if any(options.out.iterdir()):
         print(f"{options.out} is not empty", file=sys.stderr)
         return 1
-    if any(TASKS[name].remote for name in options.tasks):
-        found = call("ssh", "-o", "BatchMode=yes", REMOTE_HOST, "uname -n", check=False)
-        if found != REMOTE_HOST:
-            print(f"SSH does not reach a host with the name {REMOTE_HOST}", file=sys.stderr)
-            return 1
+    if any(TASKS[name].remote for name in options.tasks) and not agents.reaches_remote_host():
+        print(f"SSH does not reach a host with the name {REMOTE_HOST}", file=sys.stderr)
+        return 1
     options.checkout = options.checkout.resolve()
     program = options.checkout / ".venv" / "bin" / "diavlos-cli"
     if not program.exists() and not set(options.instructions) <= set(BY_HAND):
