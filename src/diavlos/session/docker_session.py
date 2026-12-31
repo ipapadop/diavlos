@@ -136,6 +136,7 @@ class DockerSession(Session):
     docker_client: docker.DockerClient
     registry_schema = DockerSessionData
     runtime_class = DockerRuntime
+    automatic = True
 
     def __init__(
         self,

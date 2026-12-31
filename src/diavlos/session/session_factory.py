@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 _LAZY_BACKENDS: dict[str, str] = {SessionType.DOCKER: "diavlos.session.docker_session"}
 """Built-in backends imported on first lookup, so that importing Diavlos skips their SDKs."""
 
+_FIRST_AUTOMATIC: tuple[str, ...] = (SessionType.TMUX, SessionType.SCREEN, SessionType.DTACH)
+"""The types that rank before custom types in automatic creation. Docker ranks after them."""
+
 
 class SessionFactory:
     """Factory that creates, rebuilds, and cleans up sessions of the registered classes."""
@@ -64,6 +67,34 @@ class SessionFactory:
             raise TypeError(msg)
         SessionRegistry.register_schema(name, schema, stages_mounts=runtime.stages_mounts)
         cls._session_classes[name] = session_class
+
+    @classmethod
+    async def automatic_classes(cls, *, docker: bool) -> list[type[Session]]:
+        """Return the classes that take part in automatic creation, the preferred one first.
+
+        The order is tmux, screen, dtach, custom types in the order of registration, and Docker.
+
+        Args:
+            docker: If `True`, include Docker, which imports the Docker SDK.
+
+        Returns:
+            The classes whose `automatic` is `True`.
+        """
+        if docker:
+            await cls._get_session_class(SessionType.DOCKER)
+        names = [name for name in _FIRST_AUTOMATIC if name in cls._session_classes]
+        names += [
+            name
+            for name in cls._session_classes
+            if name not in _FIRST_AUTOMATIC and name != SessionType.DOCKER
+        ]
+        if docker:
+            names.append(SessionType.DOCKER)
+        return [
+            session_class
+            for name in names
+            if (session_class := cls._session_classes[name]).automatic
+        ]
 
     @classmethod
     async def rebuild(

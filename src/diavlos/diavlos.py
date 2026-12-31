@@ -2,8 +2,9 @@
 """Main diavlos module for managing sessions across multiple hosts."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from enum import StrEnum
+from functools import partial
 from typing import Any, Literal, NamedTuple, overload
 
 # The module, because it imports `DockerSession`, and with it the Docker SDK, on first use only.
@@ -15,9 +16,11 @@ from .forward import ForwardSpec, ReverseForwardSpec
 from .mount import MountSpec, SSHFSConfig
 from .registry import SessionRecordState, SessionRegistry
 from .registry.schema import validate_handle_id
-from .runtime import RuntimeStatus
+from .runtime import Runtime, RuntimeStatus
 from .session import DtachSession, EndedSession, Session, SessionFactory, TmuxSession
 from .session_type import SessionType
+from .tool_check import check_host
+from .tools import ToolStatus
 from .transport import SSHTransport, Transport
 
 logger = logging.getLogger(__name__)
@@ -190,6 +193,39 @@ class Diavlos:
         """
         self._check_host(kwargs.setdefault("host", self.host))
         return await self.factory.create(session_type, self.transport, self.registry, **kwargs)
+
+    async def check_tools(self) -> list[ToolStatus]:
+        """Check which session types can be used on the host of this instance.
+
+        The shell tools are checked with one command on the host, and Docker through its daemon.
+        Nothing is created or recorded. A type is left out if its class doesn't set `automatic`,
+        or its runtime has no check.
+
+        Returns:
+            The status of each type, in the order that automatic creation prefers them.
+
+        Raises:
+            TransportError: If the command on the host fails.
+        """
+        classes = await self.factory.automatic_classes(docker=True)
+        runtimes = [session_class.runtime_class for session_class in classes]
+
+        async def shell() -> list[ToolStatus]:
+            return list((await check_host(self.transport, runtimes)).tools.values())
+
+        async def service(runtime: type[Runtime]) -> list[ToolStatus]:
+            status = await runtime.check_service(self.host)
+            return [] if status is None else [status]
+
+        checks: list[Callable[[], Awaitable[list[ToolStatus]]]] = [shell]
+        checks += [partial(service, runtime) for runtime in runtimes]
+        found = await map_bounded(len(checks), lambda check: check(), checks)
+        statuses = {status.session_type: status for group in found for status in group}
+        return [
+            statuses[runtime.session_type]
+            for runtime in runtimes
+            if runtime.session_type in statuses
+        ]
 
     def list_sessions(self, *, include_incomplete: bool = False) -> list[str]:
         """List session handle IDs.

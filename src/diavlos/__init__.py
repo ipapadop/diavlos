@@ -50,6 +50,7 @@ from .session import (
     register_session,
 )
 from .session_type import SessionType
+from .tools import Feature, ToolStatus
 from .transport import LocalTransport, SSHTransport, Transport
 
 if TYPE_CHECKING:
@@ -72,6 +73,7 @@ __all__: list[str] = [
     "DockerSession",
     "DtachSession",
     "EndedSession",
+    "Feature",
     "FileSessionRegistry",
     "ForwardCleanupError",
     "ForwardConfigurationError",
@@ -114,6 +116,7 @@ __all__: list[str] = [
     "SyncFailure",
     "SyncMapping",
     "TmuxSession",
+    "ToolStatus",
     "Transport",
     "TransportError",
     "register_session",

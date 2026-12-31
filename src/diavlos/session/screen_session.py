@@ -54,6 +54,7 @@ class ScreenSession(SpooledSession):
     workspace: str
     registry_schema = ScreenSessionData
     runtime_class = ScreenRuntime
+    automatic = True
 
     def __init__(
         self,

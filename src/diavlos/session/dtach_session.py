@@ -65,6 +65,7 @@ class DtachSession(SpooledSession):
     paths: DtachPaths
     registry_schema = DtachSessionData
     runtime_class = DtachRuntime
+    automatic = True
 
     def __init__(
         self,

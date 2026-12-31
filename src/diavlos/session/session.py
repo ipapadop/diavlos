@@ -69,6 +69,8 @@ class Session(ABC):
 
     Attributes:
         registry_schema: The TypedDict describing the data the session stores in the registry.
+        automatic: `True` if the type takes part in the check of tools and in automatic creation;
+            `False` otherwise.
         handle_id: The unique handle identifier for the session.
         host: The host string the session runs on, or `None` for the local machine.
         registry: The registry holding the session's record.
@@ -87,6 +89,7 @@ class Session(ABC):
 
     registry_schema: ClassVar[type]
     runtime_class: ClassVar[type[Runtime]]
+    automatic: ClassVar[bool] = False
     _HOME_COMMAND: ClassVar[str] = 'printf %s "${HOME-}"'
     handle_id: str
     host: str | None
@@ -405,6 +408,15 @@ class Session(ABC):
             TransportError: If the transfer fails.
         """
         await self.transport.pull(remote_path, local_path)
+
+    @property
+    def session_type(self) -> str:
+        """The name of the session's type.
+
+        Returns:
+            The name, such as `tmux`.
+        """
+        return str(self.runtime_class.session_type)
 
     @property
     def forwards(self) -> list[ResolvedForward]:

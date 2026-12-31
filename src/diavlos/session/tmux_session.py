@@ -55,6 +55,7 @@ class TmuxSession(SpooledSession):
     workspace: str
     registry_schema = TmuxSessionData
     runtime_class = TmuxRuntime
+    automatic = True
 
     def __init__(
         self,

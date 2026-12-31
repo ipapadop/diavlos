@@ -31,6 +31,29 @@ def test_import_does_not_load_the_docker_sdk() -> None:
     assert _run(code) == "False"
 
 
+def test_automatic_classes_skip_docker() -> None:
+    """Without isolation, an automatic session does not pay for importing the Docker SDK."""
+    code = (
+        "import asyncio, sys\n"
+        "from diavlos import SessionFactory\n"
+        "classes = asyncio.run(SessionFactory.automatic_classes(docker=False))\n"
+        "print(*(cls.__name__ for cls in classes), 'docker' in sys.modules)"
+    )
+
+    assert _run(code) == "TmuxSession ScreenSession DtachSession False"
+
+
+def test_automatic_classes_load_docker() -> None:
+    code = (
+        "import asyncio\n"
+        "from diavlos import SessionFactory\n"
+        "classes = asyncio.run(SessionFactory.automatic_classes(docker=True))\n"
+        "print(*(cls.__name__ for cls in classes))"
+    )
+
+    assert _run(code) == "TmuxSession ScreenSession DtachSession DockerSession"
+
+
 def test_factory_loads_docker() -> None:
     """Looking up the Docker type imports and registers its session class."""
     code = (

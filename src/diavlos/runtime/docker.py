@@ -13,7 +13,7 @@ from docker.errors import APIError, NotFound
 from docker.models.containers import Container
 from docker.types import DeviceRequest
 
-from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, settled
+from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, settled, within
 from diavlos.container_options import ContainerOptions
 from diavlos.exceptions import MountSetupError, SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
@@ -22,6 +22,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .docker_errors import daemon_errors
@@ -46,6 +47,9 @@ STOP_TIMEOUT_SECONDS = 1
 A shell that runs as PID 1 ignores `SIGTERM`, so stopping such a container waits the full timeout.
 With Docker's own default, each of those releases would wait 10 seconds.
 """
+
+CHECK_SECONDS = 10.0
+"""The most seconds that the check of the Docker daemon takes."""
 
 
 def docker_client(host: str | None) -> docker.DockerClient:
@@ -98,6 +102,27 @@ def close_client(client: docker.DockerClient) -> None:
         client.close()
 
 
+async def _daemon_version(host: str | None) -> str | None:
+    """Return the version of the Docker daemon of a host, or `None` if it names none.
+
+    The thread that asks the daemon also closes the client, so a client is closed even if nothing
+    waits for the answer any more.
+
+    Raises:
+        SessionSetupError: If the daemon can't be reached.
+    """
+    client = await open_client(host)
+
+    def ask() -> object:
+        try:
+            return client.version().get("Version")
+        finally:
+            close_client(client)
+
+    version = await call_in_thread(ask)
+    return version if isinstance(version, str) else None
+
+
 class DockerRuntime(Runtime):
     """Runtime that starts, inspects, and removes one Diavlos session's container.
 
@@ -117,6 +142,7 @@ class DockerRuntime(Runtime):
     acquire_grace = None
     locator_key = "name"
     label = "Docker runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.ISOLATION})
     executable = "docker"
     ss_executable = "ss"
 
@@ -166,6 +192,28 @@ class DockerRuntime(Runtime):
         self.late_mount_root = late_mount_root
         self.late_mount_source: str | None = None
         self.options = options if options is not None else ContainerOptions()
+
+    @classmethod
+    async def check_service(cls, host: str | None) -> ToolStatus:
+        """Check that the Docker daemon of a host answers, and read its version.
+
+        Args:
+            host: The host string, such as `user@address`, or `None` for the local daemon.
+
+        Returns:
+            The status of Docker. A daemon that can't be reached, or doesn't answer within
+            `CHECK_SECONDS`, is not usable.
+        """
+        version = reason = None
+        try:
+            version = await within(_daemon_version(host), CHECK_SECONDS)
+        except SessionSetupError as exc:
+            # This package writes the message, so it holds no text of the SDK.
+            reason = str(exc)
+        except Exception as exc:
+            logger.debug("The Docker daemon check failed: %s", type(exc).__name__)
+            reason = "the Docker daemon did not answer"
+        return ToolStatus(cls.session_type, reason is None, version, cls.features, reason)
 
     async def check_staged_mounts(self) -> None:
         """Reject mounts if Docker runs containers in a virtual machine of its host.
