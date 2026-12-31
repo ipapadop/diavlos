@@ -20,9 +20,11 @@ import select
 import shlex
 import subprocess
 import sys
+import tempfile
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -66,6 +68,9 @@ LOCK_POLL_SECONDS = 0.05
 FAILURE = 1
 INTERRUPTED = 130
 BROKEN_PIPE = 141
+MAX_LINES = 20
+
+logger = logging.getLogger(__name__)
 
 
 class RegistryFile:
@@ -97,6 +102,60 @@ class RegistryFile:
             RegistryDataError: If the file doesn't hold a valid registry.
         """
         return FileSessionRegistry(self.path)
+
+    def _output_path(self, handle_id: str, stream: str) -> Path:
+        """Return the file for the last long output of a session.
+
+        Args:
+            handle_id: The handle of a session in the registry.
+            stream: `stdout` or `stderr`.
+
+        Returns:
+            A path in a directory beside the registry.
+        """
+        return self.path.with_name(f"{self.path.name}.output") / f"{handle_id}.{stream}"
+
+    def save_output(self, handle_id: str, stream: str, text: str) -> Path:
+        """Keep the whole output of a command that is printed in part.
+
+        It replaces the file of an earlier command in one step, so that a reader never finds a
+        mix of both.
+
+        Args:
+            handle_id: The handle of a session in the registry.
+            stream: `stdout` or `stderr`.
+            text: The output.
+
+        Returns:
+            The file, which only its owner can read.
+
+        Raises:
+            OSError: If the file can't be written.
+        """
+        path = self._output_path(handle_id, stream)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as output:
+                output.write(text)
+            Path(name).replace(path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+        return path
+
+    def remove_output(self, handle_id: str) -> None:
+        """Delete the output that was kept for a session that has ended.
+
+        Args:
+            handle_id: The handle of the session.
+        """
+        for stream in ("stdout", "stderr"):
+            path = self._output_path(handle_id, stream)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not delete %s: %s", path, type(exc).__name__)
 
     @asynccontextmanager
     async def locked(self) -> AsyncGenerator[SessionRegistry]:
@@ -554,6 +613,41 @@ def command_line(name: str, words: list[str]) -> str:
     return words[0] if len(words) == 1 else shlex.join(words)
 
 
+def write_output(
+    stdout: str, stderr: str, limit: int, save: Callable[[str, str], Path] | None = None
+) -> None:
+    """Print the output of a command, without the middle of a stream that has too many lines.
+
+    The end is the larger part, because most programs report their result there.
+
+    Args:
+        stdout: What the command wrote to stdout.
+        stderr: What the command wrote to stderr.
+        limit: The most lines to print of each stream, or -1 to print all.
+        save: Keeps a stream that is printed in part, given its name and its text, and returns the
+            file. `None` if the output can be read again. If it fails, all lines are printed.
+    """
+    for name, text, stream in (("stdout", stdout, sys.stdout), ("stderr", stderr, sys.stderr)):
+        lines = text.split("\n")
+        count = len(lines) - (not lines[-1])  # The text after the last newline can be empty.
+        if limit < 0 or count <= limit:
+            stream.write(text)
+            continue
+        where = "--max-lines -1 prints all"
+        if save is not None:
+            try:
+                where = f"all are in {save(name, text)}"
+            except OSError as exc:
+                logger.warning("Could not save the output: %s", type(exc).__name__)
+                stream.write(text)
+                continue
+        head = limit // 4
+        end = count - (limit - head)
+        stream.write("".join(f"{line}\n" for line in lines[:head]))
+        stream.write(f"[diavlos-cli: {count - limit} lines left out; {where}]\n")
+        stream.write("\n".join(lines[end:]))
+
+
 async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
     """Run a command in a session, and print its output once it ends or the time is over.
 
@@ -568,6 +662,7 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
         ValueError: If there is no command.
     """
     command = command_line("exec", args.command)
+    save = partial(file.save_output, args.handle)
     with await open_session(file, args.handle) as session:
         lift_time_limit(session)  # `--timeout` limits the command
         try:
@@ -575,13 +670,11 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
                 command, cwd=args.cwd, env=environment(args), timeout=args.timeout
             )
         except SessionTimeoutError as exc:
-            sys.stdout.write(exc.stdout)
-            sys.stderr.write(exc.stderr)
+            write_output(exc.stdout, exc.stderr, args.max_lines, save)
             if exc.stderr and not exc.stderr.endswith("\n"):
                 sys.stderr.write("\n")  # so that the error starts a line
             raise
-    sys.stdout.write(result.stdout)
-    sys.stderr.write(result.stderr)
+    write_output(result.stdout, result.stderr, args.max_lines, save)
     return result.exit_code
 
 
@@ -727,10 +820,18 @@ async def logs(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     with await open_session(file, args.handle) as session:
         job = await get_job(session, args.job)
-        async for chunk in job.stream(follow=args.follow):
-            stream = sys.stdout if chunk.stream == "stdout" else sys.stderr
-            stream.write(chunk.text)
-            stream.flush()
+        if args.follow or args.max_lines < 0:
+            async for chunk in job.stream(follow=args.follow):
+                stream = sys.stdout if chunk.stream == "stdout" else sys.stderr
+                stream.write(chunk.text)
+                stream.flush()
+            return 0
+        parts: dict[str, list[str]] = {"stdout": [], "stderr": []}
+        try:
+            async for chunk in job.stream(follow=False):
+                parts[chunk.stream].append(chunk.text)
+        finally:  # An error in between doesn't hide what was read.
+            write_output("".join(parts["stdout"]), "".join(parts["stderr"]), args.max_lines)
     return 0
 
 
@@ -746,8 +847,7 @@ async def wait(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     with await open_session(file, args.handle) as session:
         result = await (await get_job(session, args.job)).wait(args.timeout)
-    sys.stdout.write(result.stdout)
-    sys.stderr.write(result.stderr)
+    write_output(result.stdout, result.stderr, args.max_lines)
     return result.exit_code
 
 
@@ -1051,6 +1151,7 @@ async def terminate(file: RegistryFile, args: argparse.Namespace) -> int:
         await connect_to(registry, args.handle).terminate_session(
             args.handle, kill_children=not args.keep_children
         )
+        file.remove_output(args.handle)
     return 0
 
 
@@ -1098,6 +1199,7 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
                 status = await diavlos.session_status(handle_id)
                 if status in releasable:
                     await diavlos.terminate_session(handle_id)
+                    file.remove_output(handle_id)
             except (DiavlosError, OSError) as exc:
                 report_error(exc, handle_id)
                 exit_status = FAILURE
@@ -1177,6 +1279,44 @@ def add_command_line(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def line_limit(value: str) -> int:
+    """Read the argument of `--max-lines`.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The number of lines, or -1 for no limit.
+
+    Raises:
+        ArgumentTypeError: If the argument is something else.
+    """
+    try:
+        limit = int(value)
+    except ValueError:
+        limit = -2
+    if limit < -1:
+        msg = f"{value!r} is not a number of lines, or -1 for all"
+        raise argparse.ArgumentTypeError(msg)
+    return limit
+
+
+def add_line_limit(add_argument: Callable[..., argparse.Action]) -> None:
+    """Add the option that limits how much output a command prints.
+
+    Args:
+        add_argument: The method of a parser, or of a group, that adds an option.
+    """
+    add_argument(
+        "--max-lines",
+        type=line_limit,
+        default=MAX_LINES,
+        metavar="N",
+        help="most lines to print of stdout, and of stderr, without the middle of a longer one; "
+        "-1 prints all; the default is %(default)s",
+    )
+
+
 def add_shell_commands(
     add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
 ) -> None:
@@ -1189,6 +1329,7 @@ def add_shell_commands(
     command = add_parser("exec", parents=[handle], help="run a command, and exit with its status")
     command.set_defaults(run=execute)
     command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    add_line_limit(command.add_argument)
     add_scope_options(command)
     add_command_line(command)
     command = add_parser(
@@ -1239,12 +1380,17 @@ def add_job_commands(
     job.add_argument("job", help="ID of the job")
     command = add_parser("logs", parents=[job], help="print what a job wrote")
     command.set_defaults(run=logs)
-    command.add_argument("-f", "--follow", action="store_true", help="go on until the job ends")
+    group = command.add_mutually_exclusive_group()
+    group.add_argument(
+        "-f", "--follow", action="store_true", help="print all, and go on until the job ends"
+    )
+    add_line_limit(group.add_argument)
     command = add_parser(
         "wait", parents=[job], help="wait for a job, print its output, and exit with its status"
     )
     command.set_defaults(run=wait)
     command.add_argument("--timeout", type=float, metavar="SECONDS", help="longest time to wait")
+    add_line_limit(command.add_argument)
     command = add_parser("cancel", parents=[job], help="end a job")
     command.set_defaults(run=cancel)
     command = add_parser("remove-job", parents=[job], help="delete a job that has ended")

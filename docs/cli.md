@@ -7,7 +7,7 @@ can find them again.
 
 ```shell
 handle=$(diavlos-cli create tmux build /srv/project --host user@host)
-diavlos-cli exec "$handle" 'make -j8 2>&1 | tail'
+diavlos-cli exec "$handle" 'make -j8 2>&1'
 diavlos-cli attach "$handle"
 diavlos-cli list
 diavlos-cli terminate "$handle"
@@ -100,7 +100,7 @@ root](sessions.md#directory-of-the-session-root).
 The command is one line of shell, or a program with its arguments:
 
 ```shell
-diavlos-cli exec "$handle" 'make -j8 2>&1 | tail'
+diavlos-cli exec "$handle" 'make -j8 2>&1'
 diavlos-cli exec --timeout 60 "$handle" ls -l
 ```
 
@@ -117,6 +117,32 @@ commands](sessions.md#secrets-in-commands).
 
 The input of the command is empty. See [Commands that read
 input](sessions.md#commands-that-read-input).
+
+### Long output
+
+`exec`, `wait`, and `logs` print at most 20 lines of stdout and 20 lines of stderr, so that one
+very long output does not fill the context of an agent. If a stream has more lines, they print its first 5 and
+its last 15, with a line between them that says how many are left out:
+
+```text
+[diavlos-cli: 1200 lines left out; all are in /home/ada/.local/state/diavlos/sessions.json.output/HANDLE.stdout]
+```
+
+`--max-lines` sets another limit, and `--max-lines -1` prints everything. **If a program or a file
+takes the output, use `--max-lines -1`**, because the limit applies there too:
+
+```shell
+diavlos-cli exec --max-lines -1 "$handle" 'cat data.csv' > data.csv
+diavlos-cli logs --max-lines -1 "$handle" "$job" | grep error
+```
+
+- **exec** saves the whole stream in the named file, on the machine that runs `diavlos-cli`. Only you
+  can read the file. The next long output of the session replaces it, and `terminate` and `reconcile`
+  delete it. If the file cannot be written, `exec` prints everything. After a timeout, the file holds
+  only the [end of the output](sessions.md#running-commands) that Diavlos could read.
+- **wait** and **logs** save no file, because the job keeps its output. Run `logs --max-lines -1`.
+- **logs --follow** has no limit.
+- The limit counts lines. It does not shorten a long line.
 
 ### Stop a command
 

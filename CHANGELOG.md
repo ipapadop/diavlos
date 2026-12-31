@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `--max-lines` for `diavlos-cli exec`, `wait`, and `logs`. See
+  [Long output](docs/cli.md#long-output).
 - `FileSessionRegistry`, an optional registry that saves each change to a JSON file. Several processes
   can share the file. The registry stays in memory by default, and `on_change` is unchanged. See
   [Save to a file](docs/registry.md#save-to-a-file).
@@ -54,6 +56,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- `diavlos-cli exec`, `wait`, and `logs` print at most 20 lines of stdout and of stderr, and leave out
+  the middle of a longer one. If a script reads the output, add `--max-lines -1`.
 - A Docker daemon that runs containers in a virtual machine, on any system, is recognized by its
   kernel. Creation with SSHFS mounts, and a forward that is added later, then fail with a clear error.
 - A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.

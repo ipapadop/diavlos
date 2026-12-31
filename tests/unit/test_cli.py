@@ -737,6 +737,126 @@ def test_logs_copies_both_streams(
     assert follows == [bool(options)]
 
 
+def _numbered(count: int, end: str = "\n") -> str:
+    return "\n".join(map(str, range(1, count + 1))) + end
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "printed"),
+    [
+        (_numbered(8), 8, _numbered(8)),
+        (_numbered(8, end=""), 8, _numbered(8, end="")),
+        (_numbered(9), 8, "1\n2\n[diavlos-cli: 1 lines left out; {}]\n4\n5\n6\n7\n8\n9\n"),
+        (_numbered(9, end=""), 4, "1\n[diavlos-cli: 5 lines left out; {}]\n7\n8\n9"),
+        (_numbered(3), 1, "[diavlos-cli: 2 lines left out; {}]\n3\n"),
+        (_numbered(3), 0, "[diavlos-cli: 3 lines left out; {}]\n"),
+        (_numbered(999), -1, _numbered(999)),
+        ("", 0, ""),
+        ("a\rb\x0cc\u2028d\n", 1, "a\rb\x0cc\u2028d\n"),
+    ],
+)
+def test_write_output_leaves_out_the_middle(
+    capsys: pytest.CaptureFixture[str], text: str, limit: int, printed: str
+) -> None:
+    cli.write_output(text, text, limit)
+
+    assert capsys.readouterr() == (printed.format("--max-lines -1 prints all"),) * 2
+
+
+def test_exec_keeps_the_whole_of_a_long_output(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.exec_cmd.return_value = CommandResult("make", 3, _numbered(21), "err\n")
+
+    assert _run(file, "exec", "h", "make") == 3
+
+    out, err = capsys.readouterr()
+    kept = file.path.with_name("sessions.json.output") / "h.stdout"
+    assert f"\n5\n[diavlos-cli: 1 lines left out; all are in {kept}]\n7\n" in out
+    assert err == "err\n"
+    assert kept.read_text() == _numbered(21)
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert stat.S_IMODE(kept.parent.stat().st_mode) == 0o700
+    assert list(kept.parent.iterdir()) == [kept]
+
+    assert _run(file, "exec", "--max-lines", "-1", "h", "make") == 3
+    assert capsys.readouterr().out == _numbered(21)
+
+
+def test_exec_prints_all_that_it_cannot_keep(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session.exec_cmd.return_value = CommandResult("make", 0, _numbered(99), "")
+    file.path.parent.mkdir(parents=True)
+    file.path.with_name("sessions.json.output").touch()  # in the place of the directory
+
+    assert _run(file, "exec", "h", "make") == 0
+
+    assert capsys.readouterr().out == _numbered(99)
+
+
+@pytest.mark.parametrize("command", ["terminate", "reconcile"])
+def test_the_end_of_a_session_deletes_its_output(
+    file: cli.RegistryFile, hosts: dict[str | None, PerSessionTransport], command: str
+) -> None:
+    hosts[None] = _host()
+    with _locked(file) as registry:
+        _add(registry, "h")
+    kept = file.save_output("h", "stdout", "text")
+    other = file.save_output("other", "stderr", "text")
+
+    assert _run(file, command, *(["h"] if command == "terminate" else [])) == 0
+
+    assert not kept.exists()
+    assert other.exists()
+
+
+def test_logs_and_wait_limit_the_lines(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def stream(*, follow: bool) -> AsyncGenerator[JobOutput]:
+        yield JobOutput("stdout", "1\n2\n3")
+        yield JobOutput("stderr", "err")
+        yield JobOutput("stdout", "3\n4\n5\n")
+
+    job = _job()
+    job.stream = stream
+    job.wait.return_value = CommandResult("make", 3, "1\n2\n33\n4\n5\n", "err")
+    session.get_job.return_value = job
+    cut = "1\n[diavlos-cli: 1 lines left out; --max-lines -1 prints all]\n33\n4\n5\n"
+
+    for command, status in (("logs", 0), ("wait", 3)):
+        assert _run(file, command, "--max-lines", "4", "h", "a" * 32) == status
+        assert capsys.readouterr() == (cut, "err")
+    for option in ("--max-lines=-1", "--follow"):
+        assert _run(file, "logs", option, "h", "a" * 32) == 0
+        assert capsys.readouterr() == ("1\n2\n33\n4\n5\n", "err")
+
+
+def test_logs_prints_what_it_read_before_an_error(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def stream(*, follow: bool) -> AsyncGenerator[JobOutput]:
+        yield JobOutput("stdout", "out\n")
+        msg = "gone"
+        raise TransportError(msg)
+
+    job = _job()
+    job.stream = stream
+    session.get_job.return_value = job
+
+    assert _run(file, "logs", "h", "a" * 32) == cli.FAILURE
+    assert capsys.readouterr() == ("out\n", "diavlos-cli: gone\n")
+
+
+@pytest.mark.parametrize(
+    "options", [["--max-lines", "-2"], ["--max-lines", "x"], ["--follow", "--max-lines", "3"]]
+)
+def test_a_wrong_line_limit_is_refused(file: cli.RegistryFile, options: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        _run(file, "logs", *options, "h", "a" * 32)
+
+
 def test_wait_exit_status(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:

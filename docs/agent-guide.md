@@ -78,7 +78,8 @@ subshell, such as `(exit 3)`, to return a status.
 
 ## Read the result of exec
 
-`exec` prints the output of the command when the command ends, and exits with its status. An error
+`exec` prints the output of the command when the command ends, and exits with its status. It leaves
+out the middle of a [long output](cli.md#long-output). An error
 of `diavlos-cli` exits with 1 or 2, as a command can too, so check stderr to tell the two apart:
 
 | Exit status | Stderr | Meaning | Next step |
@@ -146,7 +147,7 @@ terminal, [interrupt it](#stop-a-command-that-hangs).
 3. To see the progress, read the end of the output, not all of it:
 
    ```shell
-   diavlos-cli logs "$handle" "$job" 2>&1 | tail -n 50
+   diavlos-cli logs "$handle" "$job"
    ```
 
 If you lose the ID, run `diavlos-cli jobs "$handle"`. To end a job early, run `diavlos-cli cancel

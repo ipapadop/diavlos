@@ -161,7 +161,7 @@ and how to add and remove mounts while a session runs.
 
 ```shell
 handle=$(diavlos-cli create tmux build /srv/project --host user@host)
-diavlos-cli exec "$handle" 'make -j8 2>&1 | tail'
+diavlos-cli exec "$handle" 'make -j8 2>&1'
 diavlos-cli attach "$handle"
 diavlos-cli list
 diavlos-cli terminate "$handle"
