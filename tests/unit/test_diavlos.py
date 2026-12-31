@@ -3,7 +3,6 @@ import asyncio
 import copy
 import inspect
 import logging
-from collections.abc import Generator
 from typing import Any, get_overloads
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -24,7 +23,6 @@ from diavlos.exceptions import (
 )
 from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRecordState, SessionRegistry
-from diavlos.registry.schema import registered_schemas
 from diavlos.runtime import DockerRuntime, Runtime, RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.tmux import TmuxRuntime
@@ -991,17 +989,7 @@ class _CustomRuntime(TmuxRuntime):
 
 class _CustomSession(TmuxSession):
     runtime_class = _CustomRuntime
-
-
-@pytest.fixture
-def custom_types(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """Restore the registered session classes and schemas after the test."""
-    monkeypatch.setattr(SessionFactory, "_session_classes", SessionFactory._session_classes.copy())
-    schemas = registered_schemas()
-    old_schemas = schemas.copy()
-    yield
-    schemas.clear()
-    schemas.update(old_schemas)
+    automatic = True
 
 
 @pytest.fixture

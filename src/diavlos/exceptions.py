@@ -173,6 +173,31 @@ class SessionSetupError(DiavlosError):
         self.failed_step = failed_step
 
 
+class NoUsableToolError(SessionSetupError):
+    """Raised when no tool on the host can start an automatic session.
+
+    Nothing is left of the attempts.
+
+    Attributes:
+        tools: The name of each session type and why it was passed over, the preferred type first.
+            A reason can hold the text of an error.
+    """
+
+    def __init__(self, tools: list[tuple[str, str]]) -> None:
+        """Initialize the error with the reason for each type.
+
+        Args:
+            tools: The name of each session type and why it was passed over.
+        """
+        reasons = "; ".join(f"{session_type}: {reason}" for session_type, reason in tools)
+        super().__init__(f"No tool can start the session: {reasons or 'no type takes part'}")
+        self.tools = tools
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle the argument, because `Exception` keeps only the message."""
+        return type(self), (self.tools,), self.__dict__
+
+
 class RegistryDataError(DiavlosError):
     """Raised when session registry data has an invalid structure."""
 

@@ -1,0 +1,603 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Automatic sessions: which types can start one, in which order, and when the next one is tried."""
+
+import asyncio
+import logging
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, ClassVar
+from unittest.mock import AsyncMock, call
+
+import pytest
+
+from diavlos import (
+    ContainerOptions,
+    Diavlos,
+    DiavlosError,
+    Feature,
+    ForwardConfigurationError,
+    ForwardSpec,
+    LocalTransport,
+    MountConfigurationError,
+    MountSpec,
+    NoUsableToolError,
+    ReverseForwardSpec,
+    Session,
+    SessionCleanupError,
+    SessionFactory,
+    SessionHostError,
+    SessionRegistry,
+    SessionSetupError,
+    SSHFSConfig,
+    SSHTransport,
+    ToolStatus,
+    TransportError,
+)
+from diavlos.runtime import DockerRuntime, Runtime
+from diavlos.runtime.tmux import TmuxRuntime
+from diavlos.session import TmuxSession
+from diavlos.tool_check import HostCheck
+from tests.unit.fakes import RecordingTransport
+
+SHELL_TYPES = ["tmux", "screen", "dtach"]
+MOUNTS = [MountSpec("/src", "/srv/project")]
+MOUNT_CONFIG = SSHFSConfig(source_host="user@source")
+ISOLATED = {"needs": {"isolation"}, "image": "debian"}
+
+
+def _status(session_type: str, reason: str | None = None) -> ToolStatus:
+    return ToolStatus(session_type, reason is None, "1.0", frozenset(), reason)
+
+
+class _Host:
+    """A host whose tools can be made unusable, and whose creations can be made to fail."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.unusable: dict[str, str] = {}
+        self.workspace_ok = True
+        self.failures: dict[str, BaseException] = {}
+        self.check = AsyncMock(side_effect=self._check)
+        self.service = AsyncMock(side_effect=lambda _host: self._answer("docker"))
+        self.create = AsyncMock(side_effect=self._create)
+        self.diavlos = Diavlos(RecordingTransport(), SessionFactory(), host="user@host")
+        monkeypatch.setattr("diavlos.automatic.check_host", self.check)
+        monkeypatch.setattr(DockerRuntime, "check_service", self.service)
+        monkeypatch.setattr(self.diavlos, "create_session", self.create)
+
+    @property
+    def tried(self) -> list[str]:
+        return [attempt.args[0] for attempt in self.create.await_args_list]
+
+    def options(self, attempt: int = 0) -> dict[str, Any]:
+        """The arguments of one creation."""
+        return self.create.await_args_list[attempt].kwargs
+
+    async def auto(self, workspace: str = "/srv/project", **kwargs: Any) -> Session:
+        return await self.diavlos.create_auto_session(workspace=workspace, **kwargs)
+
+    def _answer(self, session_type: str) -> ToolStatus:
+        return _status(session_type, self.unusable.get(session_type))
+
+    async def _check(
+        self, _transport: object, runtimes: list[type[Runtime]], *, workspace: str | None = None
+    ) -> HostCheck:
+        names = [str(runtime.session_type) for runtime in runtimes]
+        return HostCheck(
+            {name: self._answer(name) for name in names},
+            None if workspace is None else self.workspace_ok,
+        )
+
+    async def _create(self, session_type: str, **_kwargs: Any) -> Session:
+        if session_type in self.failures:
+            raise self.failures[session_type]
+        session_class = await SessionFactory._get_session_class(session_type)
+        session = object.__new__(session_class)
+        session.handle_id = "h"
+        return session
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch) -> _Host:
+    return _Host(monkeypatch)
+
+
+def _failure(step: Any = "runtime", cause: BaseException | None = None, **kwargs: Any) -> Exception:
+    error = SessionSetupError("secret text", failed_step=step, **kwargs)
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    ("unusable", "arguments", "picked"),
+    [
+        ([], {}, "tmux"),
+        (["tmux"], {}, "screen"),
+        (["tmux", "screen"], {}, "dtach"),
+        (["tmux"], {"needs": {"interrupt"}}, "dtach"),
+        (["tmux"], {"needs": [Feature.INTERRUPT, "attach"]}, "dtach"),
+        (["tmux"], {"session_root_parent": "/var/lib/work"}, "dtach"),
+    ],
+)
+async def test_choice(
+    host: _Host, unusable: list[str], arguments: dict[str, Any], picked: str
+) -> None:
+    host.unusable = dict.fromkeys(unusable, "not installed")
+
+    session = await host.auto(**arguments)
+
+    assert session.session_type == picked
+    assert host.tried == [picked]
+    host.service.assert_not_awaited()
+
+
+async def test_one_check_of_the_host(host: _Host) -> None:
+    """One command checks the workspace and only the tools that can start the session."""
+    await host.auto(needs={"interrupt"})
+
+    (check,) = host.check.await_args_list
+    assert check.args[0] is host.diavlos.transport
+    assert [runtime.session_type for runtime in check.args[1]] == ["tmux", "dtach"]
+    assert check.kwargs == {"workspace": "/srv/project"}
+
+
+async def test_common_arguments(host: _Host) -> None:
+    """What the caller gives reaches the creation of the picked type."""
+    host.unusable = {"tmux": "not installed", "screen": "not installed"}
+    forwards = [ForwardSpec(remote_port=80)]
+    reverse_forwards = [ReverseForwardSpec(local_port=90)]
+
+    await host.auto(
+        mounts=MOUNTS,
+        mount_config=MOUNT_CONFIG,
+        forwards=forwards,
+        reverse_forwards=reverse_forwards,
+        session_root_parent="/var//work/",
+        user_data={"a": 1},
+    )
+
+    assert host.options() == {
+        "host": "user@host",
+        "user_data": {"a": 1},
+        "workspace": "/srv/project",
+        "enter_workspace": True,
+        "keep_log": False,
+        "mounts": tuple(MOUNTS),
+        "mount_config": MOUNT_CONFIG,
+        "forwards": tuple(forwards),
+        "reverse_forwards": tuple(reverse_forwards),
+        "session_root_parent": "/var/work",
+    }
+
+
+@pytest.mark.parametrize(("needs", "keep_log"), [(set(), False), ({"capture"}, True)])
+async def test_dtach_options(host: _Host, needs: set[str], *, keep_log: bool) -> None:
+    host.unusable = {"tmux": "not installed", "screen": "not installed"}
+
+    await host.auto(needs=needs)
+
+    assert host.options()["keep_log"] is keep_log
+    assert host.options()["enter_workspace"] is True
+
+
+@pytest.mark.parametrize("session_type", ["tmux", "screen"])
+async def test_session_names(host: _Host, session_type: str) -> None:
+    host.unusable = {name: "not installed" for name in SHELL_TYPES if name != session_type}
+
+    await host.auto()
+    await host.auto()
+
+    names = {host.options(attempt)["session_name"] for attempt in range(2)}
+    assert len(names) == 2
+    assert all(re.fullmatch(r"diavlos-[0-9a-f]{8}", name) for name in names)
+
+
+@pytest.mark.parametrize("session_type", SHELL_TYPES)
+async def test_workspace_named_dash(host: _Host, session_type: str) -> None:
+    """`cd -- -` enters the previous directory, not the one named `-`."""
+    host.unusable = {name: "not installed" for name in SHELL_TYPES if name != session_type}
+
+    await host.auto("-")
+
+    assert host.check.await_args.kwargs == {"workspace": "./-"}
+    assert host.options()["workspace"] == "./-"
+
+
+async def test_isolation(host: _Host) -> None:
+    """The workspace is a directory in the container, so nothing on the host is checked."""
+    session = await host.auto(**ISOLATED)
+
+    assert session.session_type == "docker"
+    assert host.options()["image"] == "debian"
+    assert host.options()["options"] == ContainerOptions(working_dir="/srv/project")
+    host.check.assert_not_awaited()
+    host.service.assert_awaited_once_with("user@host")
+
+
+async def test_isolation_needs_an_image(host: _Host) -> None:
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto(needs={"isolation"})
+
+    reasons = dict(excinfo.value.tools)
+    assert list(reasons) == [*SHELL_TYPES, "docker"]
+    assert "image" in reasons["docker"]
+    assert "isolation" in reasons["tmux"]
+    assert host.check.await_count == host.service.await_count == host.create.await_count == 0
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error", "message"),
+    [
+        ({"image": "debian"}, ValueError, "isolation"),
+        ({"image": ""}, ValueError, "isolation"),
+        ({"needs": {"nope"}}, ValueError, "nope"),
+        ({"needs": "attach"}, ValueError, "attach"),
+        ({"session_root_parent": "work"}, ValueError, "session_root_parent"),
+        ({"mounts": MOUNTS}, MountConfigurationError, "SSHFSConfig"),
+        (
+            {"forwards": [ForwardSpec(remote_port=port, local_port=80) for port in (1, 2)]},
+            ForwardConfigurationError,
+            "same local port",
+        ),
+        (
+            {"reverse_forwards": [ReverseForwardSpec(local_port=80)] * 2},
+            ForwardConfigurationError,
+            "same local port",
+        ),
+        ({"host": "user@other"}, SessionHostError, "other"),
+        ({"host": None}, SessionHostError, "local machine"),
+    ],
+)
+async def test_refused_arguments(
+    host: _Host, arguments: dict[str, Any], error: type[Exception], message: str
+) -> None:
+    """A mistake of the caller is reported as it is, before the host is reached."""
+    with pytest.raises(error, match=message):
+        await host.auto(**arguments)
+
+    host.check.assert_not_awaited()
+    host.create.assert_not_awaited()
+
+
+async def test_missing_workspace(host: _Host) -> None:
+    host.workspace_ok = False
+
+    with pytest.raises(SessionSetupError, match="/srv/project") as excinfo:
+        await host.auto()
+
+    assert not isinstance(excinfo.value, NoUsableToolError)
+    host.create.assert_not_awaited()
+
+
+async def test_unreachable_host(host: _Host) -> None:
+    error = TransportError("ssh down")
+    host.check.side_effect = error
+
+    with pytest.raises(TransportError) as excinfo:
+        await host.auto()
+
+    assert excinfo.value is error
+    host.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("step", ["preflight", "runtime"])
+@pytest.mark.parametrize("cause", [None, TransportError("exited", exit_code=1)])
+async def test_next_tool(host: _Host, step: str, cause: Exception | None) -> None:
+    host.failures = {"tmux": _failure(step, cause)}
+
+    session = await host.auto()
+
+    assert session.session_type == "screen"
+    assert host.tried == ["tmux", "screen"]
+
+
+def _nested(cause: Exception) -> Exception:
+    middle = SessionSetupError("inspection failed")
+    middle.__cause__ = cause
+    return middle
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _failure(cleanup_error=SessionCleanupError("h", [])),
+        _failure("mounts"),
+        _failure("forwards"),
+        _failure("session_root"),
+        _failure(None),
+        _failure("preflight", TransportError("ssh down")),
+        _failure("runtime", _nested(TransportError("ssh down"))),
+        ValueError("bad"),
+        DiavlosError("unknown"),
+        TransportError("exited", exit_code=1),
+        asyncio.CancelledError(),
+    ],
+    ids=repr,
+)
+async def test_stops(host: _Host, error: BaseException) -> None:
+    """After an unclear failure, a second tool could leave two sessions."""
+    host.failures = {"tmux": error}
+
+    with pytest.raises(type(error)) as excinfo:
+        await host.auto()
+
+    assert excinfo.value is error
+    assert host.tried == ["tmux"]
+
+
+@pytest.mark.parametrize("waiting", ["check", "create", "service"])
+async def test_cancellation(host: _Host, waiting: str) -> None:
+    """A cancelled call ends at once and starts no further tool."""
+    started = asyncio.Event()
+
+    async def hang(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    getattr(host, waiting).side_effect = hang
+    task = asyncio.create_task(host.auto(**(ISOLATED if waiting == "service" else {})))
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(host.tried) == (1 if waiting == "create" else 0)
+
+
+@pytest.mark.parametrize("workspace", ["/srv/project", "/srv/project/sub", "/srv/x/../project/"])
+async def test_workspace_in_a_mount(host: _Host, workspace: str) -> None:
+    """The directory can be absent until the mount is made, and can be why the start fails."""
+    error = _failure("runtime")
+    host.failures = {"tmux": error}
+
+    with pytest.raises(SessionSetupError) as excinfo:
+        await host.auto(workspace, mounts=MOUNTS, mount_config=MOUNT_CONFIG)
+
+    assert excinfo.value is error
+    assert host.check.await_args.kwargs == {"workspace": None}
+    assert host.tried == ["tmux"]
+
+
+async def test_preflight_with_a_workspace_in_a_mount(host: _Host) -> None:
+    """The workspace plays no part in the preflight, so the next tool is tried."""
+    host.failures = {"tmux": _failure("preflight")}
+
+    session = await host.auto(mounts=MOUNTS, mount_config=MOUNT_CONFIG)
+
+    assert session.session_type == "screen"
+
+
+async def test_workspace_beside_a_mount(host: _Host) -> None:
+    host.failures = {"tmux": _failure("runtime")}
+
+    session = await host.auto("/srv/project2", mounts=MOUNTS, mount_config=MOUNT_CONFIG)
+
+    assert session.session_type == "screen"
+    assert host.check.await_args.kwargs == {"workspace": "/srv/project2"}
+
+
+async def test_no_tool_left(host: _Host) -> None:
+    last = SessionSetupError("no socket", failed_step="runtime")
+    host.failures = {"tmux": SessionSetupError("name taken", failed_step="preflight")}
+    host.failures["dtach"] = last
+    host.unusable = {"screen": "needs 4.0 or later"}
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto()
+
+    assert excinfo.value.tools == [
+        ("tmux", "name taken"),
+        ("screen", "needs 4.0 or later"),
+        ("dtach", "no socket"),
+    ]
+    assert excinfo.value.__cause__ is last
+    for session_type, reason in excinfo.value.tools:
+        assert f"{session_type}: {reason}" in str(excinfo.value)
+
+
+async def test_unusable_docker(host: _Host) -> None:
+    host.unusable = {"docker": "the Docker daemon did not answer"}
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto(**ISOLATED)
+
+    assert excinfo.value.tools[-1] == ("docker", "the Docker daemon did not answer")
+    assert excinfo.value.__cause__ is None
+    host.create.assert_not_awaited()
+
+
+async def test_long_session_root_parent(host: _Host) -> None:
+    """Dtach takes 37 bytes. The type is left out, and the call goes on."""
+    host.unusable = {"tmux": "not installed"}
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto(session_root_parent="/" + "p" * 37)
+
+    reasons = dict(excinfo.value.tools)
+    assert "37 bytes" in reasons["dtach"]
+    assert "session_root_parent" in reasons["screen"]
+    assert [runtime.session_type for runtime in host.check.await_args.args[1]] == ["tmux"]
+
+
+async def test_docker_target_host(host: _Host) -> None:
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto(**ISOLATED, forwards=[ForwardSpec(remote_port=80, target_host="db")])
+
+    assert "target_host" in dict(excinfo.value.tools)["docker"]
+    host.service.assert_not_awaited()
+
+
+class _CustomRuntime(TmuxRuntime):
+    session_type = "custom"
+
+
+class _CustomSession(TmuxSession):
+    runtime_class = _CustomRuntime
+    automatic = True
+
+
+@pytest.mark.usefixtures("custom_types")
+async def test_custom_type_ranks_after_the_built_in_types(host: _Host) -> None:
+    SessionFactory.register("custom", _CustomSession)
+    host.failures = {name: _failure() for name in SHELL_TYPES}
+
+    session = await host.auto()
+
+    assert isinstance(session, _CustomSession)
+    assert host.tried == [*SHELL_TYPES, "custom"]
+
+
+@pytest.mark.usefixtures("custom_types")
+async def test_subclass_does_not_inherit_the_choice(host: _Host) -> None:
+    """A registered subclass of a built-in class takes part only if it says so itself."""
+
+    class SilentSession(TmuxSession):
+        runtime_class = _CustomRuntime
+
+    SessionFactory.register("custom", SilentSession)
+    host.unusable = dict.fromkeys(SHELL_TYPES, "not installed")
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto()
+
+    assert [session_type for session_type, _ in excinfo.value.tools] == SHELL_TYPES
+    assert SilentSession not in await SessionFactory.automatic_classes(docker=True)
+
+
+@pytest.mark.usefixtures("custom_types")
+async def test_custom_type_that_isolates(host: _Host) -> None:
+    """Its workspace is no directory of the host, so it is used only if the caller asks for it."""
+
+    class IsolatingRuntime(_CustomRuntime):
+        features: ClassVar[frozenset[Feature]] = frozenset({Feature.ISOLATION})
+
+    class IsolatingSession(_CustomSession):
+        runtime_class = IsolatingRuntime
+        automatic = True
+
+    SessionFactory.register("custom", IsolatingSession)
+    host.unusable = dict.fromkeys(SHELL_TYPES, "not installed")
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto()
+    assert "isolation" in dict(excinfo.value.tools)["custom"]
+    host.create.assert_not_awaited()
+
+    session = await host.auto(**ISOLATED)
+    assert isinstance(session, IsolatingSession)
+    assert host.check.await_args == call(host.diavlos.transport, [IsolatingRuntime], workspace=None)
+    host.service.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("custom_types")
+async def test_type_without_options(host: _Host) -> None:
+    """A type that opts in but maps no arguments is a mistake of its author, and says so."""
+
+    class IncompleteSession(TmuxSession):
+        runtime_class = _CustomRuntime
+        automatic = True
+        automatic_options = Session.automatic_options
+
+    SessionFactory.register("custom", IncompleteSession)
+
+    with pytest.raises(NotImplementedError, match="automatic_options"):
+        await host.auto()
+
+    host.create.assert_not_awaited()
+
+
+async def test_logs(host: _Host, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="diavlos.automatic")
+    host.failures = {"tmux": _failure("runtime")}
+    host.unusable = {"screen": "needs 4.0 or later"}
+
+    await host.auto()
+
+    warning, picked = caplog.records
+    assert warning.levelno == logging.WARNING
+    assert "tmux" in warning.getMessage()
+    assert "SessionSetupError" in warning.getMessage()
+    assert picked.levelno == logging.INFO
+    assert "dtach" in picked.getMessage()
+    assert "tmux (SessionSetupError), screen (needs 4.0 or later)" in picked.getMessage()
+    assert "secret" not in caplog.text
+
+
+async def test_logs_hide_refused_arguments(host: _Host, caplog: pytest.LogCaptureFixture) -> None:
+    """The reason that a type gives for an argument can hold the argument."""
+    caplog.set_level(logging.INFO, logger="diavlos.automatic")
+
+    await host.auto(session_root_parent="/" + "s" * 40, needs={"attach"})
+    host.unusable = {"tmux": "not installed"}
+    with pytest.raises(NoUsableToolError):
+        await host.auto(session_root_parent="/" + "s" * 40)
+
+    assert "ssss" not in caplog.text
+
+
+async def test_default_host_of_ssh() -> None:
+    """Without `host`, the session is on the host of the transport."""
+    diavlos = Diavlos(SSHTransport("user@host"), SessionFactory())
+
+    with pytest.raises(SessionHostError):
+        await diavlos.create_auto_session(workspace="/w", host=None)
+    with pytest.raises(ValueError, match="isolation"):
+        await diavlos.create_auto_session(workspace="/w", image="debian")
+
+
+def test_docker_sdk_is_not_imported() -> None:
+    """Without isolation, an automatic session does not pay for importing the Docker SDK."""
+    code = (
+        "import asyncio, sys\n"
+        "from diavlos import Diavlos, LocalTransport, NoUsableToolError, SessionFactory\n"
+        "async def main():\n"
+        "    for runtime in SessionFactory._session_classes.values():\n"
+        "        runtime.runtime_class.executable = 'no-such-program'\n"
+        "    try:\n"
+        "        diavlos = Diavlos(LocalTransport(), SessionFactory())\n"
+        "        await diavlos.create_auto_session(workspace='/')\n"
+        "    except NoUsableToolError as exc:\n"
+        "        print([name for name, _ in exc.tools], 'docker' in sys.modules)\n"
+        "asyncio.run(main())"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+
+    assert result.stdout.strip() == "['tmux', 'screen', 'dtach'] False", result.stderr
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux missing")
+@pytest.mark.usefixtures("local_session_root")
+async def test_real_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local session starts in the workspace, and its record names the picked type."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    workspace = tmp_path / "a 'quoted' dir"
+    workspace.mkdir()
+    diavlos = Diavlos(LocalTransport(), SessionFactory(), SessionRegistry())
+
+    session = await diavlos.create_auto_session(workspace=str(workspace), user_data="mine")
+    try:
+        record = diavlos.registry.get_session(session.handle_id)
+        assert record is not None
+        assert (record["type"], record["user_data"]) == ("tmux", "mine")
+        assert "auto" not in record | record["data"]
+        result = await session.exec_cmd("pwd", timeout=30)
+        assert result.stdout == f"{workspace}\n"
+        assert len(diavlos.list_sessions(include_incomplete=True)) == 1
+    finally:
+        await session.terminate()
+
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+async def test_missing_workspace_on_a_real_host(tmp_path: Path) -> None:
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    with pytest.raises(SessionSetupError, match="missing"):
+        await diavlos.create_auto_session(workspace=str(tmp_path / "missing"))
+
+    assert diavlos.list_sessions(include_incomplete=True) == []

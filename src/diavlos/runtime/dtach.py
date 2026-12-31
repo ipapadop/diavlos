@@ -213,19 +213,30 @@ class DtachRuntime(Runtime):
         """
         self.stop_timeout = validate_stop_timeout(stop_timeout)
         super().__init__(transport, registry, session_root_parent=session_root_parent)
-        parent = self.session_root_parent
-        if parent is not None and len(os.fsencode(parent)) > MAX_SESSION_ROOT_PARENT_BYTES:
-            msg = (
-                "session_root_parent is too long for the socket of a dtach session, which allows "
-                f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes: {parent!r}"
-            )
-            raise ValueError(msg)
+        self.validate_parent_length(self.session_root_parent)
         self.workspace = workspace
         self.shell = shell
         self.host = host
         self.keep_log = keep_log
         self.enter_workspace = enter_workspace
         self._handle_id: str | None = None
+
+    @classmethod
+    def validate_parent_length(cls, parent: str | None) -> None:
+        """Reject a parent directory of the session root that makes the socket path too long.
+
+        Args:
+            parent: The normalized directory, or `None` for `/tmp`.
+
+        Raises:
+            ValueError: If it is too long.
+        """
+        if parent is not None and len(os.fsencode(parent)) > MAX_SESSION_ROOT_PARENT_BYTES:
+            msg = (
+                "session_root_parent is too long for the socket of a dtach session, which allows "
+                f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes: {parent!r}"
+            )
+            raise ValueError(msg)
 
     @classmethod
     def check_command(cls) -> str:

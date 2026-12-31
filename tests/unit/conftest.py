@@ -7,6 +7,8 @@ import pytest
 
 from diavlos import session_root
 from diavlos.forward import tunnel
+from diavlos.registry.schema import registered_schemas
+from diavlos.session import SessionFactory
 from diavlos.transport.ssh_transport import control_directory_name
 
 
@@ -39,3 +41,14 @@ def local_session_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
     monkeypatch.setattr(session_root, "SESSION_ROOT_PARENT", str(tmp_path))
     return tmp_path / session_root.SESSION_ROOT_PREFIX
+
+
+@pytest.fixture
+def custom_types(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Restore the registered session classes and schemas after the test."""
+    monkeypatch.setattr(SessionFactory, "_session_classes", SessionFactory._session_classes.copy())
+    schemas = registered_schemas()
+    old_schemas = schemas.copy()
+    yield
+    schemas.clear()
+    schemas.update(old_schemas)

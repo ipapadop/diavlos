@@ -78,7 +78,8 @@ class SessionFactory:
             docker: If `True`, include Docker, which imports the Docker SDK.
 
         Returns:
-            The classes whose `automatic` is `True`.
+            The classes that set `automatic` to `True` themselves. An inherited value doesn't count,
+            so that a registered subclass takes part only if its author chose so.
         """
         if docker:
             await cls._get_session_class(SessionType.DOCKER)
@@ -93,7 +94,7 @@ class SessionFactory:
         return [
             session_class
             for name in names
-            if (session_class := cls._session_classes[name]).automatic
+            if vars(session_class := cls._session_classes[name]).get("automatic", False)
         ]
 
     @classmethod

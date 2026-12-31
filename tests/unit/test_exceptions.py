@@ -16,6 +16,7 @@ from diavlos.exceptions import (
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
+    NoUsableToolError,
     RegistryDataError,
     SessionCleanupError,
     SessionExecutionError,
@@ -130,6 +131,7 @@ _FAILURES = [CleanupFailure("mount", "sshfs", "/target", OSError("busy"))]
             SessionSetupError("failed", cleanup_error=SessionCleanupError("h", _FAILURES)),
             {"handle_id", "cleanup_error"},
         ),
+        (NoUsableToolError([("tmux", "not installed")]), {"tools", "failed_step"}),
         (TransportError("failed", exit_code=3), {"exit_code"}),
         (SessionExecutionError("failed", exit_code=3), {"exit_code"}),
         (

@@ -153,7 +153,22 @@ class TmuxRuntime(Runtime):
                 the lines that Diavlos types.
         """
         super().__init__(transport, registry, session_root_parent=session_root_parent)
-        parent = self.session_root_parent
+        self.validate_parent_length(self.session_root_parent)
+        self.validate_session_name(session_name)
+        self.session_name = session_name
+        self.workspace = workspace
+        self.host = host
+
+    @classmethod
+    def validate_parent_length(cls, parent: str | None) -> None:
+        """Reject a parent directory of the session root that makes the typed lines too long.
+
+        Args:
+            parent: The normalized directory, or `None` for `/tmp`.
+
+        Raises:
+            ValueError: If it is too long.
+        """
         if (
             parent is not None
             and len(os.fsencode(shlex.quote(parent))) > MAX_SESSION_ROOT_PARENT_BYTES
@@ -163,10 +178,6 @@ class TmuxRuntime(Runtime):
                 f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes, with shell quotes: {parent!r}"
             )
             raise ValueError(msg)
-        self.validate_session_name(session_name)
-        self.session_name = session_name
-        self.workspace = workspace
-        self.host = host
 
     @classmethod
     def validate_session_name(cls, session_name: str) -> None:

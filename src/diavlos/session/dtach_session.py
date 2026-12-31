@@ -6,6 +6,7 @@ import shlex
 from collections.abc import Sequence
 from typing import Any, NotRequired, Self
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.exceptions import SessionExecutionError, TransportError
 from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, ReverseForwardSpec
 from diavlos.mount import MountManager, MountSpec, SSHFSConfig
@@ -19,6 +20,7 @@ from diavlos.runtime.dtach import (
 )
 from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature
 from diavlos.transport import Transport
 
 from .session import Session
@@ -250,6 +252,31 @@ class DtachSession(SpooledSession):
             registry=registry,
             keep_log=keep_log,
         )
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        """Map the arguments of an automatic creation to those of `create()`.
+
+        The session keeps a log only if `needs` has `Feature.CAPTURE`, because the log makes the
+        shell's stdout a pipe.
+
+        Args:
+            request: What the caller asks for.
+
+        Returns:
+            The arguments.
+
+        Raises:
+            ValueError: If the parent directory of the session root is too long.
+        """
+        DtachRuntime.validate_parent_length(request.session_root_parent)
+        return {
+            "workspace": request.workspace,
+            "enter_workspace": True,
+            "keep_log": Feature.CAPTURE in request.needs,
+            "session_root_parent": request.session_root_parent,
+            **request.resource_options(),
+        }
 
     def runtime_data(self) -> dict[str, Any]:
         """Return what locates this session's runtime when its record is gone.
