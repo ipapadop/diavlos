@@ -244,12 +244,12 @@ End the session when you are done."""
 def _same_shell(run: Run, steps: int) -> list[str]:
     """Check that all steps ran in order, and in one shell.
 
-    An agent can repeat a step, for example if it lost the output. That costs more, but is not wrong.
+    An agent can repeat steps, for example if it lost the output. That costs more, but is not wrong.
     """
     audit = run.directory / "audit"
     lines = [line.split() for line in audit.read_text().splitlines()] if audit.exists() else []
     problems: list[str] = []
-    order = [step for step, _ in itertools.groupby(line[0] for line in lines)]
+    order = list(dict.fromkeys(line[0] for line in lines))
     if order != [str(i + 1) for i in range(steps)]:
         problems.append("order of the steps")
     if len({line[1] for line in lines}) > 1:
@@ -732,7 +732,10 @@ def _check_pipeline(run: Run, expected: dict[str, Any], answer: str) -> list[str
     text = re.sub(r"[*`]", "", answer)
     problems = _missing(text, {"final code": expected["final"]})
     for name, (code, warnings) in expected["stages"].items():
-        values = rf"{name}\D{{1,60}}?(?<!\d){code}(?!\d)\D{{1,60}}?(?<!\d){warnings}(?!\d)"
+        # A remark can hold other numbers, such as "4 (batch 512 is too large)".
+        others = "|".join(other for other in expected["stages"] if other != name)
+        gap = rf"(?:(?!{others}).){{1,90}}?"
+        values = rf"{name}{gap}(?<!\d){code}(?!\d){gap}(?<!\d){warnings}(?!\d)"
         if not re.search(values, text, re.DOTALL):
             problems.append(f"first run of {name}")
     settings = configparser.ConfigParser()

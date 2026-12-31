@@ -156,6 +156,35 @@ def append(path: Path, rows: Iterable[Row]) -> None:
         writer.writerows(asdict(row) for row in rows)
 
 
+def summary(rows: Iterable[Row]) -> str:
+    """Compare the median cost with the quick reference to that with tmux, for each task and model.
+
+    Args:
+        rows: The results.
+
+    Returns:
+        A Markdown table with a line for each task and a column for each model.
+    """
+    costs: dict[tuple[str, str, str], dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    for row in rows:
+        costs[row.task, row.model, row.instructions][row.run] += row.cost
+    tasks = list(dict.fromkeys(task for task, _, _ in costs))
+    models = list(dict.fromkeys(model for _, model, _ in costs))
+    lines = [f"| Task | {' | '.join(f'Model {model}' for model in models)} |"]
+    lines.append(f"|---|{'---:|' * len(models)}")
+    for task in tasks:
+        medians = [
+            [
+                statistics.median(costs[task, model, name].values())
+                for name in ("quick-reference", "tmux")
+            ]
+            for model in models
+        ]
+        changes = [f"{round(100 * ours / base - 100):+d}%" for ours, base in medians]
+        lines.append(f"| `{task}` | {' | '.join(changes)} |")
+    return "\n".join(lines) + "\n"
+
+
 def report(rows: Iterable[Row]) -> str:
     """Compare the runs of each task in Markdown tables.
 
@@ -208,7 +237,7 @@ def _table(title: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> s
         change = (
             ""
             if base is None or key not in costs or key[1] == "-"
-            else f"{100 * costs[key] / base - 100:+.0f}%"
+            else f"{round(100 * costs[key] / base - 100):+d}%"
         )
         cells = (
             *key,

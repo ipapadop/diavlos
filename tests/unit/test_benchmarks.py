@@ -72,9 +72,11 @@ def test_measure_reports_an_agent_that_failed(lines: list[str], error: str) -> N
 
 
 def test_the_page_shows_the_recorded_results() -> None:
-    table = measure.report(measure.read(BENCHMARKS / "results.csv"))
+    rows = measure.read(BENCHMARKS / "results.csv")
+    page = (BENCHMARKS / "RESULTS.md").read_text()
 
-    assert table in (BENCHMARKS / "RESULTS.md").read_text()
+    assert measure.summary(rows) in page
+    assert measure.report(rows) in page
 
 
 def test_the_quick_reference_comes_from_the_checkout(tmp_path: Path) -> None:
@@ -137,6 +139,7 @@ def test_the_steps_of_state_lead_to_the_end(tmp_path: Path) -> None:
     [
         ([1, 2, 3, 4, 5, 6, 7, 8], {1}, []),
         ([1, 2, 2, 3, 4, 5, 6, 7, 8], {1}, []),
+        ([1, 2, 3, 1, 2, 3, 4, 5, 6, 7, 8], {1}, []),
         ([1, 3, 2, 4, 5, 6, 7, 8], {1}, ["order of the steps"]),
         ([1, 2, 3, 4, 5, 6, 7, 8], {1, 2}, ["same shell"]),
     ],
@@ -431,3 +434,21 @@ def test_matrix_must_run_at_the_same_time(tmp_path: Path) -> None:
 
     assert problems == [[], ["all at the same time"], []]
     assert TASKS["matrix"].check(run, expected, "")[0] == "result of debug"
+
+
+@pytest.mark.parametrize(("change", "problems"), [(0, []), (1, ["first run of transform"])])
+def test_pipeline_accepts_a_remark_with_a_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: int, problems: list[str]
+) -> None:
+    monkeypatch.setattr("benchmarks.tasks._ended", lambda _: [])
+    run = _run(tmp_path, "flow")
+    expected = prepare(TASKS["pipeline"], run, None).expected
+    (run.project / "settings.ini").write_text(f"[transform]\nbatch = {expected['batch']}\n")
+    counts = {name: count for name, (_, count) in expected["stages"].items()}
+    answer = f"""
+        | extract | 0 | {counts["extract"]} |
+        | transform | 4 (failed: batch 512 too large) | {counts["transform"] + change * 10} |
+        | load | 3 (`load: done`) | {counts["load"]} |
+        Final code: {expected["final"]}"""
+
+    assert TASKS["pipeline"].check(run, expected, answer) == problems
