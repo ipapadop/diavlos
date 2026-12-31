@@ -27,27 +27,39 @@ Version 0.1.0, the latest release, does not have `create auto`, which the skill 
 | Codex | `codex plugin marketplace add ipapadop/diavlos`, then `codex plugin add diavlos@diavlos` | `codex plugin marketplace upgrade` |
 | GitHub Copilot CLI | `copilot plugin marketplace add ipapadop/diavlos`, then `copilot plugin install diavlos@diavlos` | `copilot plugin update diavlos` |
 | VS Code | The command **Chat: Install Plugin from Source**, with `ipapadop/diavlos` | In the list of plugins |
-| Cursor | **Customize**, then **From GitHub Repository** | In the list of plugins |
-| Gemini CLI | `gemini extensions install https://github.com/ipapadop/diavlos` | `gemini extensions update diavlos` |
-| Qwen Code | `qwen extensions install ipapadop/diavlos:diavlos` | `qwen extensions update diavlos` |
+| Cursor | In a team marketplace, **Import from a repository**. Otherwise, `npx skills add ipapadop/diavlos` | In the marketplace, or `npx skills update` |
+| Gemini CLI | `gemini extensions install https://github.com/ipapadop/diavlos --ref main` | `gemini extensions update diavlos` |
+| Qwen Code | `qwen extensions install https://github.com/ipapadop/diavlos --ref main` | `qwen extensions update diavlos` |
 | Factory Droid | `droid plugin marketplace add ipapadop/diavlos`, then `droid plugin install diavlos@diavlos` | `droid plugin update` |
 | Junie | `/extensions marketplace add ipapadop/diavlos`, then `/extensions install diavlos` | `/extensions update diavlos` |
 | Antigravity | `agy plugin install https://github.com/ipapadop/diavlos` | Install it again |
 | Goose | `goose plugin install https://github.com/ipapadop/diavlos.git` | `goose plugin update diavlos` |
-| Devin | `devin plugins install ipapadop/diavlos` | `devin plugins update diavlos` |
-| Kimi Code | `/plugins install https://github.com/ipapadop/diavlos` | Install it again |
+| Grok | `grok plugin install ipapadop/diavlos --trust`, then `grok plugin enable diavlos` | `grok plugin update diavlos` |
+| Devin | `devin plugins install ipapadop/diavlos`, after you sign in | `devin plugins update diavlos` |
+| Kimi Code | `/plugins install https://github.com/ipapadop/diavlos/tree/main` | Install it again |
 | Kiro | **Import power from a repository URL** | Import it again |
 | Pi | `pi install git:github.com/ipapadop/diavlos` | `pi update --extensions` |
 | OpenHands | `/add-skill ipapadop/diavlos/skills/diavlos` | Add it again |
-| Amp | `amp skill add ipapadop/diavlos` | Add it again |
-| OpenCode, Cline, Kilo Code, and others | `npx skills add ipapadop/diavlos` | `npx skills update` |
+| Amp | `amp skill add ipapadop/diavlos --global` | Add it again |
+| OpenCode, Cline, Kilo Code, Mistral Vibe, and others | `npx skills add ipapadop/diavlos` | `npx skills update` |
 
-We installed the plugin with Claude Code and Codex from GitHub, and with Copilot CLI, Gemini CLI, and
-Qwen Code from a local checkout, and found the skill with `npx skills`. We did not run the commands for the other
-agents. They are from the documentation of each agent, or for Antigravity from a README of a third party. Only Claude Code ran the [evaluation](../evals/README.md).
+- **Codex shows its model only the names of skills**, not their descriptions, so it can miss this one.
+  Name Diavlos in the request, or set `omit_skill_descriptions = false` under `[features]` in
+  `~/.codex/config.toml`.
+- **Gemini CLI, Qwen Code, and Kimi Code prefer the latest release**, and 0.1.0 does not have the skill.
+  The commands above therefore name `main`.
+
+What we ran:
+
+| Check | Agents |
+|---|---|
+| Installed the plugin, or found the skill after `npx skills` | Claude Code, Codex, Copilot CLI, Gemini CLI, Qwen Code, Factory Droid, Antigravity, Goose, Grok, Pi, OpenCode, Kilo Code |
+| Did not run. The commands are from the documentation of the agent | VS Code, Cursor, Junie, Devin, Kimi Code, Kiro, OpenHands, Amp, Cline, Mistral Vibe |
+
+Most of these installs used a local checkout. Only Claude Code ran the [evaluation](../evals/README.md).
 
 An agent without any of this can use a copy of the directory `skills/diavlos` in its own directory for
-skills. Many agents read `~/.agents/skills`.
+skills. Most agents above read `~/.agents/skills`, and Cline reads `~/.cline/skills`.
 
 ## The manifests
 
@@ -55,9 +67,10 @@ Each agent looks for a file of its own, but all of them lead to the one copy of 
 
 | File | Read by |
 |---|---|
-| `plugin.json` | The [Agent Plugins](https://agent-plugins.org) format: Codex, Copilot, VS Code, Cursor, Qwen Code, Antigravity, Kiro, Goose, Devin, and OpenHands |
-| `.claude-plugin/marketplace.json` | Claude Code, Codex, Copilot CLI, Factory Droid, Junie, and `npx skills` |
-| `.cursor-plugin/marketplace.json` | Cursor |
+| `plugin.json` | The [Agent Plugins](https://agent-plugins.org) format: Codex, Copilot, VS Code, Qwen Code, Antigravity, Kiro, Goose, Grok, Devin, and OpenHands |
+| `.agents/plugins/marketplace.json` | Codex |
+| `.claude-plugin/marketplace.json` | Claude Code, Copilot CLI, Factory Droid, Junie, and `npx skills` |
+| `.cursor-plugin/marketplace.json` and `plugin.json` | Cursor |
 | `gemini-extension.json` | Gemini CLI |
 | `.kimi-plugin/plugin.json` | Kimi Code |
 

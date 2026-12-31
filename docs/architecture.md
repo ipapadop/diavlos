@@ -799,7 +799,7 @@ lists the pages.
 | [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting, threat model, and known limits |
 | [`CHANGELOG.md`](../CHANGELOG.md) | History in the Keep a Changelog format; user-visible changes go under `Unreleased` |
 | [`LICENSE`](../LICENSE) | Apache 2.0 license of the distribution |
-| `plugin.json`, `gemini-extension.json`, `.claude-plugin/`, `.cursor-plugin/`, `.kimi-plugin/` | Manifests that let agents install the skill. See [Agent skill](agent-skill.md#the-manifests) |
+| `plugin.json`, `gemini-extension.json`, `.agents/plugins/`, `.claude-plugin/`, `.cursor-plugin/`, `.kimi-plugin/` | Manifests that let agents install the skill. See [Agent skill](agent-skill.md#the-manifests) |
 | `pyproject.toml`, `uv.lock` | Package metadata, tool configuration, and locked dependencies |
 | `.pre-commit-config.yaml` | Optional local hooks that run ruff and pyright through `uv` |
 

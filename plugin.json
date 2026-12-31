@@ -17,5 +17,15 @@
     "ssh",
     "remote-execution",
     "long-running-jobs"
-  ]
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Diavlos",
+        "shortDescription": "Durable sessions for long, remote, and stateful shell work",
+        "developerName": "Yiannis Papadopoulos",
+        "category": "Developer Tools"
+      }
+    }
+  }
 }

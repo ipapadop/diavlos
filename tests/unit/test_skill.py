@@ -21,7 +21,12 @@ MAIN = SKILL / "SKILL.md"
 PAGES = [*sorted(SKILL.rglob("*.md")), ROOT / "docs" / "agent-quick-reference.md"]
 LARGEST_MAIN = 8_500
 """Bytes that an agent loads with the skill. Raise it only if each task needs the new text."""
-MANIFESTS = ["plugin.json", "gemini-extension.json", ".kimi-plugin/plugin.json"]
+MANIFESTS = [
+    "plugin.json",
+    "gemini-extension.json",
+    ".cursor-plugin/plugin.json",
+    ".kimi-plugin/plugin.json",
+]
 MARKETPLACES = [".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json"]
 
 
@@ -156,4 +161,6 @@ def test_manifests_agree() -> None:
         assert entry == [
             {"name": "diavlos", "source": "./", "description": manifests[0]["description"]}
         ]
+    (codex,) = _load(".agents/plugins/marketplace.json")["plugins"]
+    assert (codex["name"], codex["source"]) == ("diavlos", {"source": "local", "path": "./"})
     assert {manifest["description"] for manifest in manifests} == {manifests[0]["description"]}
