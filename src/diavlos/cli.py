@@ -456,8 +456,13 @@ async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
     if state != "active":
         msg = f"Session {handle_id!r} is {state}; end it with: diavlos-cli terminate {handle_id}"
         raise SessionStateError(msg)
-    session = await connect_to(registry, handle_id).get_session(handle_id)
+    diavlos = connect_to(registry, handle_id)
+    session = await diavlos.get_session(handle_id)
     if session is None:
+        if await diavlos.session_status(handle_id) is not SessionStatus.VANISHED:
+            # It can still run, so the error must not suggest to end it.
+            msg = f"The record of session {handle_id!r} can't be used"
+            raise SessionStateError(msg)
         msg = (
             f"Session {handle_id!r} no longer runs; "
             f"release it with: diavlos-cli terminate {handle_id}"

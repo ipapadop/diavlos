@@ -472,7 +472,10 @@ job. Its input is empty.
 - If a tmux or dtach session ends without `terminate()`, a job can keep running. See [Jobs of a
   session that ended](#jobs-of-a-session-that-ended).
 - In dtach, a running job keeps the terminal open. If the shell ends meanwhile, for example because
-  of `exit`, the session therefore stays `ACTIVE` until the job ends, and takes no commands.
+  of `exit`, the session therefore stays `ACTIVE` until the job ends, and takes no commands. On a
+  macOS host, it then also stays `ACTIVE` until you send it another command, which does not run.
+  While the session is `ACTIVE`, use `get_session()` to read its jobs, and give `exec_cmd()` a
+  `timeout`.
 - If the shell of the session cannot give a job a process group of its own, `cancel()` raises
   `SessionExecutionError`. It signals nothing, because the signal would end the session. This
   applies to a dtach session with dash as its shell.
@@ -489,7 +492,10 @@ run. `get_ended_session()` finds them:
 ended = await diavlos.get_ended_session(handle_id)
 if ended is not None:
     for job in await ended.list_jobs():
-        print(job.id, await job.status())
+        if await job.status() is JobStatus.RUNNING:
+            await job.cancel()
+        async for part in job.stream():
+            print(part.text, end="")
     await diavlos.terminate_session(handle_id)  # Deletes the files of the jobs.
 ```
 

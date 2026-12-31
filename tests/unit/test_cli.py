@@ -1285,6 +1285,9 @@ def test_an_ended_session_is_kept(
     arguments: list[str],
 ) -> None:
     """Only `terminate` and `reconcile` release it, also if it left no jobs."""
+    monkeypatch.setattr(
+        Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.VANISHED)
+    )
     monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
     monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=None))
     _add(file.read(), "h")
@@ -1295,6 +1298,25 @@ def test_an_ended_session_is_kept(
         "diavlos-cli: Session 'h' no longer runs; release it with: diavlos-cli terminate h\n"
     )
     assert _handles(file) == ["h"]
+
+
+@pytest.mark.parametrize("command", ["capture", "jobs"])
+def test_an_unusable_record_does_not_suggest_a_release(
+    file: cli.RegistryFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """The session can still run."""
+    monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.UNUSABLE)
+    )
+    _add(file.read(), "h")
+
+    assert _run(file, command, "h") == cli.FAILURE
+
+    assert capsys.readouterr().err == "diavlos-cli: The record of session 'h' can't be used\n"
 
 
 def test_interrupt_and_capture(
