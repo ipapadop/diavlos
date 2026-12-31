@@ -76,9 +76,10 @@ the shell free, and keeps its output and exit status for later.
   `(set -e; make; make install)`.
 - **For many small steps, write a short script or loop** and run it in one `exec`. One call for each
   step repeats the whole command line and your context each time.
-- **Commands have no input.** Answer prompts in advance with an option such as `-y`, or a pipe. Use
-  `sudo -n` and `ssh -o BatchMode=yes`, because a password prompt would take your next command as its
-  answer.
+- **Commands have no input.** Answer prompts in advance with an option such as `-y`, or a
+  pipe inside the line. `exec` does not forward its own input, and refuses to run if you pipe data into
+  it; send a file with `push`. Use `sudo -n` and `ssh -o BatchMode=yes`, because a password prompt would
+  take your next command as its answer.
 
 ## Leave work for later, or take it over
 

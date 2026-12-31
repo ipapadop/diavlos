@@ -188,7 +188,10 @@ diavlos-cli exec --cwd /srv/project --env CI=1 --env "NAME=two words" "$handle" 
 **Caution:** Other users can see the values of `--env` in the list of processes. See [Secrets in
 commands](sessions.md#secrets-in-commands).
 
-The input of the command is empty. See [Commands that read
+The input of the command is empty. `exec` does not send the caller's standard input to the
+session. If redirected input already has bytes, `exec` refuses to run; if a pipe is still open
+with no bytes available, it warns and runs without waiting for input. Use [`push`](#file-copies)
+to send a file or pipe answers inside the command. See [Commands that read
 input](sessions.md#commands-that-read-input).
 
 ### Time limits

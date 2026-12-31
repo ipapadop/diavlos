@@ -13,7 +13,7 @@ so check stderr to tell the two apart:
 
 | Exit status | Stderr | Meaning | Next step |
 |---|---|---|---|
-| Not 0 | No line that starts with `diavlos-cli` | The command failed | Read its output |
+| Not 0 | No line that starts with `diavlos-cli`, except a warning | The command failed | Read its output |
 | 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs). Do not run it again |
 | 1 | `diavlos-cli: Job ... did not end within ...` | The timeout of `wait` elapsed, and the job still runs | Call `wait` again |
 | 1 | `diavlos-cli: The session did not answer within ...` | The timeout elapsed before the command started, so it did not run | Run it again, with a longer timeout |
@@ -22,6 +22,8 @@ so check stderr to tell the two apart:
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
+| 1 | `diavlos-cli: exec does not forward standard input ...` | You sent data to the input of `exec`, so the command did not run | Put the pipe inside the line, or send the data with `push` |
+| Any | `diavlos-cli: warning: exec ignores standard input ...` | Your shell tool keeps the input open. The command ran as usual | Read the result. To avoid the warning, add `</dev/null` to `exec` |
 | 2 | A line that starts with `usage: diavlos-cli`, then a line with `error:` | The arguments of `diavlos-cli` are wrong, and no command ran | Correct the arguments. Options go before the handle |
 
 After a timeout in tmux, screen, or dtach, the next command waits until the first one ends. In

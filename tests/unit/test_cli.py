@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import pty
 import re
 import signal
 import stat
@@ -1835,6 +1836,100 @@ def test_list_shows_what_create_stored(
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].endswith(r"mine\x1b[2K")
     assert lines[2].split() == ["b", "diavlos-b", "tmux", "active", "-", "local", "-"]
+
+
+@pytest.mark.parametrize("source", ["pipe", "file"])
+def test_exec_refuses_ready_stdin_without_starting_or_consuming_it(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    source: str,
+) -> None:
+    session.exec_cmd.return_value = CommandResult("cat > keep", 0, "", "")
+    if source == "pipe":
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b"new")
+        os.close(write_fd)
+        stream = os.fdopen(read_fd)
+    else:
+        path = tmp_path / "input"
+        path.write_text("new")
+        stream = path.open()
+    with stream:
+        monkeypatch.setattr(sys, "stdin", stream)
+        assert _run(file, "exec", "h", "cat > keep") == cli.FAILURE
+        assert stream.read() == "new"
+
+    error = capsys.readouterr().err
+    assert "standard input" in error
+    assert "push" in error
+    session.exec_cmd.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "source", ["empty-pipe", "open-pipe", "empty-file", "at-eof", "closed", "devnull", "tty"]
+)
+def test_exec_accepts_empty_or_closed_stdin(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    source: str,
+) -> None:
+    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    with contextlib.ExitStack() as stack:
+        if source in {"empty-pipe", "open-pipe"}:
+            read_fd, write_fd = os.pipe()
+            stream = stack.enter_context(os.fdopen(read_fd))
+            if source == "empty-pipe":
+                os.close(write_fd)
+            else:
+                stack.callback(os.close, write_fd)
+        elif source in {"empty-file", "at-eof"}:
+            path = tmp_path / "empty"
+            path.write_text("already read" if source == "at-eof" else "")
+            stream = stack.enter_context(path.open())
+            stream.read()
+        elif source == "tty":
+            try:
+                master, slave = pty.openpty()
+            except OSError:
+                pytest.skip("no pseudo-terminal available")
+            stack.callback(os.close, master)
+            stream = stack.enter_context(os.fdopen(slave))
+        else:
+            stream = stack.enter_context(Path(os.devnull).open())
+            if source == "closed":
+                stream.close()
+        monkeypatch.setattr(sys, "stdin", stream)
+        assert _run(file, "exec", "h", "true") == 0
+    session.exec_cmd.assert_awaited_once()
+    error = capsys.readouterr().err
+    if source == "open-pipe":
+        assert "standard input" in error
+        assert "push" in error
+    else:
+        assert error == ""
+
+
+def test_exec_warns_when_input_pending_count_is_unavailable(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    read_fd, write_fd = os.pipe()
+    os.close(write_fd)
+    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    with os.fdopen(read_fd) as stream:
+        monkeypatch.setattr(sys, "stdin", stream)
+        monkeypatch.setattr(fcntl, "ioctl", MagicMock(side_effect=OSError("unsupported")))
+        assert _run(file, "exec", "h", "true") == 0
+    session.exec_cmd.assert_awaited_once()
+    assert "standard input" in capsys.readouterr().err
 
 
 def test_exec_and_start_pass_the_scope(file: cli.RegistryFile, session: MagicMock) -> None:

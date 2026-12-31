@@ -110,6 +110,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- `diavlos-cli exec` refuses to run when redirected standard input already contains bytes and
+  warns if a pipe remains open with no bytes available. Use `push` or pipe input inside the
+  command instead. Empty or closed input still works.
 - A screen session whose `workspace` cannot be entered is no longer created in the home directory.
   Creation fails.
 - Creation of a screen session fails if the session does not start. Before, it could succeed without a
