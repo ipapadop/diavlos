@@ -1489,8 +1489,9 @@ def add_copy_commands(
         "pull",
         parents=[handle],
         help=summary,
-        description=f"{summary.capitalize()}. It follows symlinks, so a session that runs "
-        "untrusted code can make it copy any file that you can read on the session host.",
+        description=f"{summary.capitalize()}. From a tmux, screen, or dtach session it follows "
+        "symlinks, so untrusted code there can make it copy any file that you can read on the "
+        "session host.",
     )
     command.set_defaults(run=pull)
     command.add_argument("remote", help="path in the session; use an absolute path")

@@ -548,6 +548,7 @@ or of the lock.
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
 | `private_directory.py` | Creates a private directory under a fixed root on the session host. Refuses a root that another user could control, and a parent directory in which another user could replace the root. Used for the session root and everything made in it. |
 | `session_root.py` | `SessionRoot`: the private root of a session, the rules for its path, its record field, and the names of the subdirectories that each backend keeps in it. |
+| `symlinks.py` | Refuses a copy that would follow a symlink out of what it copies: a push of a directory, and a pull from a container. |
 | `session_type.py` | The built-in session types, and the rule for the name of a session type. |
 | `py.typed` | Marks the package as typed. |
 

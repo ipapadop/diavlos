@@ -45,6 +45,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- A copy of a directory to a session followed symlinks out of that directory, so the author of a
+  repository could add private files of the caller. A copy from a container followed symlinks of the
+  container on the Docker host. Both copies now fail with a `TransportError` that names the links.
+  Version 0.1.0 has this problem. See [Copying files](docs/sessions.md#copying-files).
 - A forward whose control socket was gone stayed open after `terminate()` or `remove_forward()`
   reported success. A logout or a cleanup of `/tmp` can remove the socket. Diavlos now finds the
   `ssh` process of the forward and ends it. Version 0.1.0 has this problem. To find a forward that
