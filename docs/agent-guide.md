@@ -85,6 +85,7 @@ of `diavlos-cli` exits with 1 or 2, as a command can too, so check stderr to tel
 | 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#recover), then create a new session |
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
+| 1 | `diavlos-cli: Could not get the result of the command, which may still run ...` | The host was unreachable for a minute, until the timeout, or when the command started | [Get the result](#get-the-result-after-a-lost-connection). Do not run the command again first |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
 | 2 | A line that starts with `usage: diavlos-cli`, then a line with `error:` | The arguments of `diavlos-cli` are wrong, and no command ran | Correct the arguments |
@@ -97,6 +98,19 @@ The status `active` does not show that the shell is free. In tmux, screen, and d
 command, such as `true`, with a long timeout. It returns when the first command ends.
 
 Run a command that can take long as a [job](#run-a-long-job) instead.
+
+### Get the result after a lost connection
+
+The error names a directory on the session host, here in place of `DIR`. When the host answers again,
+read the exit code and the output from it:
+
+```shell
+diavlos-cli exec --timeout 120 HANDLE 'cat DIR/rc; echo; cat DIR/out DIR/err'
+```
+
+The first line is the exit code. The shell runs one command at a time, so the first one has ended when this one runs. The files stay for
+at least 10 minutes after that. If `DIR` or `DIR/rc` does not exist within that time, the first command
+did not run, and you can run it again. Later, a missing `DIR` proves nothing.
 
 ### Stop a command that hangs
 

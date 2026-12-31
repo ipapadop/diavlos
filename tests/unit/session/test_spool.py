@@ -157,11 +157,216 @@ async def test_polls_until_done() -> None:
     assert result.exit_code == 0
 
 
-async def test_collected_spool_is_removed(local_session_root) -> None:
-    """`run_spooled` removes the spool directory it collected."""
-    await run_spooled(LocalTransport(), _shell_line, session_root=_root(), command="true")
+async def test_collected_spool_is_removed_later(local_session_root) -> None:
+    """A result that was read stays for a while, without the text of its command."""
+    spool = Path(f"{local_session_root}handle/exec")
 
-    assert list(Path(f"{local_session_root}handle/exec").iterdir()) == []
+    async def run() -> set[Path]:
+        before = set(spool.iterdir()) if spool.exists() else set()
+        await run_spooled(LocalTransport(), _shell_line, session_root=_root(), command="true")
+        return set(spool.iterdir()) - before
+
+    (old,), (recent,), (unread,) = await run(), await run(), await run()
+    assert {path.name for path in old.iterdir()} == {"started", "out", "err", "rc", "read"}
+    (unread / "read").unlink()
+    an_hour_ago = time.time() - 3600
+    for path in (old / "read", unread / "rc", unread):
+        os.utime(path, (an_hour_ago, an_hour_ago))
+
+    (last,) = await run()
+
+    assert set(spool.iterdir()) == {recent, unread, last}
+
+
+class LossyTransport(LocalTransport):
+    """Local transport that loses the answers to some calls, as a broken connection does."""
+
+    def __init__(self, *lost: int, reached: bool = True) -> None:
+        self.lost = lost
+        self.reached = reached
+        self.commands: list[str] = []
+
+    async def run(self, command: str | Command) -> str:
+        self.commands.append(str(command))
+        lost = len(self.commands) in self.lost
+        output = await super().run(command) if self.reached or not lost else ""
+        if lost:
+            msg = "SSH command failed: Connection refused"
+            raise TransportError(msg)
+        return output
+
+
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize("reached", [True, False])
+@pytest.mark.parametrize("timeout", [None, 20])
+async def test_lost_answer_is_read_again(*, reached: bool, timeout: float | None) -> None:
+    """The result stays on the host until its caller has it, and the command runs once."""
+    transport = LossyTransport(2, 3, reached=reached)
+    lines: list[str] = []
+
+    async def send(line: str) -> None:
+        lines.append(line)
+        await _shell_line(line)
+
+    result = await run_spooled(
+        transport, send, session_root=_root(), command="echo out; (exit 3)", timeout=timeout
+    )
+
+    assert (result.exit_code, result.stdout) == (3, "out\n")
+    assert len(transport.commands) == 4
+    assert len(lines) == 1
+
+
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize(("timeout", "reconnect"), [(None, 0.3), (60, 0.3), (0.3, 60)])
+async def test_lost_host(monkeypatch, timeout: float | None, reconnect: float) -> None:
+    """The error says why, that the command may still run, and where its result is."""
+    monkeypatch.setattr("diavlos.session.spool._RECONNECT_SECONDS", reconnect)
+    transport = LossyTransport(*range(2, 1000), reached=False)
+
+    with pytest.raises(TransportError, match="may still run") as error:
+        await run_spooled(
+            transport, AsyncMock(), session_root=_root(), command="deploy", timeout=timeout
+        )
+
+    assert "Connection refused" in str(error.value)
+    assert re.search(rf" {_root()}/exec/[0-9a-f]{{32}} ", str(error.value))
+    assert error.value.exit_code is None
+    assert len(transport.commands) > 2
+
+
+@pytest.mark.usefixtures("local_session_root")
+async def test_silent_host_after_a_failure(monkeypatch) -> None:
+    """The reason of the failure isn't lost if the next call only runs out of time."""
+    monkeypatch.setattr("diavlos.session.spool.MINIMUM_CALL_SECONDS", 0.1)
+
+    class Transport(LossyTransport):
+        async def run(self, command: str | Command) -> str:
+            if len(self.commands) == 2:
+                await asyncio.sleep(60)
+            return await super().run(command)
+
+    with pytest.raises(TransportError, match="Connection refused"):
+        await run_spooled(
+            Transport(2, reached=False),
+            AsyncMock(),
+            session_root=_root(),
+            command="deploy",
+            timeout=0.3,
+        )
+
+
+async def test_lost_liveness_check(monkeypatch) -> None:
+    """A check that can't reach the host doesn't mean that the session ended."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+    transport = FakeSpoolTransport(pending_polls=2)
+    is_alive = AsyncMock(side_effect=[TransportError("lost"), True])
+
+    result = await run_spooled(
+        transport, transport.send, session_root=_root(), command="slow", is_alive=is_alive
+    )
+
+    assert result.exit_code == 0
+    assert is_alive.await_count == 2
+
+
+@pytest.mark.parametrize("merged", [True, False])
+async def test_lost_start_is_not_repeated(tmp_path: Path, *, merged: bool) -> None:
+    """A command that may have started isn't started again."""
+    transport = LossyTransport(1 if merged else 2)
+    ran = tmp_path / "ran"
+
+    async def send(line: str) -> None:
+        await transport.run(line)
+
+    with pytest.raises(TransportError, match="may still run"):
+        await run_spooled(
+            transport,
+            send,
+            session_root=PurePosixPath(tmp_path / "root"),
+            command=f"echo ran >> {ran}",
+            line_command=lambda line: line.rstrip(": ").rstrip("; ") if merged else None,
+        )
+
+    assert ran.read_text() == "ran\n"
+
+
+@pytest.mark.usefixtures("local_session_root")
+async def test_rejected_login_is_not_repeated() -> None:
+    """More failed logins could lock the caller out."""
+
+    class Transport(LossyTransport):
+        def may_recover(self, failure: TransportError) -> bool:
+            assert "refused" in str(failure)
+            return False
+
+    transport = Transport(2, reached=False)
+
+    with pytest.raises(TransportError, match="may still run"):
+        await run_spooled(transport, AsyncMock(), session_root=_root(), command="deploy")
+
+    assert len(transport.commands) == 2
+
+
+@pytest.mark.usefixtures("local_session_root")
+async def test_command_that_was_not_sent() -> None:
+    """If the local program can't start, the command certainly didn't run."""
+    with pytest.raises(TransportError, match="Argument list too long") as error:
+        await run_spooled(
+            LocalTransport(),
+            AsyncMock(),
+            session_root=_root(),
+            command=f": {'x' * 3_000_000}",
+            line_command=lambda line: line.rstrip(": ").rstrip("; "),
+        )
+
+    assert "may still run" not in str(error.value)
+
+
+async def test_result_without_a_mark(local_session_root) -> None:
+    """A result that was read counts, although its directory can't be marked."""
+
+    async def send(line: str) -> None:
+        await _shell_line(line)
+        (directory,) = Path(f"{local_session_root}handle/exec").iterdir()
+        (directory / "read").mkdir()
+
+    result = await run_spooled(LocalTransport(), send, session_root=_root(), command="echo out")
+
+    assert result.stdout == "out\n"
+
+
+@pytest.mark.parametrize("removable", [True, False])
+async def test_large_result_is_removed_at_once(local_session_root, *, removable: bool) -> None:
+    transport = LossyTransport(*(() if removable else (3,)), reached=False)
+
+    result = await run_spooled(
+        transport,
+        _shell_line,
+        session_root=_root(),
+        command="head -c 300000 /dev/zero | tr '\\0' x",
+    )
+
+    assert len(result.stdout) == 300_000
+    left = list(Path(f"{local_session_root}handle/exec").iterdir())
+    assert len(left) == (0 if removable else 1)
+
+
+async def test_removed_files_end_the_wait(local_session_root, monkeypatch) -> None:
+    """A wait without a timeout ends if its result can't come any more."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.1)
+
+    async def send(_line: str) -> None:
+        shutil.rmtree(f"{local_session_root}handle/exec")
+
+    with pytest.raises(SessionExecutionError, match="files of the command were removed"):
+        await run_spooled(
+            LocalTransport(),
+            send,
+            session_root=_root(),
+            command="true",
+            is_alive=AsyncMock(return_value=True),
+        )
 
 
 async def test_one_round_trip() -> None:
@@ -170,7 +375,7 @@ async def test_one_round_trip() -> None:
 
     await run_spooled(transport, transport.send, session_root=_root(), command="true")
 
-    # One command writes the script, and one reads the outcome and removes the spool.
+    # One command writes the script, and one reads the outcome.
     assert len(transport.commands) == 2
 
 
@@ -441,7 +646,7 @@ async def test_timeout_keeps_spool() -> None:
             timeout=0.01,
         )
 
-    # Only the poll removes the spool, and only once the exit code exists.
+    # Only the poll marks the spool as read, and only once the exit code exists.
     *polls, partial = transport.commands[1:]
     assert all("if [ -f " in command for command in polls)
     assert partial.startswith("tail -c ")
@@ -844,7 +1049,7 @@ async def test_vanished_root_is_recreated(local_session_root) -> None:
 
     assert (result.exit_code, result.stdout) == (0, "ok")
     assert stat.S_IMODE(root.lstat().st_mode) == 0o700
-    assert list((root / "exec").iterdir()) == []
+    assert len(list((root / "exec").iterdir())) == 1
 
 
 @pytest.mark.parametrize("shell", ["sh", "bash"])

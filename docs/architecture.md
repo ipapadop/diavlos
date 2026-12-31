@@ -328,9 +328,19 @@ Each call to the host costs round trips, so `exec_cmd()` makes few of them:
   `Transport.wait_slots` limits these calls for each shared connection of a process: sshd allows 10
   sessions on a connection by default, and each waiting call uses one. A call whose caller is gone
   ends at its next look, because it can no longer write.
+- **One call reads the result.** Its answer can be lost with the connection, so it only marks the
+  directory of the command as read, and the caller can repeat it. A later read removes the
+  directories that were marked some time ago. A removal in a call of its own would make each command
+  slower by the time of a call, so only a large result is removed in that way.
 - **One call starts the command.** tmux takes a line at once, so the call that writes the spool also
   types the line. A time limit keeps a tmux that hangs from holding the resource lock. A dtach FIFO
   can block, so its line is sent on its own, outside the resource lock.
+
+A call that fails without an exit code may have lost only its answer. Such a read is repeated. The call
+that starts the command is not, because the command could then run twice. `Transport.may_recover()`
+stops the repetition after a rejected login, because more attempts could lock the caller out. If the
+wait gives up, the error names the directory of the command, so that the caller can still find the
+result.
 
 ### Interrupts in tmux and dtach
 

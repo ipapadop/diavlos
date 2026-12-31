@@ -108,6 +108,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- `exec_cmd()` in a tmux, screen, or dtach session survives a lost SSH connection. It tries again
+  for up to a minute, but not after its timeout, and returns the result. Before, it failed at once,
+  and the result was lost. If it gives up, the `TransportError` says that the command may still run
+  and where its result is. See [Lost connection during a
+  command](docs/sessions.md#lost-connection-during-a-command). For this, the output of a command
+  stays in the private session root for a while after it was read.
+- The error of an `ssh` command that fails without a message gives its exit status. Before, the reason
+  was empty.
 - A screen session whose `workspace` cannot be entered is no longer created in the home directory.
   Creation fails.
 - Creation of a screen session fails if the session does not start. Before, it could succeed without a

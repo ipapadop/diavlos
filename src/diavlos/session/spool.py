@@ -10,7 +10,9 @@ same way:
    an empty input. A second script does the sourcing, and first notes that it runs: an exit code
    without that note belongs to something else, such as text that already waited at the prompt.
 3. A command on the host waits for the exit-code file, which the wrapper line writes last, and
-   prints the result. The caller repeats it while the command runs.
+   prints the result. The caller repeats it while the command runs, also after the connection
+   failed. So the command only marks the directory as read: its answer can be lost on the way. A
+   later command removes the directory.
 
 Sourcing rather than executing the script keeps the command in the session's own shell, so
 a `cd` or an export it performs outlives it, exactly as it would for a typed command. A
@@ -22,12 +24,13 @@ asks for input would otherwise take the next command as its answer.
 
 import asyncio
 import base64
+import logging
 import re
 import shlex
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -37,6 +40,8 @@ from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, Trans
 from diavlos.private_directory import private_directory_command
 from diavlos.session_root import SPOOL_DIRECTORY
 from diavlos.transport import Transport
+
+logger = logging.getLogger(__name__)
 
 LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
 """Seconds between checks that the session a wait depends on still exists.
@@ -49,6 +54,9 @@ INTERRUPTED = "interrupted"
 
 _NOT_RUN = "not-run"
 """What follows the exit code if the command never started."""
+
+_GONE = "gone"
+"""What the host prints if the spool directory of the command no longer exists."""
 
 MINIMUM_CALL_SECONDS = 5.0
 """Time that a call to the host gets, even if less of the caller's timeout is left.
@@ -63,6 +71,21 @@ _LONGEST_PAUSE_SECONDS = 0.5
 
 _LONGEST_POLL_SECONDS = 1.0
 """Longest pause between two calls that don't wait on the host."""
+
+_RECONNECT_SECONDS = 60.0
+"""How long a wait goes on while the session host can't be reached.
+
+Much less than `_KEEP_READ_MINUTES`, so that a result whose answer was lost is still there.
+"""
+
+_KEEP_READ_MINUTES = 10
+"""Age at which a result that was read can be removed. Until then, its caller can read it again."""
+
+_LARGE_RESULT = 256 * 1024
+"""Characters of output from which a result is removed at once, in a call of its own.
+
+Many large results could fill the file system. The call takes little time next to the output.
+"""
 
 
 def call_limit(deadline: float | None) -> float | None:
@@ -155,6 +178,15 @@ class SpoolPaths:
         """
         return str(self.directory / "rc.part")
 
+    @property
+    def read(self) -> str:
+        """The file that marks a result as read.
+
+        Returns:
+            The path of the file.
+        """
+        return str(self.directory / "read")
+
 
 def _wrapper_line(paths: SpoolPaths) -> str:
     """Render the line that sources the command and records its exit code.
@@ -228,7 +260,8 @@ async def run_spooled(
         SessionExecutionError: If the session ends before reporting, runs something else in place of
             the command, or records an exit code that can't be read as an integer.
         TransportError: If the spool can't be written, or the result can't be read in full. Output
-            that wasn't read is left in the spool directory.
+            that wasn't read is left in the spool directory. While the command runs, a failed
+            connection is tried again for a minute at most.
     """
     token = uuid.uuid4().hex
     paths = SpoolPaths(session_root / SPOOL_DIRECTORY / token, session_root)
@@ -245,32 +278,61 @@ async def run_spooled(
     if hand_over is not None:
         # In a subshell, because the first part changes the umask.
         setup = f"(\n{setup}) && {{ {hand_over}; }}"
-    async with setup_guard if setup_guard is not None else nullcontext():
-        # Ended before a cancellation frees the guard: a release could otherwise remove
-        # the session root before this command makes the directory in it again.
-        try:
-            await settled(within(transport.run(setup), call_limit(deadline)))
-        except TimeoutError:
-            outcome = (
-                "so the command was not started"
-                if hand_over is None
-                else "so the command may or may not run"
-            )
-            msg = f"The session host did not answer within {timeout} seconds, {outcome}: {command}"
-            raise SessionTimeoutError(msg) from None
-    if hand_over is None:
-        # Outside the guard, because a write to a dtach FIFO can block.
-        await send_in_time(
-            send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
-        )
+    may_run = hand_over is not None
     try:
-        return await _wait_for_result(
+        async with setup_guard if setup_guard is not None else nullcontext():
+            # Ended before a cancellation frees the guard: a release could otherwise remove
+            # the session root before this command makes the directory in it again.
+            try:
+                await settled(within(transport.run(setup), call_limit(deadline)))
+            except TimeoutError:
+                outcome = "may or may not run" if may_run else "was not started"
+                msg = (
+                    f"The session host did not answer within {timeout} seconds, "
+                    f"so the command {outcome}: {command}"
+                )
+                raise SessionTimeoutError(msg) from None
+            except TransportError as exc:
+                if isinstance(exc.__cause__, OSError):  # The local program never started.
+                    may_run = False
+                raise
+        may_run = True
+        if hand_over is None:
+            # Outside the guard, because a write to a dtach FIFO can block.
+            await send_in_time(
+                send(line), f"the command: {command}", is_alive, timeout=timeout, deadline=deadline
+            )
+        wait = _ResultWait(
             transport, paths, sentinel, command, deadline=deadline, is_alive=is_alive
         )
+        return await wait.result()
+    except TransportError as exc:
+        if exc.exit_code is not None or not may_run:
+            raise
+        raise _connection_lost(paths, command, exc) from exc
     except TimeoutError:
         stdout, stderr = await _partial_output(transport, paths, sentinel)
         msg = f"Command did not finish within {timeout} seconds: {command}"
         raise SessionTimeoutError(msg, stdout=stdout, stderr=stderr) from None
+
+
+def _connection_lost(paths: SpoolPaths, command: str, failure: TransportError) -> TransportError:
+    """Return the error for a command that the session has, or may have, when a call fails.
+
+    Args:
+        paths: The spool files of the command.
+        command: The command.
+        failure: The failure of the connection.
+
+    Returns:
+        The error. It names the files of the result, because a second run could repeat the command.
+    """
+    msg = (
+        f"Could not get the result of the command, which may still run. {failure}. "
+        f"Its output and exit code go to the files out, err, and rc in {paths.directory} on the "
+        f"host. The command: {command}"
+    )
+    return TransportError(msg)
 
 
 async def _partial_output(
@@ -375,84 +437,171 @@ def is_token(name: str) -> bool:
     return re.fullmatch("[0-9a-f]{32}", name) is not None
 
 
-async def _wait_for_result(
-    transport: Transport,
-    paths: SpoolPaths,
-    sentinel: str,
-    command: str,
-    *,
-    deadline: float | None,
-    is_alive: Callable[[], Awaitable[bool]] | None,
-) -> CommandResult:
-    """Wait for the result of a command that the session has taken.
+class _ResultWait:
+    """The wait for the result of a command that the session has taken.
 
-    The host does most of the waiting, so that a long command costs few calls.
-
-    Args:
-        transport: The transport reaching the destination host.
-        paths: The spool files of the command.
-        sentinel: The per-command marker separating the three fields.
-        command: The command being waited on.
-        deadline: The `time.monotonic()` value to wait until, or `None` to wait indefinitely.
-        is_alive: An optional check for whether the session can still answer.
-
-    Returns:
-        The command's exit code and captured output.
-
-    Raises:
-        TimeoutError: If there is no result by `deadline`.
-        SessionExecutionError: If the session ends before reporting, or if the recorded exit code
-            can't be read as an integer.
-        TransportError: If the result can't be read in full.
+    The host does most of the waiting, so that a long command costs few calls. A call that fails
+    with the connection is made again, because the result stays on the host.
     """
-    started = time.monotonic()
-    next_liveness_check = started + LIVENESS_CHECK_INTERVAL_SECONDS
 
-    async def collect(wait: float = 0) -> CommandResult | None:
-        waiting = _wait_command(paths.exit_code, time.monotonic() - started, wait)
-        limit = call_limit(deadline)
+    def __init__(
+        self,
+        transport: Transport,
+        paths: SpoolPaths,
+        sentinel: str,
+        command: str,
+        *,
+        deadline: float | None,
+        is_alive: Callable[[], Awaitable[bool]] | None,
+    ) -> None:
+        """Start the wait.
+
+        Args:
+            transport: The transport reaching the destination host.
+            paths: The spool files of the command.
+            sentinel: The per-command marker separating the three fields.
+            command: The command being waited on.
+            deadline: The `time.monotonic()` value to wait until, or `None` to wait indefinitely.
+            is_alive: An optional check for whether the session can still answer.
+        """
+        self._transport = transport
+        self._paths = paths
+        self._sentinel = sentinel
+        self._command = command
+        self._deadline = deadline
+        self._is_alive = is_alive
+        self._started = time.monotonic()
+        self._next_liveness_check = self._started + LIVENESS_CHECK_INTERVAL_SECONDS
+        self._failure: TransportError | None = None
+        self._failing_since = self._started
+
+    async def result(self) -> CommandResult:
+        """Wait for the result.
+
+        Returns:
+            The command's exit code and captured output.
+
+        Raises:
+            TimeoutError: If there is no result by the deadline.
+            SessionExecutionError: If the session ends before reporting, if the files of the command
+                are gone, or if the recorded exit code can't be read as an integer.
+            TransportError: If the result can't be read in full, or the host can't be reached at the
+                deadline or for `_RECONNECT_SECONDS`. This is the last failure.
+        """
+        while True:
+            now = time.monotonic()
+            wait = self._longest_wait(now)
+            try:
+                result = await self._look(wait)
+            except TimeoutError:
+                raise self._failure or TimeoutError from None
+            except TransportError as exc:
+                self._note_failure(exc)
+            else:
+                if result is not None:
+                    if len(result.stdout) + len(result.stderr) >= _LARGE_RESULT:
+                        await _remove_spool(self._transport, self._paths)
+                    return result
+                self._failure = None
+
+            remaining = None if self._deadline is None else self._deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise self._failure or TimeoutError
+            pause = _SHORTEST_PAUSE_SECONDS
+            if wait < pause or time.monotonic() - now < wait / 2:
+                # The host didn't wait, so this call does, longer each time. Some hosts have a
+                # `sleep` that takes only whole seconds.
+                pause = min(max(time.monotonic() - self._started, pause), _LONGEST_POLL_SECONDS)
+            await asyncio.sleep(pause if remaining is None else min(pause, remaining))
+
+    def _longest_wait(self, now: float) -> float:
+        """Return how many seconds the host may wait in the next call."""
+        wait = self._next_liveness_check - now
+        if self._deadline is not None:
+            wait = min(wait, self._deadline - now)
+        if (limit := self._transport.call_time_limit()) is not None:
+            wait = min(wait, limit / 2)  # The rest is for the connection and the output.
+        return 0 if self._transport.wait_slots.locked() else wait
+
+    async def _look(self, wait: float) -> CommandResult | None:
+        """Look for the result, and check the session if that is due.
+
+        Args:
+            wait: The number of seconds that the host waits for the result.
+
+        Returns:
+            The result, or `None` if the command still runs.
+        """
+        gone = False
+        try:
+            result = await self._ask_host(wait)
+        except FileNotFoundError:
+            result, gone = None, True
+        if result is not None or (not gone and time.monotonic() < self._next_liveness_check):
+            return result
+        if self._is_alive is not None and not await within(
+            self._is_alive(), call_limit(self._deadline)
+        ):
+            # The command may have reported just as the session ended, so look once
+            # more before calling its outcome unknown.
+            with suppress(FileNotFoundError):
+                result = await self._ask_host()
+            if result is not None:
+                return result
+            msg = (
+                "Session ended before reporting the outcome of the command; whether "
+                f"it completed is unknown: {self._command}"
+            )
+            stdout, stderr = await _partial_output(self._transport, self._paths, self._sentinel)
+            raise SessionExecutionError(msg, stdout=stdout, stderr=stderr)
+        if gone:
+            msg = (
+                "The files of the command were removed before its result was read; whether "
+                f"it completed is unknown: {self._command}"
+            )
+            raise SessionExecutionError(msg)
+        self._next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
+        return None
+
+    async def _ask_host(self, wait: float = 0) -> CommandResult | None:
+        """Ask the host for the result once; see `_collect()`.
+
+        Args:
+            wait: The number of seconds that the host waits for the result.
+
+        Returns:
+            The result, or `None` if the command still runs.
+        """
+        waiting = _wait_command(self._paths.exit_code, time.monotonic() - self._started, wait)
+        limit = call_limit(self._deadline)
         if limit is not None:  # The answer needs its time after the wait.
             limit = max(limit, wait + MINIMUM_CALL_SECONDS)
-        async with transport.wait_slots if waiting else nullcontext():
-            return await within(_collect(transport, paths, sentinel, command, waiting), limit)
+        collect = _collect(self._transport, self._paths, self._sentinel, self._command, waiting)
+        async with self._transport.wait_slots if waiting else nullcontext():
+            return await within(collect, limit)
 
-    while True:
+    def _note_failure(self, failure: TransportError) -> None:
+        """Keep a failure of the connection for the error, if the call can be made again.
+
+        Args:
+            failure: The failure of a call.
+
+        Raises:
+            TransportError: If another call would fail too, or the host can't be reached for too
+                long.
+        """
+        if not self._transport.may_recover(failure):
+            raise failure
         now = time.monotonic()
-        wait = next_liveness_check - now
-        if deadline is not None:
-            wait = min(wait, deadline - now)
-        if (limit := transport.call_time_limit()) is not None:
-            wait = min(wait, limit / 2)  # The rest is for the connection and the output.
-        if transport.wait_slots.locked():
-            wait = 0
-        result = await collect(wait)
-        if result is not None:
-            return result
-
-        if time.monotonic() >= next_liveness_check:
-            if is_alive is not None and not await within(is_alive(), call_limit(deadline)):
-                # The command may have reported just as the session ended, so look once
-                # more before calling its outcome unknown.
-                result = await collect()
-                if result is not None:
-                    return result
-                msg = (
-                    "Session ended before reporting the outcome of the command; whether "
-                    f"it completed is unknown: {command}"
-                )
-                stdout, stderr = await _partial_output(transport, paths, sentinel)
-                raise SessionExecutionError(msg, stdout=stdout, stderr=stderr)
-            next_liveness_check = time.monotonic() + LIVENESS_CHECK_INTERVAL_SECONDS
-
-        remaining = None if deadline is None else deadline - time.monotonic()
-        if remaining is not None and remaining <= 0:
-            raise TimeoutError
-        pause = _SHORTEST_PAUSE_SECONDS
-        if wait < pause or time.monotonic() - now < wait / 2:
-            # The host didn't wait, so this call does, longer each time. Some hosts have a `sleep`
-            # that takes only whole seconds.
-            pause = min(max(time.monotonic() - started, pause), _LONGEST_POLL_SECONDS)
-        await asyncio.sleep(pause if remaining is None else min(pause, remaining))
+        if self._failure is None:
+            self._failing_since = now
+            logger.warning(
+                "Lost the connection while a command runs in %s; trying again",
+                self._paths.root.name,
+            )
+        self._failure = failure
+        if now - self._failing_since >= _RECONNECT_SECONDS:
+            raise failure
 
 
 def _wait_command(exit_code: str, waited: float, wait: float) -> str:
@@ -619,12 +768,13 @@ def write_files_command(
 async def _collect(
     transport: Transport, paths: SpoolPaths, sentinel: str, command: str, waiting: str = ""
 ) -> CommandResult | None:
-    """Return the command's result if it has finished, clearing its spool directory.
+    """Return the command's result if it has finished, and mark its spool directory as read.
 
-    Waiting, reading, and removing are one command, so a finished command costs a single
-    round trip. The output is read as base64, because a transport decodes what a command prints and
-    turns each line ending into a line feed. The directory is removed only once its output was
-    read in full, and a failure to remove it is ignored: `terminate()` sweeps it.
+    Waiting and reading are one command, so a finished command costs a single round trip. The
+    output is read as base64, because a transport decodes what a command prints and turns each line
+    ending into a line feed. The directory is only marked, because the answer can be lost with the
+    connection and is then read again. The same command removes the scripts, and the directories
+    that were marked some time ago. A failure to do so is ignored: `terminate()` sweeps them.
 
     Args:
         transport: The transport reaching the destination host.
@@ -637,20 +787,30 @@ async def _collect(
         The result, or `None` if the command is still running.
 
     Raises:
+        FileNotFoundError: If the spool directory no longer exists.
         SessionExecutionError: If the command was interrupted or never started, or the recorded exit
             code can't be read as an integer.
         TransportError: If any of the three files can't be read in full; the directory is kept.
     """
     quoted_sentinel = shlex.quote(sentinel)
+    # The text of the command can hold a secret, and only the output may be needed again.
+    finish = (
+        f"rm -f -- {shlex.quote(paths.script)} {shlex.quote(paths.scope)}; "
+        f": >| {shlex.quote(paths.read)}; {_sweep_command(paths)}"
+    )
     collect_command = (
         f"{waiting}if [ -f {shlex.quote(paths.exit_code)} ]; then "
         f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
         f"{{ [ -s {shlex.quote(paths.started)} ] || printf ' %s' {_NOT_RUN}; }} && "
         f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stdout)} && "
         f"printf '%s' {quoted_sentinel} && base64 <{shlex.quote(paths.stderr)} "
-        f"&& {{ rm -rf -- {shlex.quote(str(paths.directory))} 2>/dev/null || :; }}; fi"
+        # In a subshell, because a failed redirection of `:` ends a POSIX shell.
+        f"&& {{ ( {finish} ) 2>/dev/null || :; }}; "
+        f"elif [ ! -d {shlex.quote(str(paths.directory))} ]; then printf {_GONE}; fi"
     )
     output = await transport.run(collect_command)
+    if output.strip() == _GONE:
+        raise FileNotFoundError(str(paths.directory))
     if sentinel not in output:
         return None
 
@@ -674,6 +834,43 @@ async def _collect(
         msg = f"Session recorded an unreadable exit code {raw_exit_code!r}"
         raise SessionExecutionError(msg) from exc
     return CommandResult(command, exit_code, _decoded(stdout), _decoded(stderr))
+
+
+async def _remove_spool(transport: Transport, paths: SpoolPaths) -> None:
+    """Remove the spool directory of a command whose result has arrived.
+
+    A failure is only logged, because the caller has the result and a later command tries again.
+
+    Args:
+        transport: The transport reaching the destination host.
+        paths: The spool files of the command.
+    """
+    remove = f"rm -rf -- {shlex.quote(str(paths.directory))}"
+    try:
+        await within(transport.run(remove), MINIMUM_CALL_SECONDS)
+    except (TimeoutError, TransportError) as exc:
+        logger.warning(
+            "Could not remove the output of a command in %s: %s",
+            paths.root.name,
+            type(exc).__name__,
+        )
+
+
+def _sweep_command(paths: SpoolPaths) -> str:
+    """Render removing the spool directories whose result was read some time ago.
+
+    Args:
+        paths: The spool files of any command of the session.
+
+    Returns:
+        The shell command.
+    """
+    remove = 'for mark; do rm -rf -- "${mark%/*}"; done'
+    return (
+        f"find {shlex.quote(str(paths.directory.parent))} -mindepth 2 -maxdepth 2 -type f "
+        f"-name {PurePosixPath(paths.read).name} -mmin +{_KEEP_READ_MINUTES} "
+        f"-exec sh -c {shlex.quote(remove)} sh {{}} +"
+    )
 
 
 def _decoded(output: str) -> str:
