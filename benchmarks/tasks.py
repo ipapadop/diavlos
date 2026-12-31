@@ -138,6 +138,7 @@ def _prepare_state(run: Run, rng: random.Random) -> Prepared:
     final = keys[8][::-1]
     _write(project / "env.sh", f"export RELEASE_KEY={keys[8]}\n")
     for i, (code, directory) in enumerate(zip(codes, directories, strict=True)):
+        (project / directory).mkdir(exist_ok=True)
         following = f"done: final code {final}"
         if i < len(codes) - 1:
             following = (

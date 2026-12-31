@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import argparse
 import json
+import re
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -98,6 +100,34 @@ def test_an_agent_with_diavlos_does_not_get_the_tmux_command(tmp_path: Path) -> 
 
     assert "Manage the session with Diavlos" in prompt
     assert "Read its guide first" in prompt
+
+
+def test_the_steps_of_state_lead_to_the_end(tmp_path: Path) -> None:
+    run = _run(tmp_path, "state")
+    prepared = prepare(TASKS["state"], run, None)
+    first = re.search(r"`(\S+/step1\.sh \w+)`", prepared.prompts[0])
+    assert first
+    script = f"""
+        cd {run.project} && . ./env.sh && export CHANNEL=beta
+        command='{first[1]}'
+        while [ "$command" ]; do
+            output=$($command 2>/dev/null)
+            echo "$?"
+            directory=$(echo "$output" | sed -n 's/.*cd to \\(.*\\), then run.*/\\1/p')
+            command=$(echo "$output" | sed -n 's/.*then run //p')
+            cd "${{directory:-.}}" || exit
+        done
+        echo "$output" | tail -n 1
+    """
+
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+    codes = [str(code) for code in prepared.expected["codes"]]
+    assert result.stdout.split() == [
+        *codes,
+        *f"done: final code {prepared.expected['final']}".split(),
+    ]
+    assert (run.directory / "audit").read_text().count("\n") == len(codes)
 
 
 def test_check_names_each_wrong_value(tmp_path: Path) -> None:
