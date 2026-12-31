@@ -6,6 +6,7 @@ longer name. Each session therefore runs in its own private `SCREENDIR` below th
 the only socket in that directory belongs to this session.
 """
 
+import os
 import re
 import shlex
 from collections.abc import Sequence
@@ -239,7 +240,7 @@ class ScreenRuntime(Runtime):
         if not session_name or cls._invalid_session_name.search(session_name):
             msg = f"Invalid screen session name {session_name!r}"
             raise SessionSetupError(msg)
-        if len(session_name.encode()) > MAX_SESSION_NAME_BYTES:
+        if len(os.fsencode(session_name)) > MAX_SESSION_NAME_BYTES:
             msg = (
                 f"Screen session name {session_name!r} is longer than "
                 f"{MAX_SESSION_NAME_BYTES} bytes"

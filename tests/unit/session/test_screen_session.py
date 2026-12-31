@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for the GNU Screen session backend."""
 
+import os
 from unittest.mock import MagicMock
 
 import pytest
@@ -139,6 +140,13 @@ def test_validate_session_name_rejects_a_name_too_long_for_the_socket() -> None:
     assert len(f"{screen_dir}/4194304.{longest}") == 107
     with pytest.raises(SessionSetupError, match="longer than 34"):
         ScreenRuntime.validate_session_name(longest + "a")
+
+
+def test_validate_session_name_counts_the_bytes_of_undecodable_text() -> None:
+    """Python holds a byte of an argument that isn't UTF-8 as a surrogate escape."""
+    ScreenRuntime.validate_session_name(os.fsdecode(b"\xe9" * 34))
+    with pytest.raises(SessionSetupError, match="longer than 34"):
+        ScreenRuntime.validate_session_name(os.fsdecode(b"\xe9" * 35))
 
 
 def test_screen_command_scopes_to_screendir() -> None:
