@@ -316,7 +316,7 @@ def _add_named(registry: SessionRegistry, handle_id: str, name: str) -> None:
         ("abcd2", "abcd2"),
         ("fade", "fade55"),
         ("fad", None),  # too short for a prefix
-        ("bui", None),  # a name must be whole
+        ("build-x", None),  # not the exact name
         ("fade55", "fade55"),  # a whole handle wins over a name
     ],
 )
