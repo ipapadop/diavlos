@@ -553,9 +553,11 @@ async def create_session(
         await settled(session_root.create())
         step = "mounts"
         resolved_mounts = await _prepare_mounts(runtime, mount_manager, mounts)
-        step = "runtime"
+        # A failure of the registry says nothing about the tool.
+        step = None
         runtime.mark_acquiring(handle_id)
         runtime_attempted = True
+        step = "runtime"
         locator = await settled(
             runtime.acquire(handle_id, resolved_mounts), grace=runtime.acquire_grace
         )

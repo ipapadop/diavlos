@@ -638,6 +638,7 @@ async def test_incomplete_rollback_log(
         ("diavlos.session.lifecycle.check_session_root_parent", "session_root"),
         ("diavlos.session_root.SessionRoot.create", "session_root"),
         ("diavlos.mount.manager.MountManager.prepare", "mounts"),
+        ("diavlos.runtime.dtach.DtachRuntime.mark_acquiring", None),
         ("diavlos.runtime.dtach.DtachRuntime.acquire", "runtime"),
         ("diavlos.forward.manager.ForwardManager.start", "forwards"),
         ("diavlos.forward.reverse.ReverseForwardManager.start", "forwards"),
@@ -647,7 +648,7 @@ async def test_incomplete_rollback_log(
 async def test_failed_step(monkeypatch: pytest.MonkeyPatch, target: str, step: str | None) -> None:
     """A caller that tries another tool must know whether the tool is what failed."""
     error = SessionSetupError("boom")
-    failing = MagicMock if target.endswith("activation_payload") else AsyncMock
+    failing = MagicMock if target.endswith(("activation_payload", "mark_acquiring")) else AsyncMock
     monkeypatch.setattr(target, failing(side_effect=error))
     monkeypatch.setattr(ForwardManager, "resolve", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(ReverseForwardManager, "resolve", lambda *_args, **_kwargs: [])
