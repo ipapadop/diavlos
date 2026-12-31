@@ -50,8 +50,17 @@ class _Child:
         self.transport = transport
         self.command = f"sleep 9{uuid.uuid4().int % 10**8:08d}"
 
+    async def started(self) -> bool:
+        """Return whether the process runs, and not only a program that is about to become it.
+
+        Until Perl, in the place of `setsid`, has its own session, `terminate()` can find it.
+        """
+        return await self._matches(f"^[s]{self.command[1:]}")
+
     async def runs(self) -> bool:
-        pattern = f"[s]{self.command[1:]}"
+        return await self._matches(f"[s]{self.command[1:]}")
+
+    async def _matches(self, pattern: str) -> bool:
         output = await self.transport.run(f"pgrep -f -- {shlex.quote(pattern)} || true")
         return bool(output.strip())
 
@@ -81,7 +90,7 @@ async def _start(
 
     support.add_finalizer(request, cleanup)
     await session.run_cmd(line.format(child.command))
-    await waiting.wait_until(child.runs, description="the child process to start")
+    await waiting.wait_until(child.started, description="the child process to start")
     return session, child
 
 
@@ -292,7 +301,7 @@ async def test_busy_mount_is_released(
 
         support.add_finalizer(request, cleanup)
         await session.run_cmd(f"cd {shlex.quote(target)}; {NOHUP.format(child.command)}")
-        await waiting.wait_until(child.runs, description="the child process to start")
+        await waiting.wait_until(child.started, description="the child process to start")
         return session, child
 
     session, child = await start()
