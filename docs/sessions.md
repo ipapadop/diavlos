@@ -228,6 +228,7 @@ Diavlos tries the next type only if the tool is the problem and nothing is left 
 | The session root, a mount, or the start of a forward fails | `SessionSetupError`, because another tool would fail too. Its `failed_step` names the step |
 | Something is left of the attempt | `SessionSetupError` with a `cleanup_error`. Pass its `handle_id` to `cleanup_session()` |
 | The host does not answer, or the connection to the Docker daemon is lost | `TransportError`, or `SessionSetupError` if the creation had begun. The Docker daemon can still finish a container after that |
+| The tmux server does not answer the check of the session name within 5 seconds | The next type is tried |
 | With isolation, the Docker daemon does not answer its check | Docker is not usable, so `NoUsableToolError` if no other type is left |
 
 If `workspace` is in one of the `mounts`, it can be absent until the mount is made. Diavlos then

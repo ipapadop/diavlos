@@ -301,13 +301,14 @@ class TmuxRuntime(Runtime):
 
         Raises:
             SessionSetupError: If tmux is older than `minimum_version`, the name is taken,
-                or inspection fails.
+                inspection fails, or the tmux server doesn't answer in time.
         """
         executable = shlex.quote(self.executable)
         quoted_session_name = shlex.quote(f"={self.session_name}")
+        has_session = f"{self._bounded(self.executable)} has-session -t {quoted_session_name}"
         status_command = (
-            f"{executable} -V 2>/dev/null; "
-            f"{executable} has-session -t {quoted_session_name} >/dev/null 2>&1; "
+            f"{timeout_fallback(self.timeout_executable)}{executable} -V 2>/dev/null; "
+            f"{has_session} >/dev/null 2>&1; "
             "tmux_status=$?; printf '%s' \"$tmux_status\""
         )
         try:
@@ -318,6 +319,9 @@ class TmuxRuntime(Runtime):
         self._require_minimum_version(version)
         if status == "0":
             msg = f"Tmux session {self.session_name!r} already exists"
+            raise SessionSetupError(msg)
+        if status == "124":
+            msg = f"The tmux server did not answer within {self._runtime_timeout_seconds} seconds"
             raise SessionSetupError(msg)
         if status != "1":
             msg = f"Failed to inspect tmux session {self.session_name!r}: status {status!r}"
@@ -369,7 +373,7 @@ class TmuxRuntime(Runtime):
             *(self.session_name, "display-message", "-p", pane_format), owner=handle_id, pane=True
         )
         self._terminal = await Terminal.see(
-            self.transport, f"{{ {pane}; }} | tr -d '$'", self.pgrep_executable
+            self.transport, f"{{ {self.bounded(pane)}; }} | tr -d '$'", self.pgrep_executable
         )
         return self.session_name
 

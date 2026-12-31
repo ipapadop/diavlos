@@ -299,11 +299,29 @@ async def test_create_rejects_existing_session(
             workspace="/tmp/workspace",
         )
 
-    mock_transport.run.assert_called_once_with(
-        "tmux -V 2>/dev/null; tmux has-session -t =caller-session >/dev/null 2>&1; "
+    mock_transport.run.assert_called_once()
+    assert mock_transport.run.call_args.args[0].endswith(
+        "tmux -V 2>/dev/null; timeout 5 tmux has-session -t =caller-session >/dev/null 2>&1; "
         "tmux_status=$?; printf '%s' \"$tmux_status\""
     )
     mock_registry.delete_session.assert_not_called()
+
+
+async def test_server_that_stops_answering_after_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session exists, so it is created without a record of its terminal."""
+    tmux = tmp_path / "tmux"
+    tmux.write_text('#!/bin/sh\ncase " $* " in *" display-message "*) exec sleep 60 ;; esac\n')
+    tmux.chmod(0o755)
+    monkeypatch.setattr(TmuxRuntime, "executable", str(tmux))
+    monkeypatch.setattr(TmuxRuntime, "_runtime_timeout_seconds", 1)
+    runtime = TmuxRuntime(
+        LocalTransport(), registry_mock(), session_name="s", workspace=str(tmp_path)
+    )
+
+    async with asyncio.timeout(20):
+        assert await runtime.acquire("handle", []) == "s"
 
 
 async def test_create_prepares_mounts_first(

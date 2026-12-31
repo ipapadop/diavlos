@@ -112,6 +112,8 @@ All notable changes to this project are documented in this file. The format is b
   Creation fails.
 - Creation of a screen session fails if the session does not start. Before, it could succeed without a
   session, because `screen` exits with 0 in that case.
+- Creation of a tmux session fails if the tmux server does not answer within 5 seconds. Before, it
+  waited forever, or until the `timeout` of the `SSHTransport`.
 - A screen session name longer than 34 bytes is refused. Before, creation succeeded with a session
   that took no commands, and could leave its processes running.
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
