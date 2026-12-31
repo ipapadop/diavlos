@@ -38,15 +38,18 @@ def add_finalizer(
     request.getfixturevalue("await_finalizers").append(finalizer)
 
 
-async def run_cli(registry: Path, *arguments: str) -> tuple[int | None, str, str]:
+async def run_cli(
+    registry: Path, *arguments: str, input_data: bytes | None = None
+) -> tuple[int | None, str, str]:
     """Run `diavlos-cli` as a process of its own, and return its status, stdout, and stderr."""
     process = await asyncio.create_subprocess_exec(
         *(sys.executable, "-m", "diavlos.cli", "--registry", str(registry)),
         *arguments,
+        stdin=asyncio.subprocess.PIPE if input_data is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await process.communicate()
+    out, err = await process.communicate(input_data)
     return process.returncode, out.decode(), err.decode()
 
 
