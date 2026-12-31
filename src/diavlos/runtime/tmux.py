@@ -16,6 +16,7 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
@@ -111,6 +112,7 @@ class TmuxRuntime(Runtime):
     session_type = SessionType.TMUX
     locator_key = "session_name"
     label = "tmux runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.INTERRUPT})
     executable = "tmux"
     minimum_version = (2, 1)
     _present_sentinel = "__DIAVLOS_TMUX_PRESENT__"
@@ -249,6 +251,27 @@ class TmuxRuntime(Runtime):
             f'{{ tmux_status=$?; [ "$tmux_status" -ne 124 ] || {no_answer}; '
             '(exit "$tmux_status"); }'
         )
+
+    @classmethod
+    def check_command(cls) -> str:
+        """Return the shell snippet that checks tmux and its helpers on a host.
+
+        Returns:
+            The snippet.
+        """
+        return cls._tool_snippet("-V")
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed.
+
+        Returns:
+            The status of tmux.
+        """
+        return cls._tool_status(output, cls.minimum_version)
 
     @property
     def locator(self) -> str:

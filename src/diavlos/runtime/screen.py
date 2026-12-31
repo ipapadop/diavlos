@@ -15,6 +15,7 @@ from typing import Any
 
 from diavlos.command import Command
 from diavlos.exceptions import SessionSetupError
+from diavlos.host_fallbacks import has_program
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
@@ -22,6 +23,7 @@ from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.session_root import SCREEN_DIRECTORY, session_root_path
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
@@ -184,6 +186,7 @@ class ScreenRuntime(Runtime):
     session_type = SessionType.SCREEN
     locator_key = "session_name"
     label = "screen runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS})
     executable = "screen"
     # Screen 4.0+ provides detached sessions, `stuff`, `hardcopy -h`, and `-X quit`.
     minimum_version = (4, 0)
@@ -257,6 +260,27 @@ class ScreenRuntime(Runtime):
             RegistryDataError: If the handle isn't a safe path component.
         """
         return session_root_path(handle_id) / SCREEN_DIRECTORY
+
+    @classmethod
+    def check_command(cls) -> str:
+        """Return the shell snippet that checks screen and its helpers on a host.
+
+        Returns:
+            The snippet.
+        """
+        return cls._tool_snippet("--version", "/bin/bash")
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed.
+
+        Returns:
+            The status of screen.
+        """
+        return cls._tool_status(output, cls.minimum_version)
 
     @property
     def locator(self) -> str:
@@ -435,6 +459,11 @@ class ScreenRuntime(Runtime):
             f"{quit_command} >/dev/null 2>&1 || true; "
             f"{cls._wait_absent_command(connection, locator)}"
         )
+
+    @classmethod
+    def _timeout_test(cls) -> str:
+        """Render the test for `timeout`, which this backend calls without a replacement."""
+        return has_program(cls.timeout_executable)
 
     @classmethod
     async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:

@@ -25,6 +25,7 @@ from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_root import DTACH_DIRECTORY, recorded_session_root
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .runtime import Runtime, RuntimeStatus
@@ -160,6 +161,7 @@ class DtachRuntime(Runtime):
     session_type = SessionType.DTACH
     locator_key = "socket"
     label = "dtach runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.INTERRUPT})
     executable = "dtach"
     _stop_polls = 20
     """Waits of `_stop_poll_seconds` that a process gets after `SIGKILL` to exit."""
@@ -212,6 +214,27 @@ class DtachRuntime(Runtime):
         self.host = host
         self.keep_log = keep_log
         self._handle_id: str | None = None
+
+    @classmethod
+    def check_command(cls) -> str:
+        """Return the shell snippet that checks dtach and its helpers on a host.
+
+        Returns:
+            The snippet.
+        """
+        return cls._tool_snippet("--version", "/bin/bash")
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed.
+
+        Returns:
+            The status of dtach.
+        """
+        return cls._tool_status(output, None)
 
     @property
     def locator(self) -> str:

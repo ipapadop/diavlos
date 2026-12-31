@@ -6,6 +6,7 @@ creation can be cleaned up without rebuilding the session that started it.
 """
 
 import logging
+import re
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Sequence
@@ -17,12 +18,22 @@ from typing import Any, ClassVar
 from diavlos.concurrency import SETTLE_SECONDS
 from diavlos.exceptions import SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
-from diavlos.host_fallbacks import IS_MACOS, kill_sessions_command, proc_or, timeout_fallback
+from diavlos.host_fallbacks import (
+    HAS_PROC,
+    IS_MACOS,
+    PERL,
+    has_program,
+    has_timeout,
+    kill_sessions_command,
+    proc_or,
+    timeout_fallback,
+)
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned_resource
 from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_root import session_root_path, validate_session_root_parent
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 logger = logging.getLogger(__name__)
@@ -71,6 +82,7 @@ class Runtime(ABC):
             `bind_forwards`.
         locator_key: The field naming the runtime inside its ownership record.
         label: A noun used in error messages, such as `tmux runtime`.
+        features: What sessions of this backend can do.
         executable: The program that drives this backend. Sessions of this backend read it too, so
             one override in a subclass, or one assignment on the class, points every command at a
             known path. The session record doesn't hold it, and `probe` and `kill` read it from the
@@ -87,6 +99,7 @@ class Runtime(ABC):
     acquire_grace: ClassVar[float | None] = SETTLE_SECONDS
     locator_key: ClassVar[str]
     label: ClassVar[str]
+    features: ClassVar[frozenset[Feature]] = frozenset()
     executable: ClassVar[str]
     timeout_executable: ClassVar[str] = "timeout"
     pgrep_executable: ClassVar[str] = "pgrep"
@@ -137,6 +150,45 @@ class Runtime(ABC):
             The path on the destination host.
         """
         return session_root_path(handle_id, self.session_root_parent)
+
+    @classmethod
+    def check_command(cls) -> str | None:
+        """Return the shell snippet that checks this backend's tool on a host.
+
+        The check runs the snippet with `sh -c` and a time limit, and passes its output to
+        `read_check`.
+
+        Returns:
+            The snippet, or `None` if this backend takes no part in the shell check.
+        """
+        return None
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed, if it exited with 0.
+
+        Returns:
+            The status of the tool.
+
+        Raises:
+            NotImplementedError: If the backend has no shell check.
+        """
+        raise NotImplementedError
+
+    @classmethod
+    async def check_service(cls, host: str | None) -> ToolStatus | None:
+        """Check a tool that no shell command can check, such as a daemon behind an SDK.
+
+        Args:
+            host: The host string, such as `user@address`, or `None` for the local machine.
+
+        Returns:
+            The status of the tool, or `None` if this backend has no such check.
+        """
+        return None
 
     async def preflight(self) -> None:
         """Reject a creation that can't succeed, before anything external changes."""
@@ -465,6 +517,64 @@ class Runtime(ABC):
         if raw is None:
             return OwnedResource(cls.recorded_locator(data), ResourceState.OWNED)
         return parse_owned_resource(raw, cls.locator_key, cls.label)
+
+    @classmethod
+    def _tool_snippet(cls, version_argument: str, *helpers: str) -> str:
+        """Render the check of a program and of what its sessions need.
+
+        Args:
+            version_argument: The argument with which the program prints its version.
+            *helpers: Programs that are needed besides those of every shell backend.
+
+        Returns:
+            A snippet that prints `missing <name>` for each absent program, and otherwise the
+            version text.
+        """
+        programs = (cls.executable, "base64", "find", cls.pgrep_executable, cls.pkill_executable)
+        tests = [(name, has_program(name)) for name in (*programs, *helpers)]
+        tests.append((cls.timeout_executable, cls._timeout_test()))
+        tests.append(("process information", f"{{ {HAS_PROC} || [ -x {PERL} ]; }}"))
+        checks = "".join(
+            f"{test} || {{ printf '%s\\n' {shlex.quote(f'missing {name}')}; absent=1; }}; "
+            for name, test in tests
+        )
+        version = f"{shlex.quote(cls.executable)} {version_argument} 2>&1"
+        return f'absent=; {checks}[ -n "$absent" ] || exec {version}'
+
+    @classmethod
+    def _timeout_test(cls) -> str:
+        """Render the test that sessions of this backend can limit the time of a command."""
+        return has_timeout(cls.timeout_executable)
+
+    @classmethod
+    def _tool_status(cls, output: str, minimum: tuple[int, int] | None) -> ToolStatus:
+        """Read the output of `_tool_snippet`.
+
+        A version that names no `<major>.<minor>` is accepted.
+
+        Args:
+            output: What the snippet printed.
+            minimum: The oldest usable version, or `None` for any.
+
+        Returns:
+            The status of the tool.
+        """
+        missing = [
+            line.removeprefix("missing ")
+            for line in output.splitlines()
+            if line.startswith("missing ")
+        ]
+        version = None
+        reason = None
+        if cls.executable in missing:
+            reason = "not installed"
+        elif missing:
+            reason = f"needs {', '.join(missing)}"
+        elif match := re.search(r"([0-9]+)\.([0-9]+)[^\s,]*", output):
+            version = match.group(0)
+            if minimum is not None and (int(match.group(1)), int(match.group(2))) < minimum:
+                reason = f"needs {'.'.join(map(str, minimum))} or later"
+        return ToolStatus(cls.session_type, reason is None, version, cls.features, reason)
 
     @classmethod
     def own_processes_command(cls, pattern: str) -> str:
