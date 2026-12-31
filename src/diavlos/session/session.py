@@ -727,12 +727,12 @@ class Session(ABC):
             # A retry of a release that was to leave them running.
             cls._record_process_sessions(registry, handle_id, recorded)
         sessions = await cls.runtime_class.process_sessions(data, transport)
-        if recorded.ids:
-            left = await recorded.still_running(transport, cls.runtime_class.pgrep_executable)
-            sessions = list(dict.fromkeys([*sessions, *left]))
-        # Without its runtime, only the record of the terminal and its jobs lead to them.
-        sessions += await cls.runtime_class.left_process_sessions(data, transport, sessions)
-        sessions += await cls._find_job_sessions(handle_id, data, transport, sessions)
+        # A shell that has ended leads to nothing, even if another one of its runtime still runs.
+        jobs = await cls._find_job_sessions(data, transport)
+        sessions = list(dict.fromkeys([*sessions, *jobs]))
+        sessions += await cls.runtime_class.left_process_sessions(
+            data, transport, recorded, sessions
+        )
         if sessions:
             seen = await ProcessSessions.seen_now(transport, sessions)
             cls._record_process_sessions(registry, handle_id, seen)
@@ -753,21 +753,14 @@ class Session(ABC):
     @classmethod
     async def _find_job_sessions(
         cls,
-        handle_id: str,  # noqa: ARG003
         data: dict[str, Any],  # noqa: ARG003
         transport: Transport,  # noqa: ARG003
-        known: Sequence[int],  # noqa: ARG003
     ) -> list[int]:
-        """Return the POSIX sessions in which jobs still run; none by default.
+        """Return the IDs of the POSIX sessions in which jobs still run; none by default.
 
         Args:
-            handle_id: The handle of the session.
             data: The session data from the registry record.
             transport: The transport reaching the session host.
-            known: The IDs of the POSIX sessions that were already found.
-
-        Returns:
-            The session IDs that aren't in `known`.
         """
         return []
 

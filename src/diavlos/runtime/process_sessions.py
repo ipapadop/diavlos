@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a session records about the processes that can outlive its runtime.
 
-Only the running runtime leads to these processes, so their POSIX session IDs are recorded
-before it is released, and a release that was interrupted can still kill them later. By then
+The running runtime leads to these processes. Their POSIX session IDs are recorded before it is
+released, so that a release that was interrupted can still kill them later. By then
 the host may have given an ID to another process. The record therefore also says when the IDs
 were seen: a POSIX session is still the recorded one if a process in it is older than that,
 because an ID isn't given away while a process of its session runs.
@@ -33,8 +33,7 @@ TERMINAL_FIELD = "terminal"
 SESSION_VARIABLE = "DIAVLOS_SESSION"
 """The environment variable that holds the handle in a session whose runtime sets no other mark."""
 
-_VARIABLE = re.compile(r"[A-Z_]+")
-_VALUE_END = re.compile(r"[A-Za-z0-9_.,-]+")
+_MARK = re.compile(r"[A-Z_]+=(\*,)?[A-Za-z0-9_.,-]+")
 
 _BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
@@ -42,6 +41,16 @@ _BOOT_ID = "/proc/sys/kernel/random/boot_id"
 def processes_to_kill() -> dict[str, Any]:
     """Return session data saying that processes are to be killed that aren't known yet."""
     return {PROCESS_SESSIONS_FIELD: ProcessSessions().to_dict()}
+
+
+def with_session_variable(start: str, owner: str | None) -> str:
+    """Render starting a runtime with `SESSION_VARIABLE` in its environment.
+
+    Args:
+        start: The shell command that starts the runtime.
+        owner: The handle, or `None` to leave the environment as it is.
+    """
+    return start if owner is None else f"{SESSION_VARIABLE}={shlex.quote(owner)} {start}"
 
 
 def _stat_fields(pid: str) -> str:
@@ -63,6 +72,15 @@ def _start_ticks(pid: str) -> str:
         pid: A shell expression for the process ID.
     """
     return f"{_stat_fields(pid)} | cut -d ' ' -f 20"
+
+
+def _seen_now() -> str:
+    """Render printing the boot of the host, and the time since then."""
+    with_proc = (
+        f"cat {_BOOT_ID} && seen_at=$({_start_ticks('$$')}) && "
+        '[ "$seen_at" -gt 0 ] && printf "%s\\n" "$seen_at"'
+    )
+    return seen_now_command(with_proc=with_proc)
 
 
 class ProcessSessions(NamedTuple):
@@ -120,22 +138,19 @@ class ProcessSessions(NamedTuple):
             "diavlos: Linux /proc or macOS is needed to kill child processes; "
             "use kill_children=False to leave them running"
         )
-        with_proc = (
-            f"cat {_BOOT_ID} && seen_at=$({_start_ticks('$$')}) && "
-            '[ "$seen_at" -gt 0 ] && printf "%s\\n" "$seen_at"'
-        )
         output = await transport.run(
-            f"{{ {seen_now_command(with_proc=with_proc)}; }} || "
-            f"{{ printf '%s\\n' {missing} >&2; exit 1; }}"
+            f"{{ {_seen_now()}; }} || {{ printf '%s\\n' {missing} >&2; exit 1; }}"
         )
         boot_id, seen_at = output.split()
         return cls(tuple(ids), boot_id, int(seen_at))
 
-    async def still_running(self, transport: Transport, pgrep: str, *, mark: str = "") -> list[int]:
-        """Return the recorded sessions, at least one, that still have a process of their own.
+    async def still_running(
+        self, transport: Transport, pgrep: str, *, mark: str = ""
+    ) -> tuple[list[int], list[int]]:
+        """Return which of the recorded sessions, at least one, still have a process.
 
         A session of which only younger processes are left can't be told from another one
-        with its ID, so it is left alone and logged.
+        with its ID, so it must be left alone.
 
         Args:
             transport: The transport reaching the host of the processes.
@@ -143,13 +158,16 @@ class ProcessSessions(NamedTuple):
             mark: An extended regular expression. A younger process, too, belongs to the recorded
                 session if this matches a variable of its environment. Empty for none.
 
+        Returns:
+            The recorded sessions, and those that may be other ones.
+
         Raises:
             TransportError: If the processes can't be looked up.
         """
         ids = " ".join(map(str, self.ids))
         marked = (
             "{ tr '\\0' '\\n' <\"/proc/$child_pid/environ\" | "
-            f"grep -qE -e {shlex.quote(mark)}; }} 2>/dev/null && child_is=same; "
+            f"grep -qE -e {shlex.quote(mark)}; }} 2>/dev/null && {{ child_is=same; break; }}; "
         )
         with_proc = (
             f"boot_id=$(cat {_BOOT_ID}) || exit 1; "
@@ -163,7 +181,7 @@ class ProcessSessions(NamedTuple):
             # A process that has ended but wasn't reaped has no environment to tell it by.
             "case $child_stat in ''|Z*|X*) continue ;; esac; : \"${child_is:=other}\"; "
             "started=$(printf '%s\\n' \"$child_stat\" | cut -d ' ' -f 20); "
-            f'if [ "$started" -le {self.seen_at} ]; then child_is=same; fi; '
+            f'if [ "$started" -le {self.seen_at} ]; then child_is=same; break; fi; '
             f"{marked if mark else ''}"
             'done; [ -z "$child_is" ] || printf "%s %s\\n" "$child_is" "$child_sid"; }; done'
         )
@@ -171,33 +189,25 @@ class ProcessSessions(NamedTuple):
             still_running_command(self.boot_id, self.seen_at, ids, mark=mark, with_proc=with_proc)
         )
         found = [line.split() for line in output.splitlines()]
-        if others := [sid for state, sid in found if state == "other"]:
-            logger.warning(
-                "Left the processes in sessions %s running: they may not be the recorded ones",
-                ", ".join(others),
-            )
-        return [int(sid) for state, sid in found if state == "same"]
+        same = [int(sid) for state, sid in found if state == "same"]
+        return same, [int(sid) for state, sid in found if state == "other"]
 
 
 class Terminal(NamedTuple):
     """The POSIX session of a runtime's shell, and what marks the processes in it.
 
-    A process that outlives the shell can be younger than the look at the session. Its environment
-    then tells it from a process of a later session with the same ID.
-
     Attributes:
         seen: The POSIX session, as it was seen after the runtime started.
-        variable: The name of an environment variable that every process in it inherits.
-        value_end: The end of the value, which no other session of the same boot has.
+        mark: An environment variable that every process in it inherits, as `NAME=value`. No other
+            session of the same boot has it. A value that begins with `*,` gives only the end.
     """
 
     seen: ProcessSessions
-    variable: str
-    value_end: str
+    mark: str
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-compatible record."""
-        return self.seen.to_dict() | {"variable": self.variable, "value_end": self.value_end}
+        return self.seen.to_dict() | {"mark": self.mark}
 
     @classmethod
     def from_record(cls, raw: object) -> "Terminal":
@@ -210,31 +220,20 @@ class Terminal(NamedTuple):
             SessionSetupError: If the record is malformed.
         """
         seen = ProcessSessions.from_record(raw)
-        record = cast("Mapping[str, object]", raw)
-        variable, value_end = record.get("variable"), record.get("value_end")
-        if (
-            len(seen.ids) == 1
-            and isinstance(variable, str)
-            and _VARIABLE.fullmatch(variable)
-            and isinstance(value_end, str)
-            and _VALUE_END.fullmatch(value_end)
-        ):
-            return cls(seen, variable, value_end)
+        mark = cast("Mapping[str, object]", raw).get("mark")
+        if len(seen.ids) == 1 and isinstance(mark, str) and _MARK.fullmatch(mark):
+            return cls(seen, mark)
         msg = "Invalid persisted terminal"
         raise SessionSetupError(msg)
 
     @classmethod
-    async def see(
-        cls, transport: Transport, lookup: str, pgrep: str, variable: str = SESSION_VARIABLE
-    ) -> "Terminal | None":
+    async def see(cls, transport: Transport, lookup: str, pgrep: str) -> "Terminal | None":
         """Look at the terminal of a runtime that has just started.
 
         Args:
             transport: The transport reaching the host of the runtime.
-            lookup: The shell command that prints the ID of the POSIX session and the end of the
-                value of the variable.
+            lookup: The shell command that prints the ID of the POSIX session and the mark.
             pgrep: The `pgrep` program.
-            variable: The name of the variable.
 
         Returns:
             The terminal, or `None` if the shell has already ended, or if the host lacks what a
@@ -243,34 +242,20 @@ class Terminal(NamedTuple):
         Raises:
             TransportError: If the host can't be reached.
         """
-        with_proc = f"cat {_BOOT_ID} && {_start_ticks('$$')}"
         output = await transport.run(
             f"if {has_program(pgrep)} && {{ {HAS_PROC} || {IS_MACOS}; }}; then "
-            f"terminal_found=$( {lookup} ) && "
-            f"terminal_seen=$( {seen_now_command(with_proc=with_proc)} ) && "
+            f"terminal_found=$( {lookup} ) && terminal_seen=$( {_seen_now()} ) && "
             'printf "%s\\n" "$terminal_found" "$terminal_seen"; fi 2>/dev/null || :'
         )
         try:
-            terminal_id, value_end, boot_id, seen_at = output.split()
+            terminal_id, mark, boot_id, seen_at = output.split()
             seen = ProcessSessions((int(terminal_id),), boot_id, int(seen_at))
         except ValueError:
             logger.debug("Can't tell the terminal of a new session")
             return None
-        return cls(seen, variable, value_end)
+        return cls(seen, mark)
 
-    async def still_running(self, transport: Transport, pgrep: str) -> list[int]:
-        """Return the POSIX session if a process of the terminal is left in it, as a list.
-
-        Args:
-            transport: The transport reaching the host of the processes.
-            pgrep: The `pgrep` program.
-
-        Raises:
-            TransportError: If the processes can't be looked up.
-        """
-        value_end = self.value_end.replace(".", "[.]")
-        # The value can have a start that isn't recorded, such as the socket in `TMUX`.
-        start = "" if self.variable == SESSION_VARIABLE else ".*,"
-        return await self.seen.still_running(
-            transport, pgrep, mark=f"^{self.variable}={start}{value_end}$"
-        )
+    @property
+    def pattern(self) -> str:
+        """The mark as an extended regular expression, for `ProcessSessions.still_running()`."""
+        return f"^{self.mark.replace('.', '[.]').replace('*', '.*')}$"

@@ -136,7 +136,7 @@ for my $id (@ids) {
   my @members = grep { $_->[3] !~ /^Z/ && sid($_->[0]) == $id } @found or next;
   my %starts = map { $_->[0] => start($_->[0]) } @members;
   my $same = grep { defined && $_ <= $seen } values %starts;
-  $same ||= grep { marked($_, $mark) && sid($_) == $id } keys %starts;
+  for (keys %starts) { last if $same; $same = marked($_, $mark) && sid($_) == $id; }
   # The kernel tells the start of another user's process only to root.
   !$same && grep { !defined $starts{$_} && sid($_) == $id } keys %starts
     and die "diavlos: can't tell whether session $id is the recorded one\n";

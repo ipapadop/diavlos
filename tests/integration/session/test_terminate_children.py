@@ -265,8 +265,9 @@ async def test_the_commands_work_with_busybox(
         assert run(f"pgrep -s {session_id}")
 
         seen = await ProcessSessions.seen_now(transport, [session_id])
-        assert await seen.still_running(transport, "pgrep") == [session_id]
-        assert await seen._replace(seen_at=1).still_running(transport, "pgrep") == []
+        assert await seen.still_running(transport, "pgrep") == ([session_id], [])
+        younger = seen._replace(seen_at=1)
+        assert await younger.still_running(transport, "pgrep") == ([], [session_id])
 
         await DtachRuntime.kill_process_sessions(transport, [session_id], 1)
 
@@ -381,5 +382,39 @@ async def test_leftover_of_an_ended_session(
     assert await child.runs()
 
     await diavlos.terminate_session(session.handle_id)
+
+    assert not await child.runs()
+
+
+@pytest.mark.local
+@pytest.mark.tmux
+async def test_job_of_an_ended_window(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """The window that still runs doesn't lead to the job, and must not hide it."""
+    session, child = await _start(
+        request, SessionType.TMUX, local_tmux_transport, isolated_registry, NOHUP
+    )
+    # As if the host hid the environment, so that only the files of the job lead to the terminal.
+    record = isolated_registry.get_session(session.handle_id)
+    assert record is not None
+    terminal = record["data"]["terminal"] | {"seen_at": 1, "mark": "TMUX=*,0,0"}
+    isolated_registry.update_session_data(session.handle_id, {"terminal": terminal})
+    job = await session.start_job("exec sleep 600")
+    await waiting.wait_for_status(job, JobStatus.RUNNING)
+    target = shlex.quote(f"={session.runtime_data()['session_name']}:")
+    await local_tmux_transport.run(f"tmux new-window -d -t {target}")
+    await session.run_cmd('kill -9 "$$"')
+
+    async def ended() -> bool:
+        panes = await local_tmux_transport.run(f"tmux list-panes -s -t {target}")
+        return len(panes.splitlines()) == 1
+
+    await waiting.wait_until(ended, description="the end of the first window")
+    assert await child.runs()
+
+    await session.terminate()
 
     assert not await child.runs()

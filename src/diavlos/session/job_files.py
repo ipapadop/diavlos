@@ -72,15 +72,21 @@ Code in the session can change the files. A look at a FIFO would never end, and 
 would fill the memory of the caller.
 """
 
+_READ_PROCESS = r"""
+  { read -r job_stat; read -r job_boot; } <"$job_dir/pid"
+  job_pid=${job_stat%% *}
+  set -- ${job_stat##*) }
+  job_group=$3 job_session=$4 job_start=${20}
+"""
+
 _MATCH_PROCESS = (
     r"""
 job_state=pending
 if [ -f "$job_dir/pid" ]; then
   job_state=gone
-  { read -r job_stat; read -r job_boot; } <"$job_dir/pid"
-  job_pid=${job_stat%% *}
-  set -- ${job_stat##*) }
-  job_group=$3 job_session=$4 job_start=${20}
+"""
+    + _READ_PROCESS
+    + r"""
   now_boot= now_stat=
   if [ -n "$job_pid" ]; then
 """
@@ -454,9 +460,8 @@ def sessions_command(parent: PurePosixPath) -> str:
         '  [ -e "$job_dir" ] || continue\n'
         f'  if {_JOB_IS_ABSENT}; then echo unknown "${{job_dir##*/}}"; continue; fi\n'
         '  [ -s "$job_dir/pid" ] || continue\n'
-        f'  ( {{ read -r job_stat; read -r job_boot; }} <"$job_dir/pid"\n'
-        "  set -f; set -- ${job_stat##*) }\n"
-        '  case "${job_boot:+${job_stat%% *},$4,${20}}" in\n'
+        f"  ( set -f\n{_READ_PROCESS}"
+        '  case "${job_boot:+$job_pid,$job_session,$job_start}" in\n'
         '    ""|,*|*,,*|*,|*[!0-9,]*) echo unknown "${job_dir##*/}"; exit 0 ;;\n'
         "  esac\n"
         f"{_MATCH_PROCESS}"

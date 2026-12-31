@@ -230,7 +230,8 @@ uses two other sources:
   names a variable that every process of the session inherits. For tmux it is `TMUX`, which names the
   tmux server and the session number, because tmux before 3.2 cannot set another one at creation.
 
-A process is killed only with such proof. The field is absent if the host cannot give the
+A release asks all sources, because a shell can end while another window of its runtime still runs.
+It kills a process only with such proof. The field is absent if the host cannot give the
 information, and such a session can still be created.
 
 See [Ending a session](sessions.md#ending-a-session).

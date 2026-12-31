@@ -24,7 +24,7 @@ from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.processes import linux_commands
+from tests.processes import end_session, linux_commands
 from tests.unit.fakes import active_record
 from tests.waiting import wait_until
 
@@ -228,14 +228,14 @@ async def test_recorded_session_while_running(
     seen = await ProcessSessions.seen_now(transport, [stubborn.pid])
     recorded = ProcessSessions.from_record(seen.to_dict())
 
-    assert await recorded.still_running(transport, "pgrep") == [stubborn.pid]
+    assert await recorded.still_running(transport, "pgrep") == ([stubborn.pid], [])
 
     stubborn.kill()
     stubborn.wait()
 
     # The last `sleep` of the shell belongs to the session too, and outlives the shell briefly.
     async def ended() -> bool:
-        return await recorded.still_running(transport, "pgrep") == []
+        return await recorded.still_running(transport, "pgrep") == ([], [])
 
     await wait_until(ended, description="the recorded session to end")
 
@@ -264,9 +264,10 @@ async def test_reused_id_is_left_alone(
     logged: bool,
 ) -> None:
     """The ID was given away if only younger processes have it, or the host rebooted."""
-    seen = await ProcessSessions.seen_now(LocalTransport(), [stubborn.pid])
+    transport = LocalTransport()
+    seen = await ProcessSessions.seen_now(transport, [stubborn.pid])
 
-    found = await seen._replace(**change).still_running(LocalTransport(), "pgrep")
+    found = await TmuxRuntime.left_process_sessions({}, transport, seen._replace(**change), [])
 
     assert found == []
     assert (str(stubborn.pid) in caplog.text) == logged
@@ -304,48 +305,60 @@ def left_behind() -> Generator[int]:
     with subprocess.Popen(["sh", "-c", f"{child} &"], start_new_session=True, env=environment) as p:
         p.wait()
         yield p.pid
-        os.killpg(p.pid, signal.SIGKILL)
+        end_session(p.pid)
 
 
 @pytest.mark.parametrize(
-    ("variable", "value_end", "found"),
+    ("mark", "found"),
     [
-        ("DIAVLOS_SESSION", "a.handle", True),
-        ("DIAVLOS_SESSION", "handle", False),
-        ("DIAVLOS_SESSION", "a-handle", False),
-        ("TMUX", "77,3", True),
-        ("TMUX", "7,3", False),
-        ("TMUX", "77,33", False),
+        ("DIAVLOS_SESSION=a.handle", True),
+        ("DIAVLOS_SESSION=handle", False),
+        ("DIAVLOS_SESSION=a-handle", False),
+        ("TMUX=*,77,3", True),
+        ("TMUX=*,7,3", False),
+        ("TMUX=*,77,33", False),
     ],
 )
 async def test_environment_marks_a_younger_process(
-    left_behind: int,
-    caplog: pytest.LogCaptureFixture,
-    variable: str,
-    value_end: str,
-    *,
-    found: bool,
+    left_behind: int, caplog: pytest.LogCaptureFixture, mark: str, *, found: bool
 ) -> None:
     """A process that started after the look at the terminal is killed only with its mark."""
     transport = LocalTransport()
     seen = await ProcessSessions.seen_now(transport, [left_behind])
-    terminal = Terminal(seen._replace(seen_at=1), variable, value_end)
+    data = {"terminal": Terminal(seen._replace(seen_at=1), mark).to_dict()}
 
     async def started() -> bool:
         """Return whether the child has become Python, whose environment every host shows."""
-        look = terminal._replace(variable="DIAVLOS_SESSION", value_end="a.handle")
-        return await look.still_running(transport, "pgrep") == [left_behind]
+        same, _ = await seen._replace(seen_at=1).still_running(
+            transport, "pgrep", mark="^DIAVLOS_SESSION="
+        )
+        return same == [left_behind]
 
     await wait_until(started, description="the child to start")
-    caplog.clear()
 
-    left = await Terminal.from_record(terminal.to_dict()).still_running(transport, "pgrep")
+    left = await TmuxRuntime.left_process_sessions(data, transport, ProcessSessions(), [])
 
     assert left == ([left_behind] if found else [])
     assert (str(left_behind) in caplog.text) != found
 
 
-async def test_dead_process_is_not_left(caplog: pytest.LogCaptureFixture) -> None:
+async def test_one_proof_is_sufficient(left_behind: int, caplog: pytest.LogCaptureFixture) -> None:
+    """A session that one of the two records proves is not reported as doubtful."""
+    transport = LocalTransport()
+    seen = await ProcessSessions.seen_now(transport, [left_behind])
+    young = seen._replace(seen_at=1)
+    data = {"terminal": Terminal(young, "DIAVLOS_SESSION=another").to_dict()}
+
+    find = TmuxRuntime.left_process_sessions
+    assert await find(data, transport, seen, []) == [left_behind]
+    assert await find({"terminal": Terminal(seen, "A=b").to_dict()}, transport, young, []) == [
+        left_behind
+    ]
+    assert await find(data, transport, young, [left_behind]) == []
+    assert caplog.records == []
+
+
+async def test_dead_process_is_not_left() -> None:
     """On a host whose init reaps nothing, it stays forever, without its environment."""
     transport = LocalTransport()
     with subprocess.Popen(["sleep", "60"], start_new_session=True) as process:
@@ -354,12 +367,10 @@ async def test_dead_process_is_not_left(caplog: pytest.LogCaptureFixture) -> Non
 
         async def ended() -> bool:
             """Return whether nothing is left, although the process was not reaped."""
-            return await seen.still_running(transport, "pgrep") == []
+            return await seen.still_running(transport, "pgrep") == ([], [])
 
         await wait_until(ended, description="the process to end")
-        assert await seen._replace(seen_at=1).still_running(transport, "pgrep") == []
-
-    assert caplog.records == []
+        assert await seen._replace(seen_at=1).still_running(transport, "pgrep") == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -371,20 +382,21 @@ async def test_unknown_terminal(lookup: str, pgrep: str) -> None:
 
 
 async def test_seen_terminal() -> None:
-    terminal = await Terminal.see(LocalTransport(), "echo 5 a,1", "pgrep", "TMUX")
+    terminal = await Terminal.see(LocalTransport(), "echo 5 'TMUX=*,a,1'", "pgrep")
 
     assert terminal is not None
-    assert (terminal.seen.ids, terminal.variable, terminal.value_end) == ((5,), "TMUX", "a,1")
+    assert (terminal.seen.ids, terminal.mark) == ((5,), "TMUX=*,a,1")
     assert terminal.seen.boot_id
     assert terminal.seen.seen_at > 0
 
 
 @pytest.mark.parametrize(
-    "change", [{"variable": "A=.*|B"}, {"value_end": ".*"}, {"value_end": None}, {"ids": [5, 6]}]
+    "change",
+    [{"mark": "A=.*"}, {"mark": "A=b|C"}, {"mark": "A="}, {"mark": None}, {"ids": [5, 6]}],
 )
 def test_malformed_terminal_is_refused(change: dict[str, Any]) -> None:
     """Its text goes into the pattern that decides what is killed."""
-    record = Terminal(ProcessSessions((5,), "b", 1), "TMUX", "7,3").to_dict()
+    record = Terminal(ProcessSessions((5,), "b", 1), "TMUX=*,7,3").to_dict()
     assert Terminal.from_record(record).to_dict() == record
 
     with pytest.raises(SessionSetupError, match="terminal"):

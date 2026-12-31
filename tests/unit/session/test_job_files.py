@@ -454,10 +454,10 @@ def test_sessions_of_running_jobs(
     jobs = paths.directory.parent
     assert _sh(sessions_command(jobs), shell) == ""
     _start(session_shell, paths, "sleep 60")
-    _wait_until(lambda: _probe(paths)[0] == "alive")
+    _wait_for(paths, "alive")
     ended = JobPaths(jobs / uuid.uuid4().hex, paths.root)
     _start(session_shell, ended, "true")
-    _wait_until(lambda: _probe(ended)[:3] == ["gone", "0", "0"])
+    assert _wait_for(ended, "gone")[:3] == ["gone", "0", "0"]
     pending = JobPaths(jobs / uuid.uuid4().hex, paths.root)
     _write(pending, "true")
 
