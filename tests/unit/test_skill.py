@@ -3,7 +3,11 @@
 
 import argparse
 import ast
+import contextlib
 import importlib
+import inspect
+import io
+import itertools
 import json
 import re
 import shlex
@@ -13,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from diavlos import cli
+import diavlos
+from diavlos import Feature, SessionStatus, cli
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = ROOT / "skills" / "diavlos"
@@ -22,12 +27,18 @@ PAGES = [*sorted(SKILL.rglob("*.md")), ROOT / "docs" / "agent-quick-reference.md
 LARGEST_MAIN = 8_500
 """Bytes that an agent loads with the skill. Raise it only if each task needs the new text."""
 MANIFESTS = [
-    "plugin.json",
-    "gemini-extension.json",
-    ".cursor-plugin/plugin.json",
-    ".kimi-plugin/plugin.json",
+    path.relative_to(ROOT).as_posix()
+    for pattern in ("*.json", ".*-plugin/*.json", ".agents/plugins/*.json")
+    for path in sorted(ROOT.glob(pattern))
 ]
-MARKETPLACES = [".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json"]
+LOADED_BY_AGENTS = (
+    *("agents", "commands", "hooks", "rules", "bin"),
+    *("mcp.json", ".mcp.json", "GEMINI.md", "QWEN.md"),
+)
+VALUES = {"SECONDS": "1", "N": "1", "$port": "1"} | dict.fromkeys(
+    ("PORT", "LOCAL_PORT", "REMOTE_PORT"), "1"
+)
+"""Values for the placeholders that stand for a number."""
 
 
 def _load(path: str) -> dict[str, Any]:
@@ -42,33 +53,44 @@ def _subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.Argument
     return {}
 
 
+PARSER = cli.build_parser()
+NAMES = _subcommands(PARSER)
+
+
 def _commands(text: str) -> list[list[str]]:
     """Return the words of each command of `diavlos-cli` in the code of a page."""
     code = re.findall(r"```\w*\n(.*?)```|`([^`]+)`", text, flags=re.DOTALL)
     commands = []
     for block, inline in code:
         source = re.sub(r"\\\n", " ", block or inline)
-        names = _subcommands(cli.build_parser())
         # A table names a command without the program, as in `status [HANDLE]`.
-        if inline and inline.split()[0] in names and re.search(r"[A-Z]{2}", inline):
+        if inline and inline.split()[0] in NAMES and re.search(r"[A-Z]{2}", inline):
             source = f"diavlos-cli {source}"
         for found in re.finditer(r"diavlos-cli ((?:'[^']*'|\"[^\"]*\"|[^'\"`;|)])*)", source):
             line = found[1] if inline else found[1].split("\n")[0]
-            commands.append(shlex.split(line.replace("[", " ").replace("]", " ")))
+            words = shlex.split(line.replace("[", " ").replace("]", " "))
+            # A redirection is for the shell, not for diavlos-cli.
+            commands.append(
+                list(itertools.takewhile(lambda word: not re.match(r"\d?>", word), words))
+            )
     return [words for words in commands if words and words[0] != "..."]
 
 
 def _problem(words: list[str]) -> str | None:
-    """Say what `diavlos-cli` would not know in a command, if anything."""
-    parser = cli.build_parser()
-    while words and (choices := _subcommands(parser)):
-        if words[0] not in choices:
-            return f"unknown command {words[0]}"
-        parser = choices[words[0]]
-        words = words[1:]
-    options = [word for word in words if word.startswith("--")]
-    unknown = [option for option in options if option not in parser._option_string_actions]
-    return f"unknown options {unknown}" if unknown else None
+    """Say why `diavlos-cli` would refuse a command, if it would."""
+    parser, rest = PARSER, words
+    while rest and rest[0] in (choices := _subcommands(parser)):
+        parser, rest = choices[rest[0]], rest[1:]
+    if not rest and parser is not PARSER:
+        return None  # The text only names the command.
+    errors = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(errors):
+            parsed = PARSER.parse_args([VALUES.get(word, word) for word in words])
+    except SystemExit:
+        return errors.getvalue().splitlines()[-1]
+    line = getattr(parsed, "command", None)
+    return "an option after the handle" if line and line[0].startswith("--") else None
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda page: page.name)
@@ -76,17 +98,21 @@ def test_commands_exist(page: Path) -> None:
     commands = _commands(page.read_text(encoding="utf-8"))
 
     assert commands
-    assert {shlex.join(words): _problem(words) for words in commands if _problem(words)} == {}
+    assert {shlex.join(words): problem for words in commands if (problem := _problem(words))} == {}
 
 
 def test_finds_a_wrong_command() -> None:
     """Without this, a mistake in the search would let every page pass."""
-    commands = _commands("`diavlos-cli create auto /x --bind y` and `diavlos-cli launch HANDLE`")
+    text = """
+    `diavlos-cli create auto /x --bind y`, `diavlos-cli launch HANDLE`,
+    `diavlos-cli create auto /x --need speed`, and `diavlos-cli exec HANDLE --timeout 3 make`
+    """
+    problems = [_problem(words) or "" for words in _commands(text)]
 
-    assert [_problem(words) for words in commands] == [
-        "unknown options ['--bind']",
-        "unknown command launch",
-    ]
+    parts = ["arguments: --bind y", "invalid choice: 'launch'", "invalid choice: 'speed'"]
+    parts.append("an option after the handle")
+    assert len(problems) == len(parts)
+    assert all(part in problem for part, problem in zip(parts, problems, strict=True)), problems
 
 
 def test_errors_exist() -> None:
@@ -105,14 +131,30 @@ def test_errors_exist() -> None:
     assert [part for part in parts if part not in source] == []
 
 
+def _first_column(page: str, title: str) -> set[str]:
+    text = (SKILL / "references" / page).read_text(encoding="utf-8")
+    table = text.split(f"| {title} |", 1)[1].split("\n\n", 1)[0]
+    return set(re.findall(r"^\| `([\w-]+)` \|", table, re.MULTILINE))
+
+
+def test_tables_name_every_status_and_feature() -> None:
+    # `unknown` means that no record exists, and only the command line knows `unreachable`.
+    statuses = {status.value for status in SessionStatus} - {"unknown"} | {"unreachable"}
+
+    assert _first_column("recovery.md", "Status") == statuses
+    assert _first_column("session-types.md", "`--need`") == {need.value for need in Feature}
+
+
 def test_python_uses_what_the_package_exports() -> None:
     text = (SKILL / "references" / "python.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", text, flags=re.DOTALL)
     flags = ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    nodes = [
+        node for block in blocks for node in ast.walk(compile(block, "python.md", "exec", flags))
+    ]
     imports = [
         node
-        for block in blocks
-        for node in ast.walk(compile(block, "python.md", "exec", flags))
+        for node in nodes
         if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("diavlos")
     ]
 
@@ -120,6 +162,18 @@ def test_python_uses_what_the_package_exports() -> None:
     for node in imports:
         module = importlib.import_module(str(node.module))
         assert [name.name for name in node.names if not hasattr(module, name.name)] == []
+
+    classes = [
+        value for name in diavlos.__all__ if inspect.isclass(value := getattr(diavlos, name))
+    ]
+    for call in nodes:
+        if not isinstance(call, ast.Await) or not isinstance(call.value, ast.Call):
+            continue
+        assert isinstance(call.value.func, ast.Attribute)  # Each await in the page is a method.
+        name = call.value.func.attr
+        methods = [getattr(each, name) for each in classes if hasattr(each, name)]
+        used = {keyword.arg for keyword in call.value.keywords}
+        assert any(used <= set(inspect.signature(method).parameters) for method in methods), name
 
 
 def test_main_file_is_small_and_complete() -> None:
@@ -152,15 +206,24 @@ def test_links_reach_a_page(page: Path) -> None:
 
 def test_manifests_agree() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    manifests = [_load(path) for path in MANIFESTS]
-    entries = [_load(path)["plugins"] for path in MARKETPLACES]
+    page = (ROOT / "docs" / "agent-skill.md").read_text(encoding="utf-8")
+    description = _load("plugin.json")["description"]
 
-    for manifest in manifests:
-        assert (manifest["name"], manifest["version"]) == ("diavlos", project["version"])
-    for entry in entries:
-        assert entry == [
-            {"name": "diavlos", "source": "./", "description": manifests[0]["description"]}
-        ]
-    (codex,) = _load(".agents/plugins/marketplace.json")["plugins"]
-    assert (codex["name"], codex["source"]) == ("diavlos", {"source": "local", "path": "./"})
-    assert {manifest["description"] for manifest in manifests} == {manifests[0]["description"]}
+    assert len(MANIFESTS) > 5
+    for path in MANIFESTS:
+        assert f"`{path}`" in page, path
+        manifest = _load(path)
+        assert manifest["name"] == "diavlos", path
+        if "plugins" not in manifest:
+            assert manifest["version"] == project["version"], path
+            assert manifest["description"] == description, path
+            continue
+        (plugin,) = manifest["plugins"]
+        assert plugin["name"] == "diavlos", path
+        assert plugin["source"] in ("./", {"source": "local", "path": "./"}), path
+        assert plugin.get("description", description) == description, path
+
+
+def test_the_root_has_nothing_else_that_agents_load() -> None:
+    """The root of the repository is the root of the plugin."""
+    assert [name for name in LOADED_BY_AGENTS if (ROOT / name).exists()] == []

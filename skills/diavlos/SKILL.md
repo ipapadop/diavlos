@@ -84,11 +84,12 @@ the shell free, and keeps its output and exit status for later.
 ## Leave work for later, or take it over
 
 If the work must go on after you stop, do not terminate. Give the session a `--label`, and tell the
-user the handle, the job ID, and the command to continue: `diavlos-cli wait HANDLE JOB`.
+user the handle, the job ID, and the command to continue: `diavlos-cli wait --timeout 500 --max-lines
+20 HANDLE JOB`.
 
 To take over, run `diavlos-cli status` first. It shows all sessions with their labels and jobs. Read
-the result with `wait` or `logs` before you terminate, because `terminate` deletes it. Both keep
-stdout and stderr apart, so add `2>&1` to search all of a long output:
+the result with `wait` or `logs`, and `--max-lines`, before you terminate, because `terminate` deletes
+it. Both keep stdout and stderr apart, so add `2>&1` to search all of a long output:
 `diavlos-cli logs HANDLE JOB 2>&1 | grep -iv ok | tail`.
 
 ## Clean up safely
@@ -114,7 +115,7 @@ Read only the file that you need:
 
 | File | Read it when |
 |---|---|
-| [`references/recovery.md`](references/recovery.md) | A command prints an error that starts with `diavlos-cli:`, hangs, or was interrupted, or a session is `vanished`, `incomplete`, `unusable`, or `unreachable` |
+| [`references/recovery.md`](references/recovery.md) | `diavlos-cli` prints an error other than a timeout, `interrupt` fails, your process was interrupted, or a session is `vanished`, `incomplete`, `unusable`, or `unreachable` |
 | [`references/files-and-ports.md`](references/files-and-ports.md) | You copy files, forward a port, or mount a directory |
-| [`references/session-types.md`](references/session-types.md) | You use Docker, need a feature, or must name a type |
+| [`references/session-types.md`](references/session-types.md) | You use Docker, or must name a type |
 | [`references/python.md`](references/python.md) | You write a Python program with the `diavlos` library |

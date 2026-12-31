@@ -25,7 +25,7 @@ uv run python -m evals triggers --runs 1
 | Option | Use |
 |---|---|
 | `--baseline` | Also run each case without the skill |
-| `--runs N`, `--parallel N` | Runs of each case or request, and how many work at the same time |
+| `--runs N`, `--parallel N` | Runs of each case or request, and how many local agents work at the same time |
 | `--model MODEL` | Model of the agents |
 | `--max-usd USD` | Limit for each agent. The default is 1. |
 | `--out DIR` | New directory for the transcripts, results, and files |
@@ -51,7 +51,7 @@ that must not. There, the agents can only read files.
 
 ## Results
 
-With Claude Sonnet 5.6, and the text of the skill as it is now:
+With Claude Sonnet 5.6. Small changes of the text since then were not measured:
 
 | Case | Correct | Loaded the skill | Mean cost | Cost without the skill |
 |---|---:|---:|---:|---:|
@@ -64,9 +64,8 @@ With Claude Sonnet 5.6, and the text of the skill as it is now:
 - **The agents without the skill were correct too**, in one run of each case. So these cases show that
   the skill works, not that it makes a task possible. One run says little about the cost. The [token
   benchmark](../benchmarks/RESULTS.md) measures that.
-- **No request loaded the skill by mistake** in any version of the description.
-- **A request can miss the skill.** The version before the last one missed 3 of the 13 requests that
-  must load it. After the last change of the description, we tried those 3 again, twice each, and 5 of
-  the 6 runs loaded it. We did not run all 26 requests again. An agent that must use Diavlos should be
-  told to do so.
+- **No request loaded the skill by mistake.**
+- **A request can miss the skill.** 3 of the 13 requests that must load it missed it. After a change of
+  the description, they loaded it in 5 of 6 tries, but we did not run all 26 requests again. If an agent
+  must use Diavlos, tell it to do so.
 - **Only one agent and one model ran this evaluation.** Other agents can choose skills in another way.

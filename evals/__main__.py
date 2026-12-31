@@ -2,7 +2,6 @@
 """Run agents on the cases with and without the skill, or test for which requests they load it."""
 
 import argparse
-import contextlib
 import json
 import os
 import shutil
@@ -10,29 +9,20 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from evals.cases import CASES, Run, prompt
+from benchmarks import agents, measure
+from benchmarks.tasks import REMOTE_HOST
+from evals.cases import CASES, Run, remote_directory
 
 ROOT = Path(__file__).resolve().parent.parent
-AGENT = (
-    "claude",
-    "--print",
-    "--output-format=stream-json",
-    "--verbose",
-    "--strict-mcp-config",
-    "--setting-sources=",
-    "--no-session-persistence",
-    "--tools=Bash,Read,Write,Edit,Skill",
-)
+AGENT = (*agents.AGENT, "--tools=Bash,Read,Write,Edit,Skill")
 WORK_SECONDS = 900
 TRIGGER_TURNS = 5
-REMOTE = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -45,6 +35,7 @@ class Outcome:
         calls: The number of tool calls.
         skill: Whether the agent loaded the skill.
         diavlos: Whether a later call names Diavlos.
+        error: Why the agent did not end by itself, or empty.
     """
 
     answer: str
@@ -52,73 +43,63 @@ class Outcome:
     calls: int
     skill: bool
     diavlos: bool
+    error: str = ""
 
 
-def _read(transcript: Path) -> Outcome:
+def _read(lines: list[str]) -> Outcome:
     """Read the transcript of an agent."""
-    answer, cost = "", 0.0
+    result: dict[str, Any] = {}
     uses: list[dict[str, Any]] = []
-    for line in transcript.read_text(errors="replace").splitlines():
-        try:
-            event: dict[str, Any] = json.loads(line)
-        except json.JSONDecodeError:
-            continue  # The agent was killed while it wrote the line.
+    for event in measure.events(lines):
         if event["type"] == "assistant":
             uses += [part for part in event["message"]["content"] if part["type"] == "tool_use"]
         elif event["type"] == "result":
-            answer, cost = event.get("result", ""), event["total_cost_usd"]
-    skill = any(use["name"] == "Skill" and "diavlos" in str(use["input"]) for use in uses)
-    diavlos = any(use["name"] != "Skill" and "diavlos" in str(use["input"]) for use in uses)
-    return Outcome(answer, cost, len(uses), skill, diavlos)
+            result = event
+    return Outcome(
+        answer=str(result.get("result", "")),
+        cost=result.get("total_cost_usd", 0.0),
+        calls=len(uses),
+        skill=any(use["name"] == "Skill" and "diavlos" in str(use["input"]) for use in uses),
+        diavlos=any(use["name"] != "Skill" and "diavlos" in str(use["input"]) for use in uses),
+        error=measure.failure(result),
+    )
 
 
 def _run_agent(
-    text: str, transcript: Path, directory: Path, environment: dict[str, str], *options: str
+    text: str,
+    directory: Path,
+    environment: dict[str, str],
+    options: argparse.Namespace,
+    *arguments: str,
+    skill: bool,
 ) -> Outcome:
-    """Run an agent, and return what it did. Its transcript stays in a file."""
-    with transcript.open("w") as output:
-        process = subprocess.Popen(
-            [*AGENT, *options],
-            stdin=subprocess.PIPE,
-            stdout=output,
-            cwd=directory,
-            env=environment,
-            text=True,
-            start_new_session=True,
-        )
-        try:
-            process.communicate(text, timeout=WORK_SECONDS)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-    return _read(transcript)
-
-
-def _options(model: str | None, max_usd: float, *, skill: bool) -> list[str]:
-    options = [f"--max-budget-usd={max_usd}"]
-    if model:
-        options.append(f"--model={model}")
+    """Run an agent in `directory / "work"`, and return what it did."""
+    prompt = directory / "prompt.txt"
+    prompt.write_text(text)
+    command = [*AGENT, *agents.limits(options.max_usd, options.model), *arguments]
     if skill:
-        options.append(f"--plugin-dir={ROOT}")
-    return options
+        command.append(f"--plugin-dir={ROOT}")
+    lines = agents.run_agent(
+        command,
+        prompt,
+        directory / "agent.jsonl",
+        directory / "work",
+        environment,
+        seconds=WORK_SECONDS,
+    )
+    return _read(lines)
 
 
 def _environment(directory: Path) -> dict[str, str]:
     """Return an environment with its own registry, tmux server, and screen sessions."""
-    kept = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in {"TMUX", "TMUX_PANE", "STY"}
-    }
     sockets = directory / "sockets"
     sockets.mkdir(mode=0o700)
-    path = f"{directory / 'work' / 'bin'}:{Path(sys.executable).parent}:{kept['PATH']}"
+    variables = agents.environment(sockets)
+    programs = f"{directory / 'work' / 'bin'}:{Path(sys.executable).parent}"
     return {
-        **kept,
-        "PATH": path,
+        **variables,
+        "PATH": f"{programs}:{variables['PATH']}",
         "DIAVLOS_REGISTRY": str(directory / "registry.json"),
-        "TMUX_TMPDIR": str(sockets),
-        "SCREENDIR": str(sockets),
     }
 
 
@@ -139,21 +120,25 @@ def run_case(name: str, number: int, options: argparse.Namespace, *, skill: bool
     directory = options.out / f"{name}-{'skill' if skill else 'none'}-{number}"
     (directory / "work").mkdir(parents=True)
     run = Run(directory / "work", _environment(directory), number)
-    # Agents on one remote host see each other's processes, and take them for their own.
-    with REMOTE if name == "remote" else contextlib.nullcontext():
+    try:
+        case.prepare(run)
+        outcome = _run_agent(
+            case.prompt.format(host=REMOTE_HOST, remote=remote_directory(run)),
+            directory,
+            run.environment,
+            options,
+            "--allowedTools=Bash,Read,Write,Edit,Skill",
+            skill=skill,
+        )
+        problems = [outcome.error] if outcome.error else []
         try:
-            case.prepare(run)
-            outcome = _run_agent(
-                prompt(case, run),
-                directory / "agent.jsonl",
-                run.directory,
-                run.environment,
-                *_options(options.model, options.max_usd, skill=skill),
-                "--allowedTools=Bash,Read,Write,Edit,Skill",
-            )
-            problems = case.check(run, outcome.answer)
-        finally:
-            _clean(run)
+            problems += case.check(run, outcome.answer)
+        except Exception as error:  # The agent can leave its files in any state.
+            problems.append(f"the check failed: {type(error).__name__}")
+    finally:
+        _clean(run)
+        if case.clean_up:
+            case.clean_up(run)
     if skill and not (outcome.skill and outcome.diavlos):
         problems.append("the agent did not use the skill")
     row = {"case": name, "with_skill": skill, "run": number, "problems": problems}
@@ -176,12 +161,12 @@ def try_request(entry: dict[str, Any], number: int, options: argparse.Namespace)
             path.write_text(content)
         outcome = _run_agent(
             text,
-            Path(directory) / "agent.jsonl",
-            work,
+            Path(directory),
             dict(os.environ),
-            *_options(options.model, options.max_usd, skill=True),
+            options,
             f"--max-turns={TRIGGER_TURNS}",
             "--allowedTools=Read,Skill,Bash(ls:*),Bash(cat:*),Bash(head:*)",
+            skill=True,
         )
     print(f"{'loads  ' if outcome.skill else 'ignores'} {number}: {text[:80]}", flush=True)
     return outcome
@@ -204,52 +189,80 @@ def report(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _run_cases(names: list[str], options: argparse.Namespace) -> tuple[bool, float]:
+    """Run the cases, and return whether one with the skill failed, and the cost."""
+    arms = [True, False] if options.baseline else [True]
+    # Agents on one remote host see each other's processes, and take them for their own.
+    with ThreadPoolExecutor(options.parallel) as local, ThreadPoolExecutor(1) as remote:
+        work = {
+            (remote if CASES[name].remote else local).submit(
+                run_case, name, number, options, skill=skill
+            ): f"{name} {number}"
+            for number in range(1, options.runs + 1)
+            for name in names
+            for skill in arms
+        }
+    rows: list[dict[str, Any]] = []
+    failed = False
+    for future, title in work.items():
+        try:
+            rows.append(future.result())
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"{title}: {error}", file=sys.stderr)
+            failed = True
+    rows.sort(key=lambda row: (names.index(row["case"]), not row["with_skill"]))
+    print(f"\n{report(rows)}\nTranscripts: {options.out}")
+    failed = failed or any(row["problems"] for row in rows if row["with_skill"])
+    return failed, sum(row["cost"] for row in rows)
+
+
+def _run_triggers(options: argparse.Namespace) -> tuple[bool, float]:
+    """Try the requests, and return whether one was handled wrong, and the cost."""
+    groups: dict[str, list[dict[str, Any]]] = json.loads(
+        (ROOT / "evals" / "triggers.json").read_text()
+    )
+    tries = [
+        (entry, number, expected == "load")
+        for expected, entries in groups.items()
+        for entry in entries
+        for number in range(1, options.runs + 1)
+    ]
+    with ThreadPoolExecutor(options.parallel) as pool:
+        work = [pool.submit(try_request, entry, number, options) for entry, number, _ in tries]
+    outcomes = [future.result() for future in work]
+    wrong = Counter(
+        entry["request"]
+        for (entry, _, loads), outcome in zip(tries, outcomes, strict=True)
+        if outcome.skill != loads
+    )
+    print(f"\n{len(tries) - wrong.total()} of {len(tries)} requests were handled right")
+    for text, count in wrong.items():
+        print(f"wrong {count} times: {text}")
+    return bool(wrong), sum(outcome.cost for outcome in outcomes)
+
+
 def main() -> None:
     """Run the command line."""
     parser = argparse.ArgumentParser(prog="python -m evals", description=__doc__)
     parser.add_argument("what", nargs="+", choices=[*CASES, "triggers"])
     parser.add_argument("--model", help="model of the agents")
     parser.add_argument("--runs", type=int, default=3, help="runs of each case or request")
-    parser.add_argument("--parallel", type=int, default=4, help="agents at the same time")
+    parser.add_argument("--parallel", type=int, default=4, help="local agents at the same time")
     parser.add_argument("--max-usd", type=float, default=1, help="limit for each agent")
     parser.add_argument("--baseline", action="store_true", help="also run without the skill")
     parser.add_argument("--out", type=Path, help="new directory for the results")
     options = parser.parse_args()
+    names = [name for name in CASES if name in options.what]
     if shutil.which("claude") is None:
         parser.error("the evaluation needs Claude Code")
+    if any(CASES[name].remote for name in names) and not agents.reaches_remote_host():
+        parser.error(f"SSH does not reach a host with the name {REMOTE_HOST}")
     options.out = (options.out or Path(tempfile.mkdtemp(prefix="diavlos-evals-"))).resolve()
-    numbers = range(1, options.runs + 1)
-    failed = False
-    with ThreadPoolExecutor(options.parallel) as pool:
-        work = [
-            pool.submit(run_case, name, number, options, skill=skill)
-            for number in numbers
-            for name in options.what
-            if name != "triggers"
-            for skill in ([True, False] if options.baseline else [True])
-        ]
-        entries = json.loads((ROOT / "evals" / "triggers.json").read_text())
-        requests = [
-            (pool.submit(try_request, entry, number, options), entry["request"], expected == "load")
-            for expected, group in entries.items()
-            for entry in group
-            for number in numbers
-            if "triggers" in options.what
-        ]
-        rows = [future.result() for future in work]
-        wrong = Counter(text for tried, text, loads in requests if tried.result().skill != loads)
-    if rows:
-        rows.sort(key=lambda row: (list(CASES).index(row["case"]), not row["with_skill"]))
-        print(f"\n{report(rows)}\nTranscripts: {options.out}")
-        failed = any(row["problems"] for row in rows if row["with_skill"])
-    if requests:
-        print(f"\n{len(requests) - wrong.total()} of {len(requests)} requests were handled right")
-        for text, count in wrong.items():
-            print(f"wrong {count} times: {text}")
-        failed = failed or bool(wrong)
-    spent = sum(tried.result().cost for tried, _, _ in requests)
-    print(f"Cost: ${sum(row['cost'] for row in rows) + spent:.2f}")
-    sys.exit(failed)
+    results = [_run_cases(names, options)] if names else []
+    if "triggers" in options.what:
+        results.append(_run_triggers(options))
+    print(f"Cost: ${sum(cost for _, cost in results):.2f}")
+    sys.exit(any(failed for failed, _ in results))
 
 
 if __name__ == "__main__":

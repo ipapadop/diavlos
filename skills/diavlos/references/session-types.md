@@ -36,8 +36,8 @@ diavlos-cli create auto /work --need isolation --image debian
 
 - Each `exec` and each job starts anew, so begin with `cd DIR &&`, and set variables again.
 - The files of the host are not in the container. Copy them with `diavlos-cli push`.
-- On your own machine, a container takes port forwards only at creation: `create docker IMAGE
-  --forward 8000`.
+- On your own machine, declare [port forwards](files-and-ports.md#reach-a-port-of-the-session) when you
+  create the container.
 - If the main process of the image ends, use `create docker IMAGE --command 'sleep infinity'`.
 
 More: [command line](https://github.com/ipapadop/diavlos/blob/main/docs/cli.md),

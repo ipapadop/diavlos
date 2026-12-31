@@ -66,6 +66,30 @@ class Row:
         return 0.1 * sent + 1.15 * self.context_added + 5 * self.output_tokens
 
 
+def events(lines: Iterable[str]) -> list[dict[str, Any]]:
+    """Read the events of a transcript, without a last line that the agent did not finish."""
+    lines = list(lines)
+    found: list[dict[str, Any]] = []
+    for number, line in enumerate(lines, 1):
+        try:
+            found.append(json.loads(line))
+        except json.JSONDecodeError:
+            if number < len(lines):
+                raise
+    return found
+
+
+def failure(result: dict[str, Any]) -> str:
+    """Say why an agent did not end by itself, or return an empty string.
+
+    Args:
+        result: The last event of the transcript, or nothing if the agent was stopped before it.
+    """
+    if not result:
+        return NOT_FINISHED
+    return f"the agent failed: {result.get('subtype')}" if result.get("is_error") else ""
+
+
 def measure(lines: Iterable[str]) -> tuple[dict[str, int], str, str]:
     """Read the output of `claude --print --output-format stream-json --include-partial-messages`.
 
@@ -81,14 +105,7 @@ def measure(lines: Iterable[str]) -> tuple[dict[str, int], str, str]:
     totals = dict.fromkeys(("input_tokens", "cache_write_tokens", "cache_read_tokens"), 0)
     tool_calls = 0
     result: dict[str, Any] = {}
-    lines = list(lines)
-    for number, line in enumerate(lines, 1):
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            if number < len(lines):
-                raise
-            break  # the agent was stopped while it wrote this line
+    for event in events(lines):
         if event["type"] == "result":
             result = event
         if event["type"] != "stream_event" or event.get("parent_tool_use_id"):
@@ -118,12 +135,7 @@ def measure(lines: Iterable[str]) -> tuple[dict[str, int], str, str]:
         "output_tokens": sum(outputs),
         "seconds": round(result.get("duration_ms", 0) / 1000),
     }
-    error = ""
-    if not result:
-        error = NOT_FINISHED
-    elif result.get("is_error"):
-        error = f"the agent failed: {result.get('subtype')}"
-    return counts, str(result.get("result", "")), error
+    return counts, str(result.get("result", "")), failure(result)
 
 
 def read(path: Path) -> list[Row]:

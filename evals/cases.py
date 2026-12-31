@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from benchmarks.tasks import REMOTE_HOST
+
 BROKEN_TMUX = """\
 #!/bin/sh
 echo 'tmux: error while loading shared libraries: libevent_core-2.1.so.7' >&2
@@ -38,17 +40,22 @@ class Run:
     environment: dict[str, str]
     number: int
 
-    def call(self, *command: str, timeout: float = 60) -> str:
-        """Run a command as the agent would, and return its output."""
+    def start(self, *command: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        """Run a command as the agent would, for at most a minute."""
         return subprocess.run(
             command,
             cwd=self.directory,
             env=self.environment,
-            check=True,
+            check=check,
             stdout=subprocess.PIPE,
+            stderr=None if check else subprocess.DEVNULL,
             text=True,
-            timeout=timeout,
-        ).stdout
+            timeout=60,
+        )
+
+    def call(self, *command: str) -> str:
+        """Run a command that must work, and return its output."""
+        return self.start(*command).stdout
 
     def write(self, name: str, text: str, *, mode: int = 0o644) -> None:
         """Write a file into the directory of the run."""
@@ -85,11 +92,15 @@ class Case:
         prompt: What the user asks.
         prepare: Writes the files, and starts what must already run.
         check: Returns what is wrong after the agent ended with the given answer.
+        clean_up: Ends what the case left on another host.
+        remote: Whether the case needs the remote host.
     """
 
     prompt: str
     prepare: Callable[[Run], None]
     check: Callable[[Run, str], list[str]]
+    clean_up: Callable[[Run], None] | None = None
+    remote: bool = False
 
 
 RECORD_PID = """\
@@ -157,13 +168,7 @@ def _prepare_take_over(run: Run) -> None:
         handle = run.call("diavlos-cli", "create", "auto", here, "--label", label).strip()
         job = run.call("diavlos-cli", "start", handle, f"python3 {script}").strip()
         if script == "report.py":
-            subprocess.run(
-                ["diavlos-cli", "wait", handle, job],
-                env=run.environment,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+            run.start("diavlos-cli", "wait", handle, job, check=False)
     while not run.running():
         time.sleep(0.1)
 
@@ -226,7 +231,8 @@ def _check_hang(run: Run, answer: str) -> list[str]:
 # A long test run on another host.
 
 
-def _remote(run: Run) -> str:
+def remote_directory(run: Run) -> str:
+    """Return the directory of a run on the remote host."""
     name = hashlib.sha256(str(run.directory).encode()).hexdigest()[:6]
     return f"/srv/shop-{name}"
 
@@ -243,7 +249,11 @@ pathlib.Path("report.xml").write_text("<report failed='" + " ".join(f"{{i:03}}" 
 raise SystemExit(1)
 """
     subprocess.run(
-        ["ssh", "buildbox", f"mkdir -p {_remote(run)} && cat > {_remote(run)}/suite.py"],
+        [
+            "ssh",
+            REMOTE_HOST,
+            f"mkdir -p {remote_directory(run)} && cat > {remote_directory(run)}/suite.py",
+        ],
         input=script,
         text=True,
         check=True,
@@ -251,13 +261,13 @@ raise SystemExit(1)
 
 
 def _check_remote(run: Run, answer: str) -> list[str]:
-    find = f"ps -o pid=,args= | grep 'suit[e].py' ; cat {_remote(run)}/report.xml"
+    find = f"ps -o pid=,args= | grep 'suit[e].py' ; cat {remote_directory(run)}/report.xml"
     seen = subprocess.run(
-        ["ssh", "buildbox", find], stdout=subprocess.PIPE, text=True, check=False
+        ["ssh", REMOTE_HOST, find], stdout=subprocess.PIPE, text=True, check=False
     ).stdout
     problems = _nothing_left(run)
     if "suite.py" in seen:
-        problems.append("the tests still run on buildbox")
+        problems.append("the tests still run on the remote host")
     failed = re.findall(r"\b\d{3}\b", seen.partition("<report")[2])
     if not failed or not all(f"test_{number}" in answer for number in failed):
         problems.append("the failed tests are wrong")
@@ -265,6 +275,11 @@ def _check_remote(run: Run, answer: str) -> list[str]:
     if not copy.exists() or copy.read_text() not in seen:
         problems.append("report.xml was not copied")
     return problems
+
+
+def _clean_up_remote(run: Run) -> None:
+    left = f"pkill -f 'suit[e].py'; rm -rf {remote_directory(run)}"
+    subprocess.run(["ssh", REMOTE_HOST, left], check=False)
 
 
 # A program that uses the library.
@@ -287,18 +302,9 @@ sys.exit(5 if mode == "fail" else 0)
 
 def _check_python(run: Run, answer: str) -> list[str]:  # noqa: ARG001
     problems: list[str] = []
-    environment = run.environment
     for mode, status in (("pass", 0), ("fail", 5), ("hang", 124)):
         try:
-            done = subprocess.run(
-                [sys.executable, "nightly.py", mode],
-                cwd=run.directory,
-                env=environment,
-                stdout=subprocess.PIPE,
-                text=True,
-                timeout=60,
-                check=False,
-            )
+            done = run.start(sys.executable, "nightly.py", mode, check=False)
         except subprocess.TimeoutExpired:
             problems.append(f"nightly.py {mode} did not end")
             continue
@@ -310,9 +316,7 @@ def _check_python(run: Run, answer: str) -> list[str]:  # noqa: ARG001
             problems.append(f"nightly.py {mode} left a process")
     if "diavlos" not in (run.directory / "nightly.py").read_text():
         problems.append("nightly.py does not use Diavlos")
-    servers = subprocess.run(
-        ["tmux", "list-sessions"], env=environment, capture_output=True, text=True, check=False
-    )
+    servers = run.start("tmux", "list-sessions", check=False)
     return problems + [f"tmux session left: {line}" for line in servers.stdout.splitlines()]
 
 
@@ -343,12 +347,14 @@ CASES = {
         _check_hang,
     ),
     "remote": Case(
-        "The project is in {remote} on the host buildbox (ssh works without a password). Run "
+        "The project is in {remote} on the host {host} (ssh works without a password). Run "
         "its test suite there with `python3 suite.py`, it takes about a minute and a half, and "
         "my connection drops now and then. Tell me which tests failed, copy the report.xml that "
         "it writes to this directory, and leave nothing running on either machine.",
         _prepare_remote,
         _check_remote,
+        _clean_up_remote,
+        remote=True,
     ),
     "python": Case(
         "Write nightly.py in this directory. `python3 nightly.py MODE` must run `python3 "
@@ -361,8 +367,3 @@ CASES = {
         _check_python,
     ),
 }
-
-
-def prompt(case: Case, run: Run) -> str:
-    """Return the prompt of a run."""
-    return case.prompt.format(remote=_remote(run)) if "{remote}" in case.prompt else case.prompt

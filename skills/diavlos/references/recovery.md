@@ -2,12 +2,11 @@
 
 # Errors and recovery
 
-- [Errors of exec](#errors-of-exec)
+- [Errors](#errors)
 - [Stop a command that hangs](#stop-a-command-that-hangs)
 - [Find your sessions again](#find-your-sessions-again)
-- [Jobs](#jobs)
 
-## Errors of exec
+## Errors
 
 `exec` exits with the status of the command. Diavlos itself exits with 1 or 2, as a command can too,
 so check stderr to tell the two apart:
@@ -16,6 +15,7 @@ so check stderr to tell the two apart:
 |---|---|---|---|
 | Not 0 | No line that starts with `diavlos-cli` | The command failed | Read its output |
 | 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs). Do not run it again |
+| 1 | `diavlos-cli: Job ... did not end within ...` | The timeout of `wait` elapsed, and the job still runs | Call `wait` again |
 | 1 | `diavlos-cli: The session did not answer within ...` | The timeout elapsed before the command started, so it did not run | Run it again, with a longer timeout |
 | 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |
@@ -55,13 +55,6 @@ status, time of creation, and label of each session. `diavlos-cli inspect HANDLE
 **Caution:** `diavlos-cli reconcile` releases every vanished session in the registry file, not only
 yours. To keep your sessions apart, set `DIAVLOS_REGISTRY` to a file of your own, and use the same
 value in every call. Use a registry file from one machine only.
-
-## Jobs
-
-- If `wait` prints `diavlos-cli: Job ... did not end within ...`, the job still runs. Call `wait`
-  again.
-- If you lost the ID, run `diavlos-cli status HANDLE`.
-- `diavlos-cli logs HANDLE JOB 2>&1 | tail` shows the progress.
 
 More: [durable jobs](https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md#durable-jobs),
 [registry file](https://github.com/ipapadop/diavlos/blob/main/docs/cli.md#registry-file).

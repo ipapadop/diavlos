@@ -7,9 +7,8 @@ from pathlib import Path
 import evals.__main__ as evals
 
 
-def _write(path: Path, *events: dict[str, object], end: str = "") -> Path:
-    path.write_text("".join(json.dumps(event) + "\n" for event in events) + end)
-    return path
+def _lines(*events: dict[str, object]) -> list[str]:
+    return [json.dumps(event) for event in events]
 
 
 def _use(name: str, **arguments: str) -> dict[str, object]:
@@ -17,24 +16,24 @@ def _use(name: str, **arguments: str) -> dict[str, object]:
     return {"type": "assistant", "message": {"content": [use]}}
 
 
-def test_reads_what_an_agent_did(tmp_path: Path) -> None:
+def test_reads_what_an_agent_did() -> None:
     result = {"type": "result", "result": "done", "total_cost_usd": 0.25}
-    transcript = _write(
-        tmp_path / "agent.jsonl",
+    lines = _lines(
         _use("Skill", skill="diavlos:diavlos"),
         _use("Bash", command="diavlos-cli status"),
         result,
     )
 
-    assert evals._read(transcript) == evals.Outcome("done", 0.25, 2, skill=True, diavlos=True)
+    assert evals._read(lines) == evals.Outcome("done", 0.25, 2, skill=True, diavlos=True)
 
 
-def test_loading_the_skill_is_not_using_it(tmp_path: Path) -> None:
+def test_loading_the_skill_is_not_using_it() -> None:
     """An agent that was killed also leaves half a line."""
     events = [_use("Skill", skill="diavlos:diavlos"), _use("Bash", command="nohup make &")]
-    outcome = evals._read(_write(tmp_path / "agent.jsonl", *events, end='{"type": "ass'))
+    outcome = evals._read([*_lines(*events), '{"type": "ass'])
 
     assert (outcome.skill, outcome.diavlos, outcome.answer) == (True, False, "")
+    assert outcome.error == "the agent did not finish"
 
 
 def test_requests_are_complete() -> None:

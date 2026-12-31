@@ -33,9 +33,6 @@ curl --max-time 10 --retry 5 --retry-connrefused "http://127.0.0.1:$port/"
 - For a container on your own machine, `forward` fails. Declare the port when you create it:
   `diavlos-cli create docker IMAGE --forward 8000`.
 
-**Caution:** Other local users can connect to a forward, and Diavlos adds no authentication. Before
-you forward a service that does not authenticate its clients, ask the user.
-
 ## Let the session reach a port of this machine
 
 `diavlos-cli reverse-forward HANDLE PORT` prints the address to use in the session.

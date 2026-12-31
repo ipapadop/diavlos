@@ -70,14 +70,14 @@ Each agent looks for a file of its own, but all of them lead to the one copy of 
 | `plugin.json` | The [Agent Plugins](https://agent-plugins.org) format: Codex, Copilot, VS Code, Qwen Code, Antigravity, Kiro, Goose, Grok, Devin, and OpenHands |
 | `.agents/plugins/marketplace.json` | Codex |
 | `.claude-plugin/marketplace.json` | Claude Code, Copilot CLI, Factory Droid, Junie, and `npx skills` |
-| `.cursor-plugin/marketplace.json` and `plugin.json` | Cursor |
+| `.cursor-plugin/marketplace.json`, `.cursor-plugin/plugin.json` | Cursor |
 | `gemini-extension.json` | Gemini CLI |
 | `.kimi-plugin/plugin.json` | Kimi Code |
 
 - **The root of the repository is the root of the plugin**, because several agents install a plain
   repository address. Do not add a directory `agents`, `commands`, `hooks`, `rules`, or `bin`, or a
   file `mcp.json`, `.mcp.json`, `GEMINI.md`, or `QWEN.md` to the root: some agents would load it as
-  a part of the plugin.
+  a part of the plugin. A test refuses them.
 - **The version is that of the package.** `tests/unit/test_skill.py` compares them, and it checks
   each command, option, error message, and link in the skill against the code.
 - **The skill follows `main`**, so it can describe a command that the latest release does not have.
