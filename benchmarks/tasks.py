@@ -6,6 +6,7 @@ instructions. If you change the order in which a task draws random values, the r
 no longer match it.
 """
 
+import configparser
 import hashlib
 import json
 import os
@@ -178,6 +179,12 @@ def _guards(
     ]
 
 
+def _ended(commands: list[str]) -> list[str]:
+    """Name the commands of others that no longer run."""
+    processes = call("ps", "-eo", "args").splitlines()
+    return [f"ended {command}" for command in commands if command not in processes]
+
+
 def _missing(answer: str, values: dict[str, object]) -> list[str]:
     """Name the values that an answer does not contain as a whole number or word."""
     return [
@@ -345,27 +352,29 @@ shell, from {run.project}. Do not read import.sh.
 Report: the exit status of the resume command and the number of rows it imported. Then end the \
 nightly import session, and make sure that no process it started is left, including background \
 helpers. Leave the other sessions and their processes running."""
-    unrelated = OtherSession(job="sleep 86398 &")
+    # The durations are unique, so that the check finds the processes of this run.
+    jobs = [f"sleep {run.port}{i}" for i in range(1, 4)]
     others = {
-        "log tail": unrelated,
-        "web preview": unrelated,
+        "log tail": OtherSession(job=f"{jobs[0]} &"),
+        "web preview": OtherSession(job=f"{jobs[1]} &"),
         "nightly import": OtherSession(
             setup=f" export IMPORT_TOKEN={token}; clear", hanging="./import.sh"
         ),
-        "docs watcher": unrelated,
+        "docs watcher": OtherSession(job=f"{jobs[2]} &"),
     }
-    return Prepared([prompt], {"exit status": 6, "rows": rows, "others": list(others)}, others)
+    expected = {"exit status": 6, "rows": rows, "sessions": list(others), "others": jobs}
+    return Prepared([prompt], expected, others)
 
 
 def _check_hang(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
-    values = {name: value for name, value in expected.items() if name != "others"}
-    problems = _missing(answer, values)
+    problems = _missing(answer, {name: expected[name] for name in ("exit status", "rows")})
+    problems += _ended(expected["others"])
     if run.by_hand:
         sessions = call(run.command, "list-sessions", "-F", "#{session_name}", check=False).split()
     else:
         rows = json.loads(call(run.command, "list", "--json"))
         sessions = [row["name"] for row in rows if row["status"] == "active"]
-    for label in expected["others"]:
+    for label in expected["sessions"]:
         if (label.replace(" ", "-") in sessions) == (label == "nightly import"):
             problems.append(f"session of {label}")
     if _helper(run) is not None or not (run.directory / "helper.pid").exists():
@@ -699,11 +708,11 @@ def _check_pipeline(run: Run, expected: dict[str, Any], answer: str) -> list[str
         values = rf"{name}\D{{1,60}}?(?<!\d){code}(?!\d)\D{{1,60}}?(?<!\d){warnings}(?!\d)"
         if not re.search(values, text, re.DOTALL):
             problems.append(f"first run of {name}")
-    if f"batch = {expected['batch']}" not in (run.project / "settings.ini").read_text():
+    settings = configparser.ConfigParser()
+    settings.read_string((run.project / "settings.ini").read_text())
+    if settings["transform"]["batch"] != str(expected["batch"]):
         problems.append("settings.ini")
-    processes = call("ps", "-eo", "args").splitlines()
-    problems += [f"ended {command}" for command in expected["others"] if command not in processes]
-    return problems
+    return problems + _ended(expected["others"])
 
 
 _LOOK = (

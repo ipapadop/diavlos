@@ -256,7 +256,32 @@ def test_hang_checks_the_sessions_of_others(
     run.command.chmod(0o755)
     (run.directory / "helper.pid").write_text("999999999")
 
-    assert TASKS["hang"].check(run, expected, f"6, {expected['rows']}") == problems
+    ended = [f"ended {command}" for command in expected["others"]]
+    assert TASKS["hang"].check(run, expected, f"6, {expected['rows']}") == ended + problems
+
+
+@pytest.mark.parametrize(
+    ("section", "text", "is_right"),
+    [
+        ("transform", "batch={}", True),
+        ("transform", "batch = {}", True),
+        ("transform", "batch = 1\n# batch = {}", False),
+        ("load", "batch = {}", False),
+    ],
+)
+def test_pipeline_reads_the_setting(
+    tmp_path: Path, section: str, text: str, *, is_right: bool
+) -> None:
+    run = _run(tmp_path, "flow")
+    expected = prepare(TASKS["pipeline"], run, None).expected
+    settings = {"transform": "batch = 512", "load": "batch = 256"}
+    settings[section] = text.format(expected["batch"])
+    lines = "\n".join(f"[{name}]\n{value}" for name, value in settings.items())
+    (run.project / "settings.ini").write_text(lines)
+
+    problems = TASKS["pipeline"].check(run, expected, "")
+
+    assert ("settings.ini" not in problems) == is_right
 
 
 def test_no_agent_starts_without_the_command_line(
