@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from .docker_data import DockerSessionData
 from .dtach_session import DtachSession, DtachSessionData
+from .ended_session import EndedSession
 from .job import Job, JobHost, JobOutput, JobStatus
 from .lifecycle import SessionLifecycle, create_session
 from .screen_session import ScreenSession, ScreenSessionData
@@ -22,6 +23,7 @@ __all__: list[str] = [
     "DockerSessionData",
     "DtachSession",
     "DtachSessionData",
+    "EndedSession",
     "Job",
     "JobHost",
     "JobOutput",

@@ -193,10 +193,12 @@ A failure rolls back what the attempt acquired.
 
 ### Release
 
-A release changes the state to `cleanup_pending` first. It then releases the runtime, the
-forwards, the reverse forwards, the mounts, and the session root, in that order. It deletes the
-record last. If a resource cannot be released, the record stays, so that a retry can finish the
-release. See [Interrupted sessions](registry.md#interrupted-sessions).
+A release changes the state to `cleanup_pending` first. It then releases the runtime, the forwards,
+the reverse forwards, the mounts, and the session root, in that order. It deletes the record last.
+Only `terminate_session()`, `cleanup_session()`, `reconcile()`, and `terminate()` of a session
+release. `get_session()` does not, because the files of jobs can outlive the runtime, and a caller
+that only wants to read would delete them. If a resource cannot be released, the record stays, so
+that a retry can finish the release. See [Interrupted sessions](registry.md#interrupted-sessions).
 
 Every release or rollback of something on a host runs inside `releasing`, from
 `transport/releasing.py`. `SSHTransport` then limits each of its commands to `cleanup_timeout` plus
@@ -324,6 +326,8 @@ second copy of the state could go stale, and the session already owns the direct
   files could otherwise name a process to kill.
 - **Reads.** Output is read by byte offset and as base64, because a transport decodes what it
   returns and a read can cut a character.
+- **Ended sessions.** The files are enough to read and cancel a job, so `get_ended_session()` needs
+  only the session root from the record. A job that had not started is lost, because no shell is left.
 - **Docker.** A job is a detached exec, because the container has no shell that belongs to the
   session. Its files are in the container, and go with it.
 
@@ -548,6 +552,7 @@ or of the lock.
 | `manifest.py` | JSON manifest loading and `SyncMapping` path resolution. |
 | `private_directory.py` | Creates a private directory under a fixed root on the session host. Refuses a root that another user could control, and a parent directory in which another user could replace the root. Used for the session root and everything made in it. |
 | `session_root.py` | `SessionRoot`: the private root of a session, the rules for its path, its record field, and the names of the subdirectories that each backend keeps in it. |
+| `symlinks.py` | Refuses a copy that would follow a symlink out of what it copies: a push of a directory, and a pull from a container. |
 | `session_type.py` | The built-in session types, and the rule for the name of a session type. |
 | `py.typed` | Marks the package as typed. |
 
@@ -636,6 +641,7 @@ See [Command line](cli.md).
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
 | `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
 | `spool.py` | Collects exit codes and output for tmux and dtach. |
+| `ended_session.py` | `EndedSession`, the jobs of a session whose runtime is gone. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
 | `job_files.py` | The files of a job, and the shell commands that write, probe, read, and cancel it. |
 | `lifecycle.py` | Crash-safe state transitions, the shared creation protocol, and aggregate cleanup. |

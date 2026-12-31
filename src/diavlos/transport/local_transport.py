@@ -13,6 +13,7 @@ from pathlib import Path
 from diavlos.command import Command
 from diavlos.concurrency import call_in_thread, settled
 from diavlos.exceptions import TransportError
+from diavlos.symlinks import refuse_links_out
 
 from .process import exit_code_of, run_process
 from .transport import Transport
@@ -81,7 +82,7 @@ class LocalTransport(Transport):
             remote_path: The destination path.
 
         Raises:
-            TransportError: If the copy fails.
+            TransportError: If the copy fails, or a symlink in the directory leads out of it.
         """
         await self._copy_in_thread(local_path, remote_path, "push")
 
@@ -158,6 +159,8 @@ class LocalTransport(Transport):
             return shutil.copy2(source, destination)
 
         try:
+            if operation == "push":
+                refuse_links_out(source_path)
             if Path(source_path).is_dir():
                 # Not `Path.resolve`, which raises a `RuntimeError` for a symlink loop.
                 source = Path(os.path.realpath(source_path))

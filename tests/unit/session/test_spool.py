@@ -666,6 +666,26 @@ async def test_ended_session(monkeypatch) -> None:
         )
 
 
+async def test_ended_session_shows_the_output(monkeypatch, tmp_path: Path) -> None:
+    """`set -e` ends the shell at the first failure, and the output says which one it was."""
+    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
+
+    async def send(line: str) -> None:
+        with pytest.raises(subprocess.CalledProcessError):
+            await _shell_line(line)
+
+    with pytest.raises(SessionExecutionError, match="Session ended before reporting") as error:
+        await run_spooled(
+            LocalTransport(),
+            send,
+            session_root=PurePosixPath(tmp_path / "root"),
+            command="set -e; echo building; echo broken >&2; false; echo never",
+            is_alive=AsyncMock(return_value=False),
+        )
+
+    assert (error.value.stdout, error.value.stderr) == ("building\n", "broken\n")
+
+
 async def test_result_as_session_ends(monkeypatch) -> None:
     """A shell that reports and then exits has still reported."""
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)

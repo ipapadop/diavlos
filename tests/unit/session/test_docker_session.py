@@ -461,6 +461,7 @@ async def test_upload_staging() -> None:
 async def test_download_staging(remote_path: str, name: str) -> None:
     """The staged copy has a name of its own, also if the path doesn't end in one."""
     transport = MagicMock(spec=Transport)
+    transport.run.return_value = ""
     session = DockerSession(
         transport=transport,
         handle_id="test-handle",

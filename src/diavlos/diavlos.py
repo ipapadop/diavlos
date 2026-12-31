@@ -16,7 +16,7 @@ from .mount import MountSpec, SSHFSConfig
 from .registry import SessionRecordState, SessionRegistry
 from .registry.schema import validate_handle_id
 from .runtime import RuntimeStatus
-from .session import DtachSession, Session, SessionFactory, TmuxSession
+from .session import DtachSession, EndedSession, Session, SessionFactory, TmuxSession
 from .session_type import SessionType
 from .transport import SSHTransport, Transport
 
@@ -211,8 +211,9 @@ class Diavlos:
 
         Returns:
             A `Session` instance if found and its runtime is present, otherwise `None`. If the
-            runtime is gone, the remaining resources are released and the record is deleted before
-            `None` is returned. A record whose handle isn't a safe path component, or whose data
+            runtime is gone, nothing is released and the record is kept: `get_ended_session()`
+            finds the jobs that are left, and `terminate_session()` or `reconcile()` releases the
+            rest. A record whose handle isn't a safe path component, or whose data
             can't be used, is logged and ignored. So is a forward that can't be restored; its
             `state` is then no longer `owned`, unless its tunnel still runs.
 
@@ -228,21 +229,18 @@ class Diavlos:
                 release the session with `terminate_session()`.
             ForwardConfigurationError: If the recorded forwards or reverse forwards are
                 malformed.
-            SessionCleanupError: If releasing the resources of a vanished runtime fails; the
-                record is kept for `cleanup_session()`.
         """
         record = self.registry.get_session(handle_id)
         status = await self.session_status(handle_id)
-        if record is None or status in {SessionStatus.UNKNOWN, SessionStatus.UNUSABLE}:
+        if record is None or status in {
+            SessionStatus.UNKNOWN,
+            SessionStatus.UNUSABLE,
+            SessionStatus.VANISHED,
+        }:
             return None
         if status is SessionStatus.INCOMPLETE:
             msg = f"Session {handle_id!r} is {record['state']!r}; release it with cleanup_session()"
             raise SessionStateError(msg)
-        if status is SessionStatus.VANISHED:
-            logger.info("Session %r is %s; trying to release it", handle_id, status)
-            await self.factory.cleanup(handle_id, record, self.transport, self.registry)
-            return None
-
         try:
             return await self.factory.rebuild(
                 record["type"], record["data"], self.transport, self.registry
@@ -251,6 +249,29 @@ class Diavlos:
             # No traceback: it would show a command error that the caller is handling.
             logger.warning("Ignoring session %r that could not be rebuilt: %r", handle_id, exc)
             return None
+
+    async def get_ended_session(self, handle_id: str) -> EndedSession | None:
+        """Find what is left of a session whose runtime is gone.
+
+        The files of its jobs stay on the session host until the session is released, and a job
+        can still run. This method changes nothing.
+
+        Args:
+            handle_id: The unique handle identifier for the session.
+
+        Returns:
+            The ended session, or `None` if its status isn't `SessionStatus.VANISHED`, or if its
+            jobs went with its runtime, as in a Docker session.
+
+        Raises:
+            SessionHostError: If the session is on another host.
+            SessionSetupError: If the runtime can't be inspected.
+            TransportError: If the command that inspects a tmux or dtach runtime fails.
+        """
+        record = self.registry.get_session(handle_id)
+        if record is None or await self.session_status(handle_id) is not SessionStatus.VANISHED:
+            return None
+        return await self.factory.ended_session(record, self.transport)
 
     async def session_status(self, handle_id: str) -> SessionStatus:
         """Report what is known about one session without changing anything.
@@ -297,8 +318,8 @@ class Diavlos:
     ) -> ReconcileReport:
         """Sweep every record, releasing the resources of sessions that are gone.
 
-        `get_session()` inspects only the handle it is given, so records whose runtime is
-        gone accumulate. A sweep probes every record and cleans up the ones that no longer
+        `get_session()` never releases a session, so records whose runtime is gone
+        accumulate. A sweep probes every record and cleans up the ones that no longer
         have a runtime.
 
         Probes run concurrently, since each is an independent round trip. The releases that

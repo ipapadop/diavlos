@@ -40,11 +40,11 @@ caller does not control, such as an agent. That code can write files, listen on 
 credential that the session user can read. The following limits are known. They are not
 vulnerabilities.
 
-#### A pull follows symlinks
+#### A pull from a terminal session follows symlinks
 
-A session can put a symlink where the caller expects a file. The caller then receives any file of
-the session host, or of the Docker host, that the transport user can read. See [Copying
-files](docs/sessions.md#copying-files).
+A tmux, screen, or dtach session can put a symlink where the caller expects a file. The caller then
+receives any file of the session host that the transport user can read. A Docker session refuses a
+symlink that leads out of the copy. See [Copying files](docs/sessions.md#copying-files).
 
 #### A read-only mount does not restrict the mount key
 

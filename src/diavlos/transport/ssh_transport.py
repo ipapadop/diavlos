@@ -9,13 +9,15 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Sequence
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from typing import ClassVar, Literal
 from weakref import WeakValueDictionary
 
 from diavlos.command import Command
+from diavlos.concurrency import call_in_thread
 from diavlos.exceptions import TransportError
+from diavlos.symlinks import refuse_links_out
 
 from .process import exit_code_of, run_process
 from .releasing import release_time_limit
@@ -414,11 +416,13 @@ class SSHTransport(Transport):
 
         Raises:
             ValueError: If a path is empty, or the remote path starts with `~`.
-            TransportError: If the transfer fails or `timeout` expires.
+            TransportError: If the transfer fails, `timeout` expires, or a symlink in the directory
+                leads out of it.
         """
-        await self._transfer(
-            _local_operand(local_path), self._remote(remote_path, globbed=False), "push"
-        )
+        source, destination = _local_operand(local_path), self._remote(remote_path, globbed=False)
+        # scp follows every symlink, and has no option not to.
+        await call_in_thread(partial(refuse_links_out, local_path))
+        await self._transfer(source, destination, "push")
 
     async def pull(self, remote_path: str, local_path: str | os.PathLike[str]) -> None:
         """Pull a file or directory via scp.

@@ -11,13 +11,15 @@ import pytest
 
 from diavlos import FileSessionRegistry, cli
 from diavlos.transport import LocalTransport
+from tests import waiting
 from tests.unit.fakes import tmux_data
 
 from . import support
 
-pytestmark = [pytest.mark.integration, pytest.mark.local, pytest.mark.tmux]
+pytestmark = [pytest.mark.integration, pytest.mark.local]
 
 
+@pytest.mark.tmux
 async def test_sessions_outlive_each_command(
     request: pytest.FixtureRequest,
     local_tmux_transport: LocalTransport,
@@ -48,6 +50,7 @@ async def test_sessions_outlive_each_command(
     assert await run("list", "--json") == (0, "[]\n")
 
 
+@pytest.mark.tmux
 async def test_job_outlives_command(
     request: pytest.FixtureRequest, local_tmux_transport: LocalTransport, tmp_path: Path
 ) -> None:
@@ -68,6 +71,60 @@ async def test_job_outlives_command(
     assert await run("terminate", handle) == (0, "", "")
 
 
+@pytest.mark.parametrize(
+    "backend",
+    [pytest.param("tmux", marks=pytest.mark.tmux), pytest.param("dtach", marks=pytest.mark.dtach)],
+)
+async def test_jobs_outlive_the_shell(
+    request: pytest.FixtureRequest, backend: str, tmp_path: Path
+) -> None:
+    transport: LocalTransport = request.getfixturevalue(f"local_{backend}_transport")
+
+    async def run(*arguments: str) -> tuple[int | None, str, str]:
+        return await support.run_cli(tmp_path / "sessions.json", *arguments)
+
+    names = [support.tmux_names(request, transport)[0]] if backend == "tmux" else []
+    handle = (await run("create", backend, *names, str(tmp_path)))[1].strip()
+    finished = (await run("start", handle, "echo finished-output"))[1].strip()
+    running = (await run("start", handle, "sleep 60"))[1].strip()
+    assert (await run("wait", "--timeout", "20", handle, finished))[0] == 0
+
+    command = "set -e; echo building; ls /nonexistent"
+    status, output, error = await run("exec", "--timeout", "8", handle, command)
+    assert (status, output) == (1, "building\n")
+    assert "/nonexistent" in error.splitlines()[0]
+    # A job keeps the terminal of dtach open, so there the session ends only with the job.
+    assert ("Session ended before reporting" in error) == (backend == "tmux")
+
+    assert await run("logs", handle, finished) == (0, "finished-output\n", "")
+    assert await run("wait", handle, finished) == (0, "finished-output\n", "")
+    rows = json.loads((await run("jobs", "--json", handle))[1])
+    assert [(row["id"], row["status"]) for row in rows] == [
+        (finished, "finished"),
+        (running, "running"),
+    ]
+    assert await run("cancel", handle, running) == (0, "", "")
+    assert json.loads((await run("jobs", "--json", handle))[1])[1]["status"] == "cancelled"
+
+    async def vanished() -> bool:
+        if backend == "dtach":
+            # The `tail` of macOS sees that the shell is gone only when it passes a line on.
+            await run("exec", "--timeout", "1", handle, "true")
+        return [row["status"] for row in json.loads((await run("list", "--json"))[1])] == [
+            "vanished"
+        ]
+
+    await waiting.wait_until(vanished, description="the end of the session", timeout=10)
+    assert (await run("exec", handle, "true"))[0] == 1
+    assert await run("logs", handle, finished) == (0, "finished-output\n", "")
+    assert await run("remove-job", handle, finished) == (0, "", "")
+
+    assert await run("terminate", handle) == (0, "", "")
+    assert not Path(f"/tmp/diavlos-session-{handle}").exists()
+    assert await run("list", "--json") == (0, "[]\n", "")
+
+
+@pytest.mark.tmux
 async def test_a_stalled_host_delays_only_its_own_sessions(
     request: pytest.FixtureRequest,
     local_tmux_transport: LocalTransport,

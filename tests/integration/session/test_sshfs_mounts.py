@@ -64,11 +64,7 @@ def _cleanup(
     async def finalize() -> None:
         for handle_id in diavlos.list_sessions(include_incomplete=True):
             with contextlib.suppress(Exception):
-                session = await diavlos.get_session(handle_id)
-                if session is not None:
-                    await session.terminate()
-            with contextlib.suppress(Exception):
-                await diavlos.cleanup_session(handle_id)
+                await diavlos.terminate_session(handle_id)
         with contextlib.suppress(Exception):
             await support.unmount(diavlos.transport, sshfs_environment.config, target)
         with contextlib.suppress(Exception):

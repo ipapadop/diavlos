@@ -8,7 +8,7 @@ import pytest
 
 from diavlos.container_options import ContainerOptions
 from diavlos.diavlos import Diavlos
-from diavlos.exceptions import SessionSetupError, SessionTimeoutError
+from diavlos.exceptions import SessionSetupError, SessionTimeoutError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.session import DockerSession, SessionFactory
 from diavlos.session_type import SessionType
@@ -237,6 +237,54 @@ async def test_copy_directory(
 
         found = await session.exec_cmd("cat /var/new/sub/file /var/tmp/project/sub/file")
         assert found.stdout == "contentcontent"
+    finally:
+        await session.terminate()
+
+
+@pytest.mark.parametrize(
+    ("transport_fixture", "host_fixture"),
+    [
+        pytest.param("local_transport", None, marks=pytest.mark.local, id="local"),
+        pytest.param("ssh_transport", "ssh_host", marks=pytest.mark.ssh, id="ssh"),
+    ],
+)
+async def test_pull_stays_in_the_container(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    host_fixture: str | None,
+    docker_client: docker.DockerClient,
+    docker_image: str,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+) -> None:
+    """A link of the container must not name a file of the Docker host."""
+    host = request.getfixturevalue(host_fixture) if host_fixture is not None else None
+    session = await DockerSession.create(
+        request.getfixturevalue(transport_fixture),
+        isolated_registry,
+        host=host,
+        image=docker_image,
+        name=f"diavlos-integration-{uuid.uuid4().hex}",
+        stop_timeout=0,
+    )
+    try:
+        made = await session.exec_cmd(
+            "mkdir -p /data/good /data/bad/sub && echo content >/data/good/file && "
+            "ln -s file /data/good/link && ln -s /etc/hostname /data/report && "
+            "ln -s /etc/hostname /data/bad/sub/link && mkdir /data/relative && "
+            "ln -s ../../../../../../../../etc/hostname /data/relative/link"
+        )
+        assert made.ok
+
+        await session.sync_remote_to_local("/data/good", tmp_path / "good")
+        assert (tmp_path / "good" / "link").read_text() == "content\n"
+
+        # Some versions of `docker cp` refuse the relative link themselves.
+        refused = {"report": "lead out", "bad": "lead out", "relative": "lead out|invalid symlink"}
+        for name, message in refused.items():
+            with pytest.raises(TransportError, match=message):
+                await session.sync_remote_to_local(f"/data/{name}", tmp_path / name)
+            assert not (tmp_path / name).exists()
     finally:
         await session.terminate()
 

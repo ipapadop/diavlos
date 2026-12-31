@@ -24,7 +24,7 @@ import sys
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -35,6 +35,7 @@ from diavlos import (
     ContainerOptions,
     Diavlos,
     DiavlosError,
+    EndedSession,
     FileSessionRegistry,
     ForwardCleanupError,
     ForwardSetupError,
@@ -80,6 +81,10 @@ _T = TypeVar("_T")
 
 class SessionBusyError(SessionStateError):
     """Raised when another command uses the session that a command needs."""
+
+
+class SessionEndedError(SessionStateError):
+    """Raised when a command needs a session that no longer runs."""
 
 
 class RegistryFile:
@@ -504,6 +509,32 @@ async def open_session(file: RegistryFile, handle_id: str) -> Session:
                 return await rebuild_session(registry, handle_id)
 
 
+async def open_jobs(
+    file: RegistryFile, handle_id: str
+) -> AbstractContextManager[Session | EndedSession]:
+    """Open a session for its jobs, which can outlive it.
+
+    Args:
+        file: The registry file.
+        handle_id: The handle of the session.
+
+    Returns:
+        A context that gives the session, or what is left of one that no longer runs.
+
+    Raises:
+        SessionBusyError: If another command has the session.
+        SessionStateError: If the session doesn't exist or is incomplete, or if it no longer runs
+            and left no jobs.
+    """
+    try:
+        return await open_session(file, handle_id)
+    except SessionEndedError:
+        ended = await connect_to(file.read(), handle_id).get_ended_session(handle_id)
+        if ended is None:
+            raise
+        return contextlib.nullcontext(ended)
+
+
 def has_resources(record: dict[str, Any]) -> bool:
     """Return whether a session has mounts or forwards, which its next use may restore.
 
@@ -532,10 +563,18 @@ async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
     if state != "active":
         msg = f"Session {handle_id!r} is {state}; end it with: diavlos-cli terminate {handle_id}"
         raise SessionStateError(msg)
-    session = await connect_to(registry, handle_id).get_session(handle_id)
+    diavlos = connect_to(registry, handle_id)
+    session = await diavlos.get_session(handle_id)
     if session is None:
-        msg = f"Session {handle_id!r} no longer runs"
-        raise SessionStateError(msg)
+        if await diavlos.session_status(handle_id) is not SessionStatus.VANISHED:
+            # It can still run, so the error must not suggest to end it.
+            msg = f"The record of session {handle_id!r} can't be used"
+            raise SessionStateError(msg)
+        msg = (
+            f"Session {handle_id!r} no longer runs; "
+            f"release it with: diavlos-cli terminate {handle_id}"
+        )
+        raise SessionEndedError(msg)
     return session
 
 
@@ -912,7 +951,7 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
             result = await session.exec_cmd(
                 command, cwd=args.cwd, env=environment(args), timeout=limit.remaining()
             )
-        except SessionTimeoutError as exc:
+        except (SessionTimeoutError, SessionExecutionError) as exc:
             await write_output(exc.stdout, exc.stderr, args.max_lines, save)
             if exc.stderr and not exc.stderr.endswith("\n"):
                 sys.stderr.write("\n")  # so that the error starts a line
@@ -974,7 +1013,7 @@ async def capture(file: RegistryFile, args: argparse.Namespace) -> int:
     return 0
 
 
-async def get_job(session: Session, job_id: str) -> Job:
+async def get_job(session: Session | EndedSession, job_id: str) -> Job:
     """Return a job that must exist.
 
     Args:
@@ -1028,7 +1067,7 @@ async def list_jobs(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    with await open_session(file, args.handle) as session:
+    with await open_jobs(file, args.handle) as session:
         slots = asyncio.Semaphore(PROBE_WORKERS)
 
         async def describe(job: Job) -> dict[str, str] | None:
@@ -1065,7 +1104,7 @@ async def logs(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    with await open_session(file, args.handle) as session:
+    with await open_jobs(file, args.handle) as session:
         job = await get_job(session, args.job)
         if args.follow or args.max_lines < 0:
             async for chunk in job.stream(follow=args.follow):
@@ -1094,7 +1133,7 @@ async def wait(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     limit = TimeLimit(args.timeout)
     outcome = "so the state of the job is unknown"
-    with await limit.apply(open_session(file, args.handle), outcome) as session:
+    with await limit.apply(open_jobs(file, args.handle), outcome) as session:
         job = await limit.apply(get_job(session, args.job), outcome)
         result = await job.wait(limit.remaining())
     await write_output(result.stdout, result.stderr, args.max_lines)
@@ -1111,7 +1150,7 @@ async def cancel(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    with await open_session(file, args.handle) as session:
+    with await open_jobs(file, args.handle) as session:
         await (await get_job(session, args.job)).cancel()
     return 0
 
@@ -1126,7 +1165,7 @@ async def remove_job(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
-    with await open_session(file, args.handle) as session:
+    with await open_jobs(file, args.handle) as session:
         await (await get_job(session, args.job)).remove()
     return 0
 
@@ -1687,8 +1726,9 @@ def add_copy_commands(
         "pull",
         parents=[handle],
         help=summary,
-        description=f"{summary.capitalize()}. It follows symlinks, so a session that runs "
-        "untrusted code can make it copy any file that you can read on the session host.",
+        description=f"{summary.capitalize()}. From a tmux, screen, or dtach session it follows "
+        "symlinks, so untrusted code there can make it copy any file that you can read on the "
+        "session host.",
     )
     command.set_defaults(run=pull)
     command.add_argument("remote", help="path in the session; use an absolute path")

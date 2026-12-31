@@ -1497,14 +1497,68 @@ def test_exec_and_start_pass_the_scope(file: cli.RegistryFile, session: MagicMoc
     session.start_job.assert_awaited_once_with("true", **scope)
 
 
-def test_exec_timeout_prints_partial_output(
-    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("error_type", [SessionTimeoutError, SessionExecutionError])
+def test_exec_failure_prints_partial_output(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    error_type: type[SessionTimeoutError | SessionExecutionError],
 ) -> None:
-    session.exec_cmd.side_effect = SessionTimeoutError("too slow", stdout="out", stderr="err")
+    session.exec_cmd.side_effect = error_type("no result", stdout="out", stderr="err")
 
     assert _run(file, "exec", "--timeout", "1", "h", "true") == cli.FAILURE
 
-    assert capsys.readouterr() == ("out", "err\ndiavlos-cli: too slow\n")
+    assert capsys.readouterr() == ("out", "err\ndiavlos-cli: no result\n")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["exec", "h", "true"],
+        ["pull", "h", "/a", "b"],
+        ["forward", "h", "80"],
+        ["jobs", "h"],
+    ],
+)
+def test_an_ended_session_is_kept(
+    file: cli.RegistryFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+) -> None:
+    """Only `terminate` and `reconcile` release it, also if it left no jobs."""
+    monkeypatch.setattr(
+        Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.VANISHED)
+    )
+    monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=None))
+    _add(file.read(), "h")
+
+    assert _run(file, *arguments) == cli.FAILURE
+
+    assert capsys.readouterr().err == (
+        "diavlos-cli: Session 'h' no longer runs; release it with: diavlos-cli terminate h\n"
+    )
+    assert _handles(file) == ["h"]
+
+
+@pytest.mark.parametrize("command", ["capture", "jobs"])
+def test_an_unusable_record_does_not_suggest_a_release(
+    file: cli.RegistryFile,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """The session can still run."""
+    monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.UNUSABLE)
+    )
+    _add(file.read(), "h")
+
+    assert _run(file, command, "h") == cli.FAILURE
+
+    assert capsys.readouterr().err == "diavlos-cli: The record of session 'h' can't be used\n"
 
 
 def test_interrupt_and_capture(
