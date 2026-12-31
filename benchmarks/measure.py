@@ -20,7 +20,7 @@ class Row:
     Attributes:
         task: The task.
         instructions: What the prompt taught the agent.
-        diavlos: The version of Diavlos; `-` for an agent that worked by hand.
+        diavlos: The commit of Diavlos; `-` for an agent that worked by hand.
         run: The number of the run, which seeds its data.
         agent: 1, or 2 for the agent that took over.
         requests: The number of requests to the model.

@@ -25,8 +25,13 @@ from pathlib import Path
 from benchmarks import measure
 from benchmarks.tasks import REMOTE_HOST, REPOSITORY, TASKS, Prepared, Run, is_running, prepare
 
-INSTRUCTIONS = Path(__file__).parent / "instructions"
-WITHOUT_TEXT = ("tmux-plain", "guide")
+INSTRUCTIONS = ("tmux", "quick-reference", "tmux-plain", "guide")
+TMUX_TIPS = """\
+Each call of your shell tool makes you read your whole context again, so use few calls and short output:
+
+- Put all steps that do not need a decision from you in one call.
+- Write long output to a file, and print only the lines that you need.
+- End the session in the same call as the last command."""
 AGENT_SECONDS = 1800
 AGENT = (
     "claude",
@@ -42,23 +47,26 @@ AGENT = (
 )
 
 
-def read_instructions(name: str) -> str | None:
+def read_instructions(name: str, checkout: Path) -> str | None:
     """Return the text that a prompt gives the agent about its tools.
 
     Args:
-        name: `current` for the quick reference in the docs, the name of a file in `instructions/`,
-            or `tmux-plain` or `guide`, which have no text.
+        name: One of `INSTRUCTIONS`.
+        checkout: The checkout of Diavlos to measure.
+
+    Returns:
+        The text; `None` for `tmux-plain` and `guide`, which have none.
     """
-    if name in WITHOUT_TEXT:
+    if name == "tmux":
+        return TMUX_TIPS
+    if name != "quick-reference":
         return None
-    if name == "current":
-        text = (REPOSITORY / "docs" / "agent-quick-reference.md").read_text()
-        match = re.search(r"```markdown\n(.*?)```", text, re.DOTALL)
-        if match is None:
-            msg = "The quick reference has no text to copy"
-            raise ValueError(msg)
-        return match[1].strip()
-    return (INSTRUCTIONS / f"{name}.md").read_text().split("-->\n", 1)[1].strip()
+    text = (checkout / "docs" / "agent-quick-reference.md").read_text()
+    match = re.search(r"```markdown\n(.*?)```", text, re.DOTALL)
+    if match is None:
+        msg = "The quick reference has no text to copy"
+        raise ValueError(msg)
+    return match[1].strip()
 
 
 def _free_port() -> int:
@@ -71,7 +79,7 @@ def _call(*command: str | Path, check: bool = True) -> str:
     return subprocess.run(command, check=check, capture_output=True, text=True).stdout.strip()
 
 
-def _write_command(run: Run, diavlos_cli: Path) -> None:
+def _write_command(run: Run) -> None:
     """Write the wrapper that gives a run its own tmux server and its own registry."""
     sockets = run.directory / "tmux.d"
     sockets.mkdir(parents=True, mode=0o700)
@@ -79,7 +87,7 @@ def _write_command(run: Run, diavlos_cli: Path) -> None:
     program = shutil.which("tmux")
     if not run.by_hand:
         variables += f" DIAVLOS_REGISTRY={run.directory}/registry.json"
-        program = diavlos_cli
+        program = run.checkout / ".venv" / "bin" / "diavlos-cli"
     run.command.write_text(f'#!/bin/sh\nexport {variables}\nexec {program} "$@"\n')
     run.command.chmod(0o755)
 
@@ -178,12 +186,13 @@ def run_once(
         root=options.out,
         command=options.out / name / ("tmux" if by_hand else "diavlos-cli"),
         by_hand=by_hand,
+        checkout=options.checkout,
         remote_directory=f"/tmp/{options.out.name}-{name}",  # noqa: S108 - on the remote host
         port=_free_port(),
         license_port=_free_port(),
     )
-    _write_command(run, options.diavlos_cli)
-    prepared = prepare(task, run, read_instructions(instructions))
+    _write_command(run)
+    prepared = prepare(task, run, read_instructions(instructions, run.checkout))
     for agent, prompt in enumerate(prepared.prompts, 1):
         (run.directory / f"prompt{agent}.txt").write_text(prompt)
     rows: list[measure.Row] = []
@@ -198,7 +207,7 @@ def run_once(
                 problems = [error] if error else []
                 if agent == len(prepared.prompts) and not error:
                     problems = task.check(run, prepared.expected, answer)
-                version = "-" if by_hand else options.label
+                version = "-" if by_hand else options.commit
                 rows.append(
                     measure.Row(
                         task_name,
@@ -223,15 +232,14 @@ def _parse(arguments: list[str] | None) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run agents, which costs money")
     run.add_argument("tasks", nargs="+", choices=TASKS, metavar="TASK", help=", ".join(TASKS))
-    files = sorted(path.stem for path in INSTRUCTIONS.glob("*.md"))
-    names = ["current", *WITHOUT_TEXT, *files]
     run.add_argument(
         "--instructions",
         nargs="+",
-        choices=names,
-        default=["tmux", "current"],
+        choices=INSTRUCTIONS,
+        default=INSTRUCTIONS[:2],
         metavar="NAME",
-        help=f"what the agents learn about their tools (default: tmux current): {', '.join(names)}",
+        help=f"what the agents learn about their tools: {', '.join(INSTRUCTIONS)} "
+        "(default: the first two)",
     )
     run.add_argument("--runs", type=int, default=5, help="runs of each task (default: 5)")
     run.add_argument("--parallel", type=int, default=4, help="runs at the same time (default: 4)")
@@ -241,12 +249,11 @@ def _parse(arguments: list[str] | None) -> argparse.Namespace:
     )
     run.add_argument("--out", type=Path, help="new directory for the runs (default: in /tmp)")
     run.add_argument(
-        "--diavlos-cli",
+        "--checkout",
         type=Path,
-        default=Path(sys.executable).parent / "diavlos-cli",
-        help="program to measure, for example of another checkout",
+        default=REPOSITORY,
+        help="checkout of Diavlos to measure, after `uv sync` (default: this one)",
     )
-    run.add_argument("--label", help="name of that version in the results (default: its commit)")
     run.add_argument("--dry-run", action="store_true", help="prepare the runs, but start no agent")
     commands.add_parser("report", help="compare the results of a file").add_argument(
         "file", type=Path, help="a results.csv"
@@ -277,9 +284,8 @@ def main(arguments: list[str] | None = None) -> int:
         if found != REMOTE_HOST:
             print(f"SSH does not reach a host with the name {REMOTE_HOST}", file=sys.stderr)
             return 1
-    options.label = options.label or _call(
-        "git", "-C", options.diavlos_cli.resolve().parent, "describe", "--always", "--dirty"
-    )
+    options.checkout = options.checkout.resolve()
+    options.commit = _call("git", "-C", options.checkout, "describe", "--always", "--dirty")
     wanted = [
         (task, instructions, number, options)
         for task in options.tasks

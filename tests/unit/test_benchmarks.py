@@ -9,7 +9,7 @@ import pytest
 
 from benchmarks import __main__ as bench
 from benchmarks import measure
-from benchmarks.tasks import TASKS, Run, prepare
+from benchmarks.tasks import REPOSITORY, TASKS, Run, prepare
 
 BENCHMARKS = Path(bench.__file__).parent
 
@@ -33,7 +33,8 @@ def _result(answer: str, **values: object) -> str:
 
 
 def _run(tmp_path: Path, name: str, number: int = 1, *, by_hand: bool = True) -> Run:
-    return Run(name, number, tmp_path, tmp_path / name / "tool", by_hand, "/tmp/x", 4001, 4002)
+    command = tmp_path / name / "tool"
+    return Run(name, number, tmp_path, command, by_hand, REPOSITORY, "/tmp/x", 4001, 4002)
 
 
 def test_measure_uses_the_final_output_of_each_request() -> None:
@@ -72,12 +73,12 @@ def test_the_page_shows_the_recorded_results() -> None:
     assert table in (BENCHMARKS / "RESULTS.md").read_text()
 
 
-def test_all_instructions_of_the_recorded_results_exist() -> None:
-    # The quick reference in the docs was `quick-4` when it was measured.
-    for row in measure.read(BENCHMARKS / "results.csv"):
-        if row.instructions != "quick-4":
-            bench.read_instructions(row.instructions)
-    assert bench.read_instructions("current")
+def test_the_quick_reference_comes_from_the_checkout(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/agent-quick-reference.md").write_text("Intro\n```markdown\nTEXT\n```\n")
+
+    assert bench.read_instructions("quick-reference", tmp_path) == "TEXT"
+    assert bench.read_instructions("quick-reference", REPOSITORY)
 
 
 @pytest.mark.parametrize("name", TASKS)
@@ -122,8 +123,8 @@ def test_run_once_measures_and_checks(
     monkeypatch.setattr(bench, "_clean_up", lambda _: None)
     options = argparse.Namespace(
         out=tmp_path / "runs",
-        diavlos_cli=Path("x"),
-        label="v1",
+        checkout=REPOSITORY,
+        commit="abc1234",
         model=None,
         max_usd=1,
         dry_run=False,
@@ -133,7 +134,7 @@ def test_run_once_measures_and_checks(
     rows = bench.run_once("job", "guide", 1, options)
 
     assert [(row.requests, row.output_tokens, row.diavlos, row.problems) for row in rows] == [
-        (1, 4, "v1", problems)
+        (1, 4, "abc1234", problems)
     ]
     results = tmp_path / "results.csv"
     measure.append(results, rows)

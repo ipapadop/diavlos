@@ -33,6 +33,7 @@ class Run:
         root: The directory that holds all runs.
         command: The `tmux` or `diavlos-cli` wrapper of the run.
         by_hand: Whether the agent works without Diavlos.
+        checkout: The checkout of Diavlos to measure.
         remote_directory: The directory that the agent creates on the remote host.
         port: A free port on both machines.
         license_port: A second one, for the server on this machine.
@@ -43,6 +44,7 @@ class Run:
     root: Path
     command: Path
     by_hand: bool
+    checkout: Path
     remote_directory: str
     port: int
     license_port: int
@@ -714,7 +716,7 @@ def prepare(task: Task, run: Run, instructions: str | None) -> Prepared:
         The run, with whole prompts.
     """
     prepared = task.prepare(run, random.Random(f"{task.seed}{run.number}"))
-    guide = REPOSITORY / "docs" / "agent-guide.md"
+    guide = run.checkout / "docs" / "agent-guide.md"
     if run.by_hand:
         tool = task.by_hand.format(command=run.command)
     else:

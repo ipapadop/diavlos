@@ -22,8 +22,7 @@ uv run python -m benchmarks run state job hang
 ```
 
 The second command prepares the runs and starts no agent, so it costs nothing. The third one starts 5
-agents for each task with tmux and 5 with the current [quick
-reference](../docs/agent-quick-reference.md), and prints a comparison. Each run has a directory with its
+agents for each task with tmux and 5 with the quick reference, and prints a comparison. Each run has a directory with its
 prompts, its transcripts, and its own tmux server and registry. `results.csv` has the counts.
 
 | Option | Use |
@@ -32,7 +31,7 @@ prompts, its transcripts, and its own tmux server and registry. `results.csv` ha
 | `--runs N`, `--parallel N` | Runs of each task, and how many work at the same time |
 | `--model MODEL` | Model of the agents |
 | `--max-usd USD` | Limit for each agent. The default is 5. |
-| `--diavlos-cli PATH` | Another version of Diavlos, for example of a second checkout |
+| `--checkout PATH` | Another checkout of Diavlos, with its command line and its docs. Run `uv sync` there first. |
 
 `uv run python -m benchmarks report FILE` compares the results of a file again.
 
@@ -74,14 +73,10 @@ names are as they should be. The check does not look for processes that an agent
 
 | Name | The prompt has |
 |---|---|
-| `current` | The quick reference as it is in the docs now |
+| `quick-reference` | The text of the [quick reference](../docs/agent-quick-reference.md) |
 | `guide` | The order to read the [guide for agents](../docs/agent-guide.md) |
 | `tmux` | The order to use the plain tools, and three tips that save tokens |
 | `tmux-plain` | The same without the tips |
-| Others | A file in [`instructions/`](instructions), which records an earlier text that we measured |
-
-The default limit of output lines in `quick-1-limit-40`, `quick-1-limit-20`, and `compact-limit-20` was
-never released. These files are only a record.
 
 ## What it measures
 
