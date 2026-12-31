@@ -4,6 +4,7 @@
 import asyncio
 import os
 import shutil
+import signal
 import subprocess
 import uuid
 from collections.abc import Callable
@@ -14,6 +15,7 @@ import pytest
 
 from diavlos import Diavlos, LocalTransport, ScreenSession, SessionFactory, SessionSetupError
 from diavlos.command import Command
+from diavlos.exceptions import SessionCleanupError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenConnection,
@@ -239,6 +241,55 @@ async def test_start_that_takes_a_moment(
         assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{tmp_path}\n"
     finally:
         await session.terminate()
+
+
+@needs_screen
+async def test_quit_of_a_stopped_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_session_root_parent: Path
+) -> None:
+    """A screen process that doesn't answer keeps its record, and doesn't hold the caller."""
+    del short_session_root_parent
+    monkeypatch.setattr(ScreenRuntime, "_runtime_timeout_seconds", 1)
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    found = subprocess.check_output(["pgrep", "-f", f"SCREEN -S {name} "], text=True)
+    server = int(found.split()[0])
+    os.kill(server, signal.SIGSTOP)
+    try:
+        async with asyncio.timeout(30):
+            with pytest.raises(SessionCleanupError):
+                await session.terminate(kill_children=False)
+        assert diavlos.list_sessions(include_incomplete=True) == [session.handle_id]
+    finally:
+        os.kill(server, signal.SIGCONT)
+        await diavlos.cleanup_session(session.handle_id)
+
+    assert not _screen_runs(name)
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.parametrize(("status", "gone"), [(1, True), (124, False), (127, False)])
+async def test_only_a_missing_session_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, *, gone: bool
+) -> None:
+    """A listing that ran out of time says nothing about the session."""
+    screen = tmp_path / "screen"
+    screen.write_text(f'#!/bin/sh\n[ "$1" != -ls ] || exit {status}\n')
+    screen.chmod(0o755)
+    limit = tmp_path / "limit"
+    limit.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    limit.chmod(0o755)
+    monkeypatch.setattr(ScreenRuntime, "executable", str(screen))
+    monkeypatch.setattr(ScreenRuntime, "timeout_executable", str(limit))
+    connection = ScreenConnection(LocalTransport(), "h", str(tmp_path), "work")
+
+    if gone:
+        await ScreenRuntime.kill(connection, "work")
+    else:
+        with pytest.raises(TransportError) as caught:
+            await ScreenRuntime.kill(connection, "work")
+        assert caught.value.exit_code == status
 
 
 class _SlowTransport(LocalTransport):

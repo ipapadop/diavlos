@@ -9,7 +9,7 @@ from importlib.util import find_spec
 from typing import Any, cast
 
 import docker
-from docker.errors import APIError, NotFound
+from docker.errors import APIError, DockerException, NotFound
 from docker.models.containers import Container
 from docker.types import DeviceRequest
 
@@ -360,6 +360,8 @@ class DockerRuntime(Runtime):
         Raises:
             SessionSetupError: If the daemon refuses the container, with the daemon's reason, such
                 as an image it can't find or pull.
+            Exception: If the SDK fails otherwise. Unless it refused the arguments itself, the
+                daemon can have the request, so `may_still_start` is then `True`.
         """
         logger.debug("Starting container %r from image %r", self.name, self.image)
 
@@ -389,6 +391,12 @@ class DockerRuntime(Runtime):
         except APIError as exc:
             msg = f"Could not start a container from image {self.image!r}: {exc.explanation or exc}"
             raise SessionSetupError(msg) from exc
+        except (DockerException, TypeError, ValueError):
+            raise
+        except Exception:
+            # The SDK doesn't wrap a lost connection or a timeout of its own.
+            self.may_still_start = True
+            raise
         self.container_id = str(container.id)
         return self.name
 

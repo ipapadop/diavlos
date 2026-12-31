@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from diavlos.command import Command
+from diavlos.command import Command, enter_directory
 from diavlos.exceptions import SessionSetupError
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
@@ -27,7 +27,7 @@ from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import with_session_variable
-from .runtime import Runtime, RuntimeStatus
+from .runtime import Runtime, RuntimeStatus, seconds_for_each
 
 STOP_TIMEOUT_SECONDS = 2
 """Default seconds a screen process has to exit on `SIGTERM` before it is sent `SIGKILL`."""
@@ -159,7 +159,7 @@ class ScreenStartCommand(Command):
             executable=self.executable,
         )
         start = with_session_variable(start, self.owner)
-        return f"cd -- {shlex.quote(self.workspace)} && {start}"
+        return f"{enter_directory(self.workspace)} && {start}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,7 +380,11 @@ class ScreenRuntime(Runtime):
             owner=handle_id,
         )
         connection = ScreenConnection(self.transport, handle_id, screen_dir, self.session_name)
-        wait = self._wait_present_command(connection, self.session_name)
+        # Less than the limit of the transport, so that a session that never starts is told apart
+        # from a host that does not answer.
+        seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
+        polls = min(self._start_polls, int(seconds / self._start_poll_seconds))
+        wait = self._wait_present_command(connection, self.session_name, polls)
         output = await self.transport.run(f"{start.render()} && {{ {wait}; }}")
         if self._present_sentinel not in output.splitlines():
             msg = f"The screen session {self.session_name!r} did not start"
@@ -538,12 +542,13 @@ class ScreenRuntime(Runtime):
         )
 
     @classmethod
-    def _wait_present_command(cls, connection: ScreenConnection, locator: str) -> str:
+    def _wait_present_command(cls, connection: ScreenConnection, locator: str, polls: int) -> str:
         """Render a command that waits until the screen session answers, or the time runs out.
 
         Args:
             connection: The session identity.
             locator: The screen session name.
+            polls: The number of waits of `_start_poll_seconds`.
 
         Returns:
             The shell command, which prints the last sentinel of `_probe_command`.
@@ -552,7 +557,7 @@ class ScreenRuntime(Runtime):
             "screen_polls=0; while :; do "
             f"screen_state=$( {cls._probe_command(connection, locator)} ) || exit $?; "
             f'if [ "$screen_state" = {cls._present_sentinel} ] || '
-            f'[ "$screen_polls" -ge {cls._start_polls} ]; then break; fi; '
+            f'[ "$screen_polls" -ge {polls} ]; then break; fi; '
             f"sleep {cls._start_poll_seconds}; screen_polls=$((screen_polls + 1)); done; "
             "printf '%s\\n' \"$screen_state\""
         )
@@ -568,10 +573,12 @@ class ScreenRuntime(Runtime):
         Returns:
             The shell command, which also succeeds if the session is absent.
         """
-        quit_command = screen_command(
-            connection.screen_dir, locator, "-X", "quit", executable=cls.executable
+        quit_command = (
+            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
+            f"{cls._bounded(cls.executable, '-S', locator, '-X', 'quit')}"
         )
-        # Quit may fail if the session is already gone; the wait confirms the end state.
+        # Quit may fail if the session is already gone, or run out of time if it hangs; the wait
+        # confirms the end state.
         return (
             f"{quit_command} >/dev/null 2>&1 || true; "
             f"{cls._wait_absent_command(connection, locator)}"
@@ -586,7 +593,8 @@ class ScreenRuntime(Runtime):
             locator: The screen session name.
 
         Returns:
-            The shell command.
+            The shell command, which exits the shell with an error if the session stays, or if
+            screen can't be asked.
         """
         listed = (
             f"SCREENDIR={shlex.quote(connection.screen_dir)} "
@@ -595,7 +603,10 @@ class ScreenRuntime(Runtime):
         )
         return (
             "screen_polls=0; "
-            f"while screen_listing=$({listed} 2>&1); do "
+            # A status of 1 means that no session matches. Any other one, such as that of a time
+            # limit, proves nothing.
+            f"while screen_listing=$({listed} 2>&1) || {{ screen_status=$?; "
+            '[ "$screen_status" -eq 1 ] || exit "$screen_status"; false; }; do '
             "case \"$screen_listing\" in *'(Dead'*) break;; esac; "
             'if [ "$screen_polls" -ge 20 ]; then '
             f"echo 'screen session did not exit: {locator}' >&2; exit 1; fi; "

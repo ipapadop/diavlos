@@ -206,8 +206,7 @@ failed.
   attempt could leave two sessions, or hide a mistake of the caller.
 - **Stop in case of doubt.** In the `runtime` step, only a `SessionSetupError` of the runtime, or a
   command that exits with an error, says that the tool refused. After any other error, such as a lost
-  connection to the Docker daemon, the tool can still start the session after the rollback looked for
-  it. This rule holds for every type, so `automatic.py` knows no error of a backend.
+  connection to the Docker daemon, the tool can still start the session later. This rule holds for every type, so `automatic.py` knows no error of a backend.
 - **A class opts in itself.** An inherited `automatic` does not count. Otherwise, a registered
   subclass would take part although its author did not choose that.
 - **Nothing is remembered.** Each call checks the host again, so the same host and arguments give
@@ -529,6 +528,10 @@ A step that outlasts its wait may still take effect. In that case, `concurrency.
 tells the calling code to skip the rollback, and the record is kept. The SSH master of a forward is
 the exception: it runs on the caller, so Diavlos kills it and rolls back.
 
+The start of a runtime can also outlast a failure. If `acquire()` fails and the runtime can still
+start later, it sets `Runtime.may_still_start`. The creation then skips the rollback, keeps the record,
+and reports a `cleanup_error`. Docker does this if the connection to the daemon is lost.
+
 ### Rollback after a cancellation
 
 A cancelled creation rolls back as a failed creation does, and then raises the cancellation. The
@@ -592,7 +595,7 @@ or of the lock.
 | `automatic.py` | Automatic creation: the candidates, their order, and the rule for the next type. See [Automatic creation](#automatic-creation). |
 | `automatic_request.py` | `AutomaticRequest`, which each session class maps to the arguments of its `create()`. Imports only models, because `session/session.py` needs it. |
 | `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
-| `command.py` | Command rendering, and what an `exec_cmd()` call reports: the `CommandResult`, or the partial output. |
+| `command.py` | Command rendering, the `cd` that enters exactly one directory, and what an `exec_cmd()` call reports: the `CommandResult`, or the partial output. |
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |

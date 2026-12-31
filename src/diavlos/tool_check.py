@@ -10,9 +10,10 @@ import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from diavlos.command import enter_directory
 from diavlos.exceptions import TransportError
 from diavlos.host_fallbacks import has_timeout, timeout_fallback
-from diavlos.runtime.runtime import Runtime
+from diavlos.runtime.runtime import Runtime, seconds_for_each
 from diavlos.tools import ToolStatus
 from diavlos.transport import Transport
 
@@ -52,8 +53,7 @@ async def check_host(
     Args:
         transport: The transport reaching the host.
         runtimes: The runtimes to check.
-        workspace: A directory on the host to check too, or `None`. A relative path must start with
-            `./`, because `cd` can enter another directory for it otherwise.
+        workspace: A directory on the host to check too, or `None`.
 
     Returns:
         The status of each tool and of the workspace.
@@ -68,7 +68,7 @@ async def check_host(
     ]
     if not checks and workspace is None:
         return HostCheck({}, None)
-    seconds = _tool_seconds(transport.call_time_limit(), len(checks))
+    seconds = seconds_for_each(transport, len(checks), most=TOOL_SECONDS)
     parts = [_tool_command(runtime, snippet, seconds) for runtime, snippet in checks]
     if workspace is not None:
         parts.append(_workspace_command(workspace, seconds))
@@ -86,13 +86,6 @@ async def check_host(
             raise TransportError(msg)
         workspace_ok = answer in lines
     return HostCheck(tools, workspace_ok)
-
-
-def _tool_seconds(limit: float | None, tools: int) -> int:
-    """Return the seconds for each tool, so that all of them fit the limit of the transport."""
-    if limit is None:
-        return TOOL_SECONDS
-    return max(1, min(TOOL_SECONDS, int(limit / (tools + 1))))
 
 
 def _bounded(timeout: str, seconds: int, script: str) -> str:
@@ -128,7 +121,7 @@ def _workspace_command(workspace: str, seconds: int) -> str:
     Entering a mount whose server is gone blocks, so the check has a time limit if the host can set
     one.
     """
-    enter = f"cd -- {shlex.quote(workspace)}"
+    enter = enter_directory(workspace)
     timeout = Runtime.timeout_executable
     return (
         f"{timeout_fallback(timeout)}"

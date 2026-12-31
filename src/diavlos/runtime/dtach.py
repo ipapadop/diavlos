@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
-from diavlos.command import Command
+from diavlos.command import Command, enter_directory
 from diavlos.exceptions import SessionSetupError, SessionStateError
 from diavlos.host_fallbacks import IS_MACOS, catches_interrupt_command, timeout_fallback
 from diavlos.mount.models import ResolvedMount
@@ -147,9 +147,7 @@ class DtachStartCommand(Command):
         start = with_session_variable(start, self.owner)
         if self.workspace is None:
             return start
-        # `cd -- -` enters the previous directory, not the one named `-`.
-        path = "./-" if self.workspace == "-" else self.workspace
-        return f"cd -- {shlex.quote(path)} && {start}"
+        return f"{enter_directory(self.workspace)} && {start}"
 
 
 STOP_TIMEOUT_SECONDS = 2

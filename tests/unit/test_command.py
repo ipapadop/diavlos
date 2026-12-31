@@ -7,6 +7,7 @@ from diavlos import CommandResult
 from diavlos.command import PARTIAL_OUTPUT_BYTES, partial_text, validate_command_scope
 from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime import DtachStartCommand, TmuxNewSessionCommand
+from diavlos.runtime.screen import ScreenStartCommand
 from tests.unit.fakes import dtach_feed
 
 
@@ -29,13 +30,24 @@ def test_dtach_command_render() -> None:
 
 @pytest.mark.parametrize(
     ("workspace", "enter"),
-    [("/a b", "cd -- '/a b'"), ("-x", "cd -- -x"), ("-", "cd -- ./-")],
+    [
+        ("/a b", "cd -- '/a b'"),
+        ("-x", "cd -- ./-x"),
+        ("-", "cd -- ./-"),
+        ("sub/dir", "cd -- ./sub/dir"),
+        ("./sub", "cd -- ./sub"),
+        ("", "cd -- ./"),
+    ],
 )
-def test_dtach_enters_the_workspace(workspace: str, enter: str) -> None:
-    """A workspace is one argument of `cd`, and `-` is a directory, not `$OLDPWD`."""
-    cmd = DtachStartCommand("/s", "/f", workspace=workspace, owner="h")
+def test_start_enters_exactly_the_workspace(workspace: str, enter: str) -> None:
+    """A workspace is one argument of `cd`, which searches neither `$OLDPWD` nor `$CDPATH`."""
+    dtach = DtachStartCommand("/s", "/f", workspace=workspace, owner="h")
+    screen = ScreenStartCommand("/s", "name", workspace, owner="h")
+    tmux = TmuxNewSessionCommand("name", workspace, owner="h")
 
-    assert cmd.render().startswith(f"{enter} && DIAVLOS_SESSION=h dtach -n /s ")
+    assert dtach.render().startswith(f"{enter} && DIAVLOS_SESSION=h dtach -n /s ")
+    assert screen.render().startswith(f"{enter} && DIAVLOS_SESSION=h SCREENDIR=/s screen ")
+    assert tmux.render().startswith(f"{enter} && diavlos_tmux_pane=$(tmux new-session ")
 
 
 def test_tmux_quotes_values() -> None:

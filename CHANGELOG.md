@@ -112,8 +112,19 @@ All notable changes to this project are documented in this file. The format is b
   Creation fails.
 - Creation of a screen session fails if the session does not start. Before, it could succeed without a
   session, because `screen` exits with 0 in that case.
-- Creation of a tmux session fails if the tmux server does not answer within 5 seconds. Before, it
-  waited forever, or until the `timeout` of the `SSHTransport`.
+- Creation of a tmux session fails if the tmux server does not answer within 5 seconds, or hangs for
+  30 seconds while it starts the session. Before, it waited forever, or until the `timeout` of the
+  `SSHTransport`.
+- The end of a tmux or screen session that hangs fails after a few seconds and keeps the record. Before,
+  it could wait forever on the local machine. A screen session that did not answer in time could also
+  count as ended.
+- A relative `workspace` of a tmux or screen session is always below the current directory of the
+  session host. Before, `CDPATH` could lead to another directory, and `-` meant the previous one.
+- If the connection to the Docker daemon is lost during a creation, the record is kept, so that
+  `cleanup_session()` can remove a container that the daemon still finishes. Before, no record named
+  that container. See [Lost connection to Docker](docs/sessions.md#lost-connection-to-docker).
+- `diavlos-cli create screen` refuses `--session-root-parent`, which screen does not support. Before, it
+  ended with a traceback.
 - A screen session name longer than 34 bytes is refused. Before, creation succeeded with a session
   that took no commands, and could leave its processes running.
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a

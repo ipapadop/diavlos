@@ -385,7 +385,9 @@ async def test_terminate_unbuildable_session() -> None:
     lookup, jobs, kill = transport.commands
     assert "list-panes" in lookup
     assert "/tmp/diavlos-session-h/jobs/*" in jobs
-    assert kill == TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")
+    assert kill == TmuxRuntime.bounded(
+        TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")
+    )
 
 
 @pytest.mark.parametrize("retry", ["terminate_session", "cleanup_session"])
@@ -453,7 +455,7 @@ async def test_cleanup_pending_record() -> None:
 
     assert diavlos.registry.get_session("h") is None
     assert transport.commands == [
-        TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h"),
+        TmuxRuntime.bounded(TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")),
     ]
 
 
@@ -648,7 +650,9 @@ async def test_reconcile_incomplete_on_request() -> None:
     assert report.incomplete == []
     assert diavlos.list_sessions(include_incomplete=True) == []
     assert transport.commands == [
-        TmuxRuntime.targeted_command("diavlos-half", "kill-session", owner="half"),
+        TmuxRuntime.bounded(
+            TmuxRuntime.targeted_command("diavlos-half", "kill-session", owner="half")
+        ),
     ]
 
 

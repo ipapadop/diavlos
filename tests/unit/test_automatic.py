@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any, ClassVar
@@ -43,6 +44,7 @@ from diavlos import (
     TransportError,
     session_root,
 )
+from diavlos.command import Command
 from diavlos.runtime import DockerRuntime, Runtime
 from diavlos.runtime.screen import ScreenRuntime
 from diavlos.runtime.tmux import TmuxRuntime
@@ -674,6 +676,36 @@ async def test_relative_workspace_ignores_cdpath(
         await session.terminate()
 
 
+@pytest.mark.parametrize("session_type", ["tmux", "screen"])
+@pytest.mark.parametrize("workspace", ["both", "elsewhere", "-"])
+async def test_named_type_enters_exactly_the_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+    cdpath: Path,
+    short_session_root_parent: Path,
+    session_type: str,
+    workspace: str,
+) -> None:
+    """`create_session()` follows neither `CDPATH` nor `OLDPWD` either."""
+    if None in map(shutil.which, (session_type, "timeout")):
+        pytest.skip(f"{session_type} or timeout missing")
+    monkeypatch.setenv("TMUX_TMPDIR", str(short_session_root_parent))
+    monkeypatch.setenv("OLDPWD", str(cdpath.parent))
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    creation = diavlos.create_session(session_type, session_name="exact", workspace=workspace)
+
+    if workspace != "both":
+        with pytest.raises(SessionSetupError) as caught:
+            await creation
+        assert (caught.value.failed_step, caught.value.cleanup_error) == ("runtime", None)
+        assert diavlos.list_sessions(include_incomplete=True) == []
+        return
+    session = await creation
+    try:
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{cdpath / 'both'}\n"
+    finally:
+        await session.terminate()
+
+
 @pytest.mark.usefixtures("cdpath")
 @pytest.mark.parametrize("workspace", ["elsewhere", "-"])
 async def test_directory_that_only_cd_finds_is_missing(
@@ -803,6 +835,40 @@ async def test_next_tool_after_a_tmux_server_that_does_not_answer(
         await session.terminate()
 
 
+class _LimitedTransport(LocalTransport):
+    """Ends each command after a few seconds, as an `SSHTransport` with a `timeout` does."""
+
+    limit = 3.0
+
+    def call_time_limit(self) -> float:
+        return self.limit
+
+    async def run(self, command: str | Command) -> str:
+        try:
+            async with asyncio.timeout(self.limit):
+                return await super().run(command)
+        except TimeoutError:
+            msg = "timed out"
+            raise TransportError(msg) from None
+
+
+@pytest.mark.skipif(None in map(shutil.which, ("tmux", "dtach")), reason="tmux or dtach missing")
+@pytest.mark.usefixtures("stopped_tmux", "short_session_root_parent")
+async def test_hung_tool_with_a_short_limit_of_the_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait for the tool ends before the transport gives up, so the next tool is tried."""
+    monkeypatch.setattr(ScreenRuntime, "executable", "/nonexistent")
+    diavlos = Diavlos(_LimitedTransport(), SessionFactory())
+
+    session = await diavlos.create_auto_session(workspace=str(tmp_path))
+    try:
+        assert session.session_type == "dtach"
+        assert diavlos.list_sessions(include_incomplete=True) == [session.handle_id]
+    finally:
+        await session.terminate()
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -816,17 +882,51 @@ async def test_next_tool_after_a_tmux_server_that_does_not_answer(
 async def test_docker_daemon_lost_during_the_creation(
     docker_host: MagicMock, error: Exception
 ) -> None:
-    """The daemon can still finish the container, so nobody may say that nothing is left."""
+    """The daemon can still finish the container, so the record stays until a cleanup finds it."""
     docker_host.containers.run.side_effect = error
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
 
     with pytest.raises(SessionSetupError) as caught:
-        await Diavlos(LocalTransport(), SessionFactory()).create_auto_session(
-            workspace="/w", **ISOLATED
-        )
+        await diavlos.create_auto_session(workspace="/w", **ISOLATED)
 
     assert not isinstance(caught.value, NoUsableToolError)
     assert caught.value.failed_step == "runtime"
     assert caught.value.__cause__ is error
+    assert isinstance(caught.value.cleanup_error, SessionCleanupError)
+    handle_id = caught.value.handle_id
+    assert handle_id is not None
+    assert diavlos.list_sessions(include_incomplete=True) == [handle_id]
+
+    container = MagicMock(attrs={"Config": {"Labels": {"diavlos.handle": handle_id}}})
+    container.name = f"diavlos-{handle_id}"
+    docker_host.containers.get.side_effect = None
+    docker_host.containers.get.return_value = container
+    await diavlos.cleanup_session(handle_id)
+
+    container.remove.assert_called_once()
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+async def test_docker_daemon_lost_after_a_cancellation(docker_host: MagicMock) -> None:
+    started, lose = threading.Event(), threading.Event()
+
+    def run(*_args: object, **_kwargs: object) -> None:
+        started.set()
+        lose.wait(10)
+        msg = "connection aborted"
+        raise requests.exceptions.ConnectionError(msg)
+
+    docker_host.containers.run.side_effect = run
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    creation = asyncio.create_task(diavlos.create_session("docker", image="debian"))
+    await asyncio.to_thread(started.wait, 10)
+    creation.cancel()
+    await asyncio.sleep(0)
+    lose.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await creation
+    assert len(diavlos.list_sessions(include_incomplete=True)) == 1
 
 
 async def test_docker_daemon_refuses_the_container(docker_host: MagicMock) -> None:

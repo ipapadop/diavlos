@@ -308,6 +308,10 @@ or 2 is raised unchanged, except that a `SessionSetupError` of `preflight()` get
 cancellation. If a step may still take effect after the cancellation, nothing is released and the
 record is kept. See [Cancellation](concurrency.md#cancellation).
 
+If `acquire()` fails although the runtime can still start later, for example because the connection to
+a daemon was lost, set `self.may_still_start = True` before you raise the error. Nothing is then
+released, the record is kept, and the error has a `cleanup_error`.
+
 If the process stops between two steps, the record shows how far the creation went.
 `Diavlos.cleanup_session()` then releases the remainder. See [Interrupted
 sessions](registry.md#interrupted-sessions).

@@ -23,6 +23,7 @@ from diavlos import (
     SessionSetupError,
     register_session,
 )
+from diavlos.command import enter_directory
 from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
@@ -141,7 +142,7 @@ class FifoShellRuntime(Runtime):
         await self.transport.run(f"{directory} && mkfifo -m 600 -- {fifo}")
         # A second command, because the first one sets a umask that the shell must not get.
         await self.transport.run(
-            f"cd -- {shlex.quote(self.workspace)} || exit 1; "
+            f"{enter_directory(self.workspace)} || exit 1; "
             f"nohup {shell} -c {pipeline} </dev/null >/dev/null 2>&1 & "
             # Return only once `probe` finds the runtime.
             f"polls=0; until {self._pgrep(self._fifo)}; do "

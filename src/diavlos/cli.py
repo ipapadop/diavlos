@@ -699,7 +699,8 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
             options["session_name"] = args.name
         else:
             options["keep_log"] = args.keep_log
-    if args.session_root_parent is not None:
+    # `create screen` doesn't have the option.
+    if getattr(args, "session_root_parent", None) is not None:
         options["session_root_parent"] = args.session_root_parent
 
     async def start(diavlos: Diavlos, user_data: object) -> Session:
@@ -2314,18 +2315,18 @@ def add_forward_commands(
 def add_auto_commands(
     add_type: Callable[..., argparse.ArgumentParser],
     add_parser: Callable[..., argparse.ArgumentParser],
-    host: argparse.ArgumentParser,
+    parents: list[argparse.ArgumentParser],
 ) -> None:
     """Add `create auto`, and the command that shows what it can pick.
 
     Args:
         add_type: The function that adds a type of `create`.
         add_parser: The function that adds a command.
-        host: The parser of the options that every type of `create` takes.
+        parents: The parsers of the options that `create auto` shares with other types.
     """
     auto = add_type(
         "auto",
-        parents=[host],
+        parents=parents,
         help="a session of the first type that works on the host",
         description="A session of the first type that works on the host: tmux, screen, or dtach. "
         "With --need isolation, a Docker container. The picked type is printed on stderr.",
@@ -2385,22 +2386,23 @@ def build_parser() -> argparse.ArgumentParser:
     host = argparse.ArgumentParser(add_help=False)
     host.add_argument("--host", help="SSH host, such as user@address; the default is this machine")
     host.add_argument("--label", metavar="TEXT", help="note that list shows, such as your name")
-    host.add_argument(
+    root = argparse.ArgumentParser(add_help=False)
+    root.add_argument(
         "--session-root-parent",
         metavar="DIR",
         help="absolute path of the directory on the session host for the session's files; "
         "the default is /tmp",
     )
-    tmux = types.add_parser("tmux", parents=[host], help="a tmux session")
+    tmux = types.add_parser("tmux", parents=[host, root], help="a tmux session")
     tmux.add_argument("name", help="name of the tmux session")
     tmux.add_argument("workspace", help="directory the session starts in")
     screen = types.add_parser("screen", parents=[host], help="a GNU screen session")
     screen.add_argument("name", help="name of the screen session")
     screen.add_argument("workspace", help="directory the session starts in")
-    dtach = types.add_parser("dtach", parents=[host], help="a dtach session")
+    dtach = types.add_parser("dtach", parents=[host, root], help="a dtach session")
     dtach.add_argument("workspace", help="directory recorded for the session; not entered")
     dtach.add_argument("--keep-log", action="store_true", help="keep a log of the output")
-    docker = types.add_parser("docker", parents=[host], help="a Docker container")
+    docker = types.add_parser("docker", parents=[host, root], help="a Docker container")
     docker.add_argument("image", help="image to run")
     docker.add_argument("--name", help="name of the container")
     docker.add_argument(
@@ -2414,7 +2416,7 @@ def build_parser() -> argparse.ArgumentParser:
         "command forwards lists; can be repeated",
     )
     add_container_options(docker)
-    add_auto_commands(types.add_parser, commands.add_parser, host)
+    add_auto_commands(types.add_parser, commands.add_parser, [host, root])
 
     add_overview_commands(commands.add_parser)
 

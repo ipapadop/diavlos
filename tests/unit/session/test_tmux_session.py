@@ -23,7 +23,7 @@ from diavlos.forward import ForwardSpec, ResolvedForward
 from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRegistry
-from diavlos.runtime import RuntimeStatus, TmuxNewSessionCommand
+from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxConnection, TmuxRuntime
 from diavlos.session import SessionFactory
 from diavlos.session_type import SessionType
@@ -175,8 +175,8 @@ async def test_terminate_records_pending_first(
             return "__DIAVLOS_TMUX_PRESENT__"
         if "list-panes" in rendered or "/jobs/*" in rendered:
             return ""
-        assert rendered == TmuxRuntime.targeted_command(
-            "test-session", "kill-session", owner="test-handle"
+        assert rendered == TmuxRuntime.bounded(
+            TmuxRuntime.targeted_command("test-session", "kill-session", owner="test-handle")
         )
         events.append("runtime:release")
         return ""
@@ -290,6 +290,7 @@ async def test_create_rejects_existing_session(
 ) -> None:
     """A caller-owned tmux session survives a rejected create request."""
     mock_transport.run.return_value = "0"
+    mock_transport.call_time_limit.return_value = None
 
     with pytest.raises(SessionSetupError, match="already exists"):
         await TmuxSession.create(
@@ -305,6 +306,38 @@ async def test_create_rejects_existing_session(
         "tmux_status=$?; printf '%s' \"$tmux_status\""
     )
     mock_registry.delete_session.assert_not_called()
+
+
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize("hangs", ["new-session", "kill-session"])
+async def test_server_that_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hangs: str
+) -> None:
+    """A server that gets stuck in the start or the end of a session doesn't hold the caller."""
+    tmux = tmp_path / "tmux"
+    tmux.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" != {hangs} ] || exec sleep 60\n'
+        'case "$1" in -V) echo "tmux 3.6";; has-session) exit 1;; '
+        'display-message) echo "\\$1 work $(cat "$0.owner")";; esac\n'
+    )
+    tmux.chmod(0o755)
+    monkeypatch.setattr(TmuxRuntime, "executable", str(tmux))
+    monkeypatch.setattr(TmuxRuntime, "_start_timeout_seconds", 1)
+    monkeypatch.setattr(TmuxRuntime, "_runtime_timeout_seconds", 1)
+
+    async with asyncio.timeout(20):
+        if hangs == "new-session":
+            (tmp_path / "tmux.owner").write_text("other")
+            runtime = TmuxRuntime(
+                LocalTransport(), SessionRegistry(), session_name="work", workspace="/"
+            )
+            with pytest.raises(TransportError, match="tmux did not answer"):
+                await runtime.acquire("h", [])
+        else:
+            (tmp_path / "tmux.owner").write_text("h")
+            with pytest.raises(TransportError, match="tmux did not answer"):
+                await TmuxRuntime.kill(TmuxConnection(LocalTransport(), "h"), "work")
 
 
 async def test_server_that_stops_answering_after_the_start(
@@ -334,7 +367,7 @@ async def test_create_prepares_mounts_first(
     transport = MagicMock(spec=Transport)
 
     def run(command: str | Command) -> str:
-        if isinstance(command, TmuxNewSessionCommand):
+        if "new-session" in str(command):
             record = registry.get_session("new-handle")
             assert record is not None
             assert record["state"] == "creating"
@@ -381,7 +414,7 @@ async def test_create_failure_releases_mounts(
 
     def run(command: str | Command) -> str:
         rendered = command.render() if isinstance(command, Command) else command
-        if isinstance(command, TmuxNewSessionCommand):
+        if "new-session" in str(command):
             events.append("runtime:start")
             raise creation_error
         if "__DIAVLOS_TMUX_ABSENT__" in rendered:
@@ -426,7 +459,7 @@ async def test_create_nests_rollback_failure(
 
     def run(command: str | Command) -> str:
         rendered = command.render() if isinstance(command, Command) else command
-        if isinstance(command, TmuxNewSessionCommand):
+        if "new-session" in str(command):
             raise creation_error
         if "__DIAVLOS_TMUX_ABSENT__" in rendered:
             return "__DIAVLOS_TMUX_ABSENT__"
@@ -627,7 +660,9 @@ async def test_terminate_without_record(mock_transport: MagicMock) -> None:
     await session.terminate()
 
     commands = [str(call_args.args[0]) for call_args in mock_transport.run.call_args_list]
-    expected = TmuxRuntime.targeted_command("diavlos-orphan", "kill-session", owner="gone-handle")
+    expected = TmuxRuntime.bounded(
+        TmuxRuntime.targeted_command("diavlos-orphan", "kill-session", owner="gone-handle")
+    )
     assert expected in commands
 
 

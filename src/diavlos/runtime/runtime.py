@@ -60,6 +60,26 @@ def recorded_stop_timeout(data: dict[str, Any]) -> int | None:
         raise SessionSetupError(str(exc)) from exc
 
 
+def seconds_for_each(transport: Transport, waits: int = 1, *, most: int) -> int:
+    """Return the limit of each wait in a command, so that all of them fit the limit of the command.
+
+    A wait that runs out then ends with an answer of the host, which says what did not answer. If
+    the transport ends the command first, the host itself seems not to answer.
+
+    Args:
+        transport: The transport that will run the command.
+        waits: The number of waits, one after the other.
+        most: The limit of a wait if there is enough time.
+
+    Returns:
+        The whole seconds, at least one.
+    """
+    limit = transport.call_time_limit()
+    if limit is None:
+        return most
+    return max(1, min(most, int(limit / (waits + 1))))
+
+
 class RuntimeStatus(StrEnum):
     """Positively observed runtime presence."""
 
@@ -114,6 +134,10 @@ class Runtime(ABC):
 
     host: str | None = None
     """Host the runtime lives on, or `None` for the local machine."""
+
+    may_still_start: bool = False
+    """`True` once `acquire()` has failed although the runtime can still start later. The creation
+    then keeps its record, because a rollback now could miss the runtime."""
 
     def __init__(
         self,
@@ -343,7 +367,8 @@ class Runtime(ABC):
             SessionSetupError: If the tool refused to start the runtime. After a complete rollback,
                 automatic creation then tries the next type. It also does so after a
                 `TransportError` with an exit code. Any other exception stops it, because the
-                runtime may still start. Don't turn a lost connection into this error.
+                runtime may still start. Don't turn a lost connection into this error. If the
+                runtime can start after a rollback has looked for it, set `may_still_start` too.
         """
 
     def activation_data(self) -> dict[str, Any]:
@@ -645,15 +670,17 @@ class Runtime(ABC):
         )
 
     @classmethod
-    def _bounded(cls, *command: str) -> str:
-        """Render running a program within the time limit of a probe.
+    def _bounded(cls, *command: str, seconds: int | None = None) -> str:
+        """Render running a program within a time limit.
 
         Put `timeout_fallback` before it in the same shell.
 
         Args:
             command: The program and its arguments. More shell text can follow the result.
+            seconds: The limit, or `None` for that of a probe.
         """
-        return shlex.join([cls.timeout_executable, str(cls._runtime_timeout_seconds), *command])
+        seconds = cls._runtime_timeout_seconds if seconds is None else seconds
+        return shlex.join([cls.timeout_executable, str(seconds), *command])
 
     @classmethod
     def signal_command(cls, pattern: str, name: str) -> str:

@@ -2,6 +2,7 @@
 """Shell commands, their scope, and their results."""
 
 import posixpath
+import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -33,6 +34,33 @@ def validate_command_scope(cwd: str | None, env: Mapping[str, str] | None) -> No
         if not (name.isascii() and name.isidentifier()):
             msg = f"env has an invalid variable name: {name!r}"
             raise ValueError(msg)
+
+
+def exact_directory(path: str) -> str:
+    """Return a directory in a form that `cd` takes as it is.
+
+    For `-`, `cd` enters the previous directory. It looks for any other relative path in `CDPATH`,
+    unless the path starts with `./`.
+
+    Args:
+        path: The directory.
+
+    Returns:
+        The path, which starts with `./` if it is relative.
+    """
+    return path if path.startswith(("/", "./")) else f"./{path}"
+
+
+def enter_directory(path: str) -> str:
+    """Render the `cd` that enters exactly this directory.
+
+    Args:
+        path: The directory. A relative path is below the directory in which the command runs.
+
+    Returns:
+        The shell command, which fails if the directory can't be entered.
+    """
+    return f"cd -- {shlex.quote(exact_directory(path))}"
 
 
 def partial_text(output: bytes | bytearray) -> str:

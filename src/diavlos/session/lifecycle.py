@@ -325,6 +325,7 @@ def _failure_summary(failures: Sequence[CleanupFailure]) -> str:
 
 async def _roll_back(
     lifecycle: SessionLifecycle,
+    runtime: Runtime,
     handle_id: str,
     error: BaseException,
     release_runtime: Callable[[], Awaitable[None]] | None,
@@ -333,6 +334,7 @@ async def _roll_back(
 
     Args:
         lifecycle: The lifecycle of the session being created.
+        runtime: The backend runtime. If it can still start, nothing is released.
         handle_id: The provisional session handle.
         error: The failure that ended the creation.
         release_runtime: An idempotent backend cleanup callback, or `None` if the runtime was never
@@ -351,6 +353,8 @@ async def _roll_back(
             handle_id,
         )
         return None
+    if runtime.may_still_start:
+        return _keep_record(handle_id, runtime.locator, error)
     try:
         await lifecycle.rollback_creation(handle_id, release_runtime)
     except SessionCleanupError as exc:
@@ -362,6 +366,29 @@ async def _roll_back(
         )
         return exc
     return None
+
+
+def _keep_record(handle_id: str, locator: str, error: BaseException) -> SessionCleanupError:
+    """Report a failed creation whose runtime can still start, so that nothing is released yet.
+
+    Args:
+        handle_id: The provisional session handle, whose record stays in the state `creating`.
+        locator: The locator of the runtime.
+        error: The failure that ended the creation.
+
+    Returns:
+        The cleanup failure for the caller.
+    """
+    logger.warning(
+        "Creation of session %r failed with %s, but its runtime may still start; "
+        "its record is kept for cleanup_session()",
+        handle_id,
+        type(error).__name__,
+    )
+    cause = (
+        error if isinstance(error, Exception) else SessionSetupError("The creation was cancelled")
+    )
+    return SessionCleanupError(handle_id, [CleanupFailure("runtime", "runtime", locator, cause)])
 
 
 async def _prepare_mounts(
@@ -572,7 +599,7 @@ async def create_session(
     # gives it a grace to end, and then leaves the record for `cleanup_session()`.
     except (Exception, asyncio.CancelledError) as exc:
         release = partial(_release_attempt, runtime, handle_id) if runtime_attempted else None
-        cleanup_error = await settled(_roll_back(lifecycle, handle_id, exc, release))
+        cleanup_error = await settled(_roll_back(lifecycle, runtime, handle_id, exc, release))
         if isinstance(exc, asyncio.CancelledError):
             raise
         msg = f"Failed to create {session_type} session {runtime.locator!r}: {exc}"

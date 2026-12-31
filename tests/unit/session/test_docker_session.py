@@ -246,13 +246,13 @@ async def test_create_records_first(
 async def test_create_failure_closes_client(mock_from_env: MagicMock) -> None:
     """A client is closed, and the provisional record rolled back, if no container starts."""
     client = MagicMock()
-    client.containers.run.side_effect = RuntimeError("container run failed")
+    client.containers.run.side_effect = docker.errors.APIError("container run failed")
     client.containers.get.side_effect = docker.errors.NotFound("gone")
     mock_from_env.return_value = client
     registry = SessionRegistry()
 
     with pytest.raises(
-        SessionSetupError, match=r"Failed to create docker session '.*': container run failed$"
+        SessionSetupError, match=r"Failed to create docker session '.*': .*container run failed$"
     ):
         await DockerSession.create(MagicMock(spec=Transport), registry, image="alpine:3.20")
 
@@ -675,7 +675,7 @@ async def test_create_mount_failure(mounted_docker) -> None:
 async def test_create_container_failure(mounted_docker) -> None:
     """A failed container run releases the mounts the attempt acquired."""
     client, registry = mounted_docker
-    client.containers.run.side_effect = RuntimeError("container run failed")
+    client.containers.run.side_effect = docker.errors.APIError("container run failed")
 
     with pytest.raises(SessionSetupError, match="Failed to create docker session"):
         await _create_mounted(registry)

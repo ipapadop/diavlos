@@ -1505,6 +1505,16 @@ def test_push_and_pull_name_the_source_first(file: cli.RegistryFile, session: Ma
     session.sync_remote_to_local.assert_awaited_once_with("/there", "here")
 
 
+def test_create_screen_takes_no_session_root_parent(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Screen can't keep its files elsewhere, so the option is refused before anything runs."""
+    with pytest.raises(SystemExit):
+        _run(file, "create", "screen", "work", "/w", "--session-root-parent", "/data")
+
+    assert "unrecognized arguments: --session-root-parent /data" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("value", ["", "http", ":80", "80:", "1:2:3", "0", "80:65536"])
 def test_create_refuses_a_malformed_forward(
     file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], value: str
