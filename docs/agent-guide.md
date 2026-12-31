@@ -126,7 +126,9 @@ prompt that waits for an answer.
 
 The input of a command is empty, so a program that asks for input does not wait. It fails, or
 continues with an empty answer and can still exit with 0. Read its output. To answer it, use an
-option of the program, or pipe the answers into it:
+option of the program, or pipe the answers into it inside the command. Do not pipe input into
+`diavlos-cli exec` itself; it does not forward it. Use `push` for a local input file. See
+[The command of exec and start](cli.md#the-command-of-exec-and-start):
 
 ```shell
 diavlos-cli exec --timeout 30 HANDLE 'echo /usr/local | ./configure.sh'

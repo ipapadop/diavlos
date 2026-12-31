@@ -10,6 +10,7 @@ exports, and does the three things the library leaves to its caller:
 """
 
 import argparse
+import array
 import asyncio
 import contextlib
 import fcntl
@@ -19,9 +20,11 @@ import logging
 import os
 import select
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 from collections.abc import (
     AsyncGenerator,
@@ -2473,6 +2476,55 @@ def discard_closed_output() -> bool:
     return True
 
 
+def check_exec_input() -> None:
+    """Refuse available redirected input without reading or waiting for it.
+
+    An empty, open pipe may be inherited from the caller. Warn rather than wait for the writer
+    to close it, since that can deadlock a caller that waits for this command to end.
+
+    Raises:
+        ValueError: If redirected standard input already contains bytes.
+    """
+    try:
+        if sys.stdin is None or sys.stdin.closed or sys.stdin.isatty():
+            return
+        descriptor = sys.stdin.fileno()
+        info = os.fstat(descriptor)
+    except (OSError, ValueError):
+        return  # No input file (including a closed or test-captured input).
+
+    if stat.S_ISREG(info.st_mode):
+        available = info.st_size - os.lseek(descriptor, 0, os.SEEK_CUR)
+    elif stat.S_ISFIFO(info.st_mode) or stat.S_ISSOCK(info.st_mode):
+        poll = select.poll()
+        poll.register(descriptor, select.POLLIN)
+        events = poll.poll(0)
+        count = array.array("i", [0])
+        try:
+            fcntl.ioctl(descriptor, termios.FIONREAD, count)
+        except OSError:
+            available = None
+        else:
+            available = count[0]
+        if available is None or (
+            not available and not any(mask & select.POLLHUP for _, mask in events)
+        ):
+            print(
+                "diavlos-cli: warning: exec ignores standard input; use push to send a file "
+                "or pipe input inside the command",
+                file=sys.stderr,
+            )
+    else:
+        return
+
+    if available is not None and available > 0:
+        message = (
+            "exec does not forward standard input; command was not started. "
+            "Use push to send a file or pipe input inside the command"
+        )
+        raise ValueError(message)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command.
 
@@ -2485,6 +2537,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
     try:
+        if args.run is execute:
+            check_exec_input()
         file = RegistryFile(args.registry)
         if getattr(args, "handle", None) is not None:
             args.handle = resolve_handle(file.read(), args.handle)
