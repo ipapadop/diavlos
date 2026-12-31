@@ -197,7 +197,7 @@ async def test_find_process_sessions_reads_the_window_shells(mock_transport: Mag
 
     assert sessions == [4242, 5151]
     command = mock_transport.run.call_args.args[0]
-    assert "/tmp/diavlos-session-test-handle/screen/*.sock" in command
+    assert "/tmp/diavlos-session-test-handle/screen/*; do" in command
     assert "pgrep" in command
     assert "-P" in command
 

@@ -173,7 +173,7 @@ async def test_create_dtach_session(mock_run: MagicMock, mock_registry_class: Ma
         mock_registry_class: Mock for the SessionRegistry class.
     """
     registry = SessionRegistry()
-    mock_run.side_effect = [MagicMock(stdout=""), MagicMock(stdout=""), MagicMock(stdout="")]
+    mock_run.side_effect = [MagicMock(stdout="") for _ in range(4)]
 
     transport = SSHTransport("user@host", multiplex=False)
     factory = SessionFactory()
@@ -185,7 +185,7 @@ async def test_create_dtach_session(mock_run: MagicMock, mock_registry_class: Ma
     assert session.fifo_path == f"/tmp/diavlos-session-{session.handle_id}/dtach/fifo"
     assert session.workspace == "/home/user/ws"
 
-    assert mock_run.call_count == 3
+    assert mock_run.call_count == 4
     assert registry.get_session(session.handle_id)["state"] == "active"
 
 
@@ -374,8 +374,9 @@ async def test_terminate_unbuildable_session() -> None:
     await diavlos.terminate_session("h")
 
     assert diavlos.registry.get_session("h") is None
-    lookup, kill = transport.commands
+    lookup, jobs, kill = transport.commands
     assert "list-panes" in lookup
+    assert "/tmp/diavlos-session-h/jobs/*" in jobs
     assert kill == TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")
 
 

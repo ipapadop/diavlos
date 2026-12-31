@@ -424,6 +424,11 @@ class _StubRuntime:
     async def process_sessions(self, data: dict[str, Any], transport: Transport) -> list[int]:
         return []
 
+    async def left_process_sessions(
+        self, data: dict[str, Any], transport: Transport, known: list[int]
+    ) -> list[int]:
+        return []
+
     async def release(
         self,
         transport: Transport,

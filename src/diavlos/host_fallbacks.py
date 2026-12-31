@@ -121,13 +121,22 @@ my $start = start($$); defined $start or die "diavlos: macOS did not report a pr
 print boot(), " $start\n";
 """
 
+# 1, 49 is kern.procargs2. Its result has the program, the arguments, and the environment, each
+# ending with a zero byte. macOS leaves out the environment of the programs that it includes.
 _STILL_RUNNING = r"""
-my ($boot, $seen, @ids) = @ARGV; exit 0 if boot() ne $boot;
+sub marked {
+  my ($pid, $mark) = @_; return 0 if $mark eq "";
+  my ($mib, $text, $size) = (pack("i3", 1, 49, $pid), "\0" x 1048576, pack("Q", 1048576));
+  return 0 if syscall(202, $mib, 3, $text, $size, 0, 0) != 0;
+  return scalar grep { /$mark/ } split(/\0/, substr($text, 0, unpack("Q", $size)));
+}
+my ($boot, $seen, $mark, @ids) = @ARGV; exit 0 if boot() ne $boot;
 my @found = processes("-ax");
 for my $id (@ids) {
-  my @members = grep { sid($_->[0]) == $id } @found or next;
+  my @members = grep { $_->[3] !~ /^Z/ && sid($_->[0]) == $id } @found or next;
   my %starts = map { $_->[0] => start($_->[0]) } @members;
   my $same = grep { defined && $_ <= $seen } values %starts;
+  $same ||= grep { marked($_, $mark) && sid($_) == $id } keys %starts;
   # The kernel tells the start of another user's process only to root.
   !$same && grep { !defined $starts{$_} && sid($_) == $id } keys %starts
     and die "diavlos: can't tell whether session $id is the recorded one\n";
@@ -357,7 +366,9 @@ def seen_now_command(*, with_proc: str) -> str:
     return proc_or(with_proc, _perl(_PROCESSES + _SEEN_NOW))
 
 
-def still_running_command(boot_id: str, seen_at: int, session_ids: str, *, with_proc: str) -> str:
+def still_running_command(
+    boot_id: str, seen_at: int, session_ids: str, *, mark: str = "", with_proc: str
+) -> str:
     """Render printing `same` or `other`, and the ID, for each session that has a process.
 
     Args:
@@ -365,13 +376,16 @@ def still_running_command(boot_id: str, seen_at: int, session_ids: str, *, with_
         seen_at: The start from `seen_now_command` at which they were seen. A session is the same
             one if a process in it started no later.
         session_ids: The session IDs, separated by spaces.
+        mark: An extended regular expression. A session is the same one, too, if it matches a
+            variable in the environment of a process in it. Empty for none.
         with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
         The shell command, which prints nothing after another boot. It fails if only processes of
         other users could tell whether a session is the same one.
     """
-    program = _perl(_PROCESSES + _STILL_RUNNING, shlex.quote(boot_id), str(seen_at), session_ids)
+    seen = (shlex.quote(boot_id), str(seen_at), shlex.quote(mark))
+    program = _perl(_PROCESSES + _STILL_RUNNING, *seen, session_ids)
     return proc_or(with_proc, program)
 
 

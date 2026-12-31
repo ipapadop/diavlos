@@ -437,6 +437,34 @@ def list_command(parent: PurePosixPath) -> str:
     )
 
 
+def sessions_command(parent: PurePosixPath) -> str:
+    """Render the command that prints the POSIX sessions in which the jobs of a directory run.
+
+    It prints `session <ID>` for each job that runs, and `unknown <job>` for one whose files don't
+    tell its process. The ID is that of the terminal in which the shell started the job.
+
+    Args:
+        parent: The directory that holds the directory of each job.
+
+    Returns:
+        The shell command, which fails if a process can't be inspected.
+    """
+    return posix_command(
+        f"for job_dir in {shlex.quote(str(parent))}/*; do\n"
+        '  [ -e "$job_dir" ] || continue\n'
+        f'  if {_JOB_IS_ABSENT}; then echo unknown "${{job_dir##*/}}"; continue; fi\n'
+        '  [ -s "$job_dir/pid" ] || continue\n'
+        f'  ( {{ read -r job_stat; read -r job_boot; }} <"$job_dir/pid"\n'
+        "  set -f; set -- ${job_stat##*) }\n"
+        '  case "${job_boot:+${job_stat%% *},$4,${20}}" in\n'
+        '    ""|,*|*,,*|*,|*[!0-9,]*) echo unknown "${job_dir##*/}"; exit 0 ;;\n'
+        "  esac\n"
+        f"{_MATCH_PROCESS}"
+        '  [ "$job_state" != alive ] || echo session "$job_session" ) || exit 1\n'
+        "done"
+    )
+
+
 def _owned_directory(paths: JobPaths) -> str:
     """Render shell that sets `job_dir`, or prints `ABSENT` and exits if it can't be used.
 
