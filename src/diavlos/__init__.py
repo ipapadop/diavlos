@@ -2,7 +2,7 @@
 """Diavlos manages local and remote shell-like sessions."""
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .command import Command, CommandResult
 from .container_options import ContainerOptions
@@ -121,7 +121,7 @@ __all__: list[str] = [
 
 if not TYPE_CHECKING:
     # Hidden from checkers, for which it would make every name exist.
-    def __getattr__(name: str) -> Any:
+    def __getattr__(name: str) -> object:
         """Import `DockerSession` on first use, so importing Diavlos skips the Docker SDK.
 
         Args:
@@ -134,7 +134,7 @@ if not TYPE_CHECKING:
             AttributeError: For any other name.
         """
         if name == "DockerSession":
-            from .session.docker_session import DockerSession  # noqa: PLC0415
+            from .session.docker_session import DockerSession
 
             return DockerSession
         msg = f"module {__name__!r} has no attribute {name!r}"

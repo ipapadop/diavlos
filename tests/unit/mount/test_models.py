@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+import diavlos
 from diavlos.exceptions import MountConfigurationError
 from diavlos.mount import MountAccess, MountHealth, MountSpec, ResolvedMount, SSHFSConfig
 from diavlos.registry.resources import ResourceState
@@ -251,8 +252,6 @@ def test_enum_values() -> None:
 
 def test_public_exports() -> None:
     """Catch public mount models that cannot be imported from Diavlos's API."""
-    import diavlos
-
     assert diavlos.MountSpec is MountSpec
     assert diavlos.SSHFSConfig is SSHFSConfig
     assert diavlos.MountAccess is MountAccess
@@ -261,8 +260,6 @@ def test_public_exports() -> None:
 
 def test_internal_types_are_not_exported() -> None:
     """Catch mount types only the package itself uses leaking into the public API."""
-    import diavlos
-
     assert "MountHealth" not in diavlos.__all__
 
 

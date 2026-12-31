@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The transport that runs commands on a remote host over SSH."""
+
 import asyncio
 import logging
 import os
@@ -67,7 +69,7 @@ def control_directory() -> Path | None:
         longest = len(os.fsencode(Path(base, control_directory_name()))) + _SOCKET_NAME_LENGTH
         if longest > _MAX_SOCKET_PATH:
             # As on macOS. The checks below make a shared parent safe.
-            base = "/tmp"
+            base = "/tmp"  # noqa: S108
     directory = Path(os.path.normpath(base)) / control_directory_name()
     return directory if make_private(directory) else None
 
@@ -290,7 +292,7 @@ class SSHTransport(Transport):
     _ALIVE_COUNT: ClassVar[int] = 3
     """Unanswered requests, one for each interval, after which ssh ends a connection."""
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         host: str,
         *,

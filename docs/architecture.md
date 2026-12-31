@@ -397,7 +397,7 @@ forwarding through the control socket. One command cannot do both, because the o
 the configured forwardings also clears those on the command line.
 
 Each `ssh` command that manages a tunnel has a time limit, because it runs while the lock of the
-session is held. The CLI also holds the lock of its registry then.
+session is held. The CLI also keeps other commands from the session then.
 
 ### Forwards that cannot be restored
 
@@ -558,11 +558,18 @@ follows these rules:
 
 - It keeps its registry in a `FileSessionRegistry`.
 - It reaches each session through a `Diavlos` object for the host of that session.
-- A command that changes the file holds a lock of the CLI from the load to the last save, so that a
-  second command waits and does not fail with a conflict. `exec`, `attach`, the copies, and the
-  commands for jobs release the lock before they run.
-- If another process holds the lock, the program tries again until it gets the lock, so that an
-  interrupt ends the wait.
+- A command that changes a session holds the lock of that session from the load to the last save, so
+  that no other command changes the session halfway through. `exec`, `attach`, the copies, and the
+  commands for jobs release the lock before they run. A command never holds a lock that a command on
+  another session needs while it contacts a host.
+- If another command holds the lock of the session, the program fails at once.
+- `create` locks the session before it records it, because `reconcile --incomplete` cannot tell the
+  record from one that a crash left.
+- Commands share the lock on the whole file, which `diavlos-cli` 0.1.0 takes alone. If another
+  program holds that lock, the program tries again until it gets the lock, so that an interrupt ends
+  the wait.
+- `--timeout` counts from the start of the command. When it elapses, the program cancels what it
+  waits for and lets it end, so that a lock is released only after the work under it has stopped.
 - Each command runs in an `asyncio.run()` of its own.
 
 See [Command line](cli.md).

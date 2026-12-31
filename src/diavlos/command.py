@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Shell commands, their scope, and their results."""
+
 import posixpath
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -8,6 +10,9 @@ from diavlos.exceptions import SessionExecutionError
 
 PARTIAL_OUTPUT_BYTES = 64 * 1024
 """Longest end of each output stream that a timed-out command reports."""
+
+_UTF8_LEAD_MASK = 0xC0
+_UTF8_CONTINUATION = 0x80
 
 
 def validate_command_scope(cwd: str | None, env: Mapping[str, str] | None) -> None:
@@ -42,7 +47,9 @@ def partial_text(output: bytes | bytearray) -> str:
     start = 0
     if len(output) >= PARTIAL_OUTPUT_BYTES:
         output = output[-PARTIAL_OUTPUT_BYTES:]
-        while start < min(3, len(output)) and output[start] & 0xC0 == 0x80:
+        while start < min(3, len(output)) and (
+            output[start] & _UTF8_LEAD_MASK == _UTF8_CONTINUATION
+        ):
             start += 1
     return output[start:].decode(errors="replace")
 

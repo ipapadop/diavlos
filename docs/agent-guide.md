@@ -20,7 +20,8 @@ agents](agent-quick-reference.md).
   therefore block each other, and change each other's directory and environment.
 - **End only the sessions that you created.** The registry file can also list sessions of the user
   or of other agents. `terminate` kills their processes.
-- **Set a timeout for each command.** Without one, `exec` waits until the command ends.
+- **Set a timeout for each command.** Without one, `exec` waits until the command ends. The timeout
+  includes the time to reach the host.
 - **Answer prompts in advance.** A command has an empty input, so pass options such as `--yes`, or
   pipe the answers into it. Do not run a program that asks for a password. See
   [Programs that ask for input](#programs-that-ask-for-input).
@@ -86,6 +87,8 @@ of `diavlos-cli` exits with 1 or 2, as a command can too, so check stderr to tel
 | 0 | | The command succeeded | Continue |
 | Not 0 | No line that starts with `diavlos-cli` | The command failed | Read its output |
 | 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs) |
+| 1 | `diavlos-cli: The session did not answer within ...` | The timeout elapsed before the command started, so it did not run | Run it again, with a longer timeout |
+| 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session is gone, and its record was released | Create a new session |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |

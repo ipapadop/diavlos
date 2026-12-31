@@ -55,7 +55,7 @@ class FifoShellRuntime(Runtime):
     executable = "sh"
     tail_executable = "tail"
     _stop_polls = 50
-    _send_seconds = 5
+    send_seconds = 5
     """Seconds that a write to the FIFO can take before it fails."""
 
     def __init__(
@@ -111,8 +111,8 @@ class FifoShellRuntime(Runtime):
 
     async def acquire(
         self,
-        handle_id: str,  # noqa: ARG002
-        mounts: Sequence[ResolvedMount],  # noqa: ARG002
+        handle_id: str,
+        mounts: Sequence[ResolvedMount],
     ) -> str:
         """Create the FIFO in the session root, then start the shell.
 
@@ -177,7 +177,7 @@ class FifoShellRuntime(Runtime):
         connection: Transport,
         locator: str,
         *,
-        stop_timeout: int | None = None,  # noqa: ARG003
+        stop_timeout: int | None = None,
     ) -> None:
         """Stop the `tail` process of one FIFO, and wait until it has exited.
 
@@ -333,7 +333,7 @@ class FifoShellSession(SpooledSession):
     async def capture_output(
         self,
         *,
-        lines: int = SpooledSession.DEFAULT_CAPTURE_LINES,  # noqa: ARG002
+        lines: int = SpooledSession.DEFAULT_CAPTURE_LINES,
     ) -> str:
         """Refuse, because the shell keeps no output.
 
@@ -365,14 +365,14 @@ class FifoShellSession(SpooledSession):
             line: The shell line to send.
 
         Raises:
-            TransportError: If the line can't be written in `_send_seconds`.
+            TransportError: If the line can't be written in `send_seconds`.
         """
         runtime = FifoShellRuntime
         fifo = shlex.quote(str(runtime.fifo_path(self.handle_id)))
         write = shlex.quote(f"printf '%s\\n' {shlex.quote(line)} >> {fifo}")
         await self.transport.run(
             f"{timeout_fallback(runtime.timeout_executable)}"
-            f"{shlex.quote(runtime.timeout_executable)} {runtime._send_seconds} "
+            f"{shlex.quote(runtime.timeout_executable)} {runtime.send_seconds} "
             f"{shlex.quote(runtime.executable)} -c {write}"
         )
 

@@ -32,7 +32,7 @@ def test_released_keeps_locator() -> None:
         (ResourceState.RELEASED, False),
     ],
 )
-def test_needs_release(state: ResourceState, expected: bool) -> None:  # noqa: FBT001
+def test_needs_release(*, state: ResourceState, expected: bool) -> None:
     """Cleanup must touch a resource that may exist, and only such a resource."""
     assert OwnedResource("locator", state).needs_release is expected
 

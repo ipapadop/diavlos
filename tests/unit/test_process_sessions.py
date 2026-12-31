@@ -205,11 +205,12 @@ async def test_first_save_marks_processes(*, from_record: bool) -> None:
     assert record is not None
     session = await TmuxSession.from_registry_data(_TMUX_DATA, _seeing_transport(), registry)
 
+    if from_record:
+        call = TmuxSession.cleanup_record("h", record, _seeing_transport(), registry)
+    else:
+        call = session.terminate()
     with pytest.raises(SessionCleanupError):
-        if from_record:
-            await TmuxSession.cleanup_record("h", record, _seeing_transport(), registry)
-        else:
-            await session.terminate()
+        await call
 
     assert saves == ["active", "cleanup_pending"]
     left = registry.get_session("h")

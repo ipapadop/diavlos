@@ -138,7 +138,7 @@ class FileSessionRegistry(SessionRegistry):
         return {**kept, "user_data": changed["user_data"]}
 
     def _check_unchanged(
-        self, handle_id: str, stored: Any, *, managed: bool, user_data: bool
+        self, handle_id: str, stored: object, *, managed: bool, user_data: bool
     ) -> None:
         """Refuse a change to a part of a record that another process changed, added, or removed.
 

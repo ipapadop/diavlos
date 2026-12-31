@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The exceptions that Diavlos raises."""
+
 from dataclasses import dataclass
 
 from diavlos.manifest import SyncMapping

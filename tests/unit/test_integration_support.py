@@ -215,7 +215,7 @@ def test_gateway_probe_accepts(
     _gateway_probe(monkeypatch, "172.17.0.1")
 
 
-@pytest.mark.parametrize("listener", ["127.0.0.1", "0.0.0.0"])  # noqa: S104
+@pytest.mark.parametrize("listener", ["127.0.0.1", "0.0.0.0"])
 def test_gateway_probe_skips(monkeypatch: pytest.MonkeyPatch, listener: str) -> None:
     """Gateway ports probe skips when sshd listens elsewhere."""
     with pytest.raises(pytest.skip.Exception, match="GatewayPorts clientspecified"):

@@ -74,9 +74,15 @@ All notable changes to this project are documented in this file. The format is b
   because it does not name its first pane. To go on with it, run
   `tmux set-option -t =NAME: @diavlos-pane "$(tmux display-message -p -t =NAME: '#{pane_id}')"` on its
   host while its original pane is active.
+- A `diavlos-cli` command that needs a session that another command uses now fails at once, instead of
+  waiting. See [Commands at the same time](docs/cli.md#commands-at-the-same-time).
+- `--timeout` of `diavlos-cli exec`, `wait`, and `interrupt` now limits the whole call, with the time to
+  reach the host. See [Time limits](docs/cli.md#time-limits).
 
 ### Fixed
 
+- A host that does not answer, or a slow image pull, no longer blocks `diavlos-cli` commands on
+  other sessions. Before, every command waited for it.
 - `exec_cmd()`, `run_cmd()`, and `start_job()` in a tmux session no longer run text that a user has
   typed without Enter. They delete it. Before, `exec_cmd()` could run that text in place of the
   command and return its exit code. It now raises `SessionExecutionError` if the command did not run.

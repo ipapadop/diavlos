@@ -125,7 +125,7 @@ class Diavlos:
         stop_timeout: int = ...,
         options: ContainerOptions | None = ...,
         session_root_parent: str | None = ...,
-        user_data: Any = ...,
+        user_data: object = ...,
     ) -> "session_package.DockerSession": ...
 
     @overload
@@ -141,7 +141,7 @@ class Diavlos:
         forwards: Sequence[ForwardSpec] = ...,
         reverse_forwards: Sequence[ReverseForwardSpec] = ...,
         session_root_parent: str | None = ...,
-        user_data: Any = ...,
+        user_data: object = ...,
     ) -> TmuxSession: ...
 
     @overload
@@ -159,7 +159,7 @@ class Diavlos:
         reverse_forwards: Sequence[ReverseForwardSpec] = ...,
         stop_timeout: int = ...,
         session_root_parent: str | None = ...,
-        user_data: Any = ...,
+        user_data: object = ...,
     ) -> DtachSession: ...
 
     @overload

@@ -114,7 +114,7 @@ class SessionRegistry:
         handle_id: str,
         session_data: dict[str, Any],
         session_type: str,
-        user_data: Any = _UNSET,
+        user_data: object = _UNSET,
         *,
         state: SessionRecordState = SessionRecordState.ACTIVE,
     ) -> None:
@@ -179,7 +179,7 @@ class SessionRegistry:
         """
         return self._resource_locks.setdefault(handle_id, ResourceLock())
 
-    def get_user_data(self, handle_id: str) -> Any:
+    def get_user_data(self, handle_id: str) -> Any:  # noqa: ANN401 - only the caller knows the type
         """Retrieve the caller data associated with a session.
 
         Args:
@@ -193,7 +193,7 @@ class SessionRegistry:
         """
         return self.data["sessions"][handle_id]["user_data"]
 
-    def set_user_data(self, handle_id: str, user_data: Any) -> None:
+    def set_user_data(self, handle_id: str, user_data: object) -> None:
         """Replace the caller data associated with a session.
 
         Args:

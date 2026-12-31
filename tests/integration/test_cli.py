@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import json
+import os
+import shlex
+import shutil
+import time
 from pathlib import Path
 
 import pytest
 
-from diavlos import cli
+from diavlos import FileSessionRegistry, cli
 from diavlos.transport import LocalTransport
+from tests.unit.fakes import tmux_data
 
 from . import support
 
@@ -61,3 +66,51 @@ async def test_job_outlives_command(
     assert await run("remove-job", handle, job) == (0, "", "")
     assert await run("wait", handle, job) == (1, "", f"diavlos-cli: No job has the ID '{job}'\n")
     assert await run("terminate", handle) == (0, "", "")
+
+
+async def test_a_stalled_host_delays_only_its_own_sessions(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: LocalTransport,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host accepts the connection of `ssh`, but never answers."""
+    ssh = shutil.which("ssh")
+    if ssh is None:
+        pytest.skip("ssh integration unavailable: ssh executable not found")
+    file = tmp_path / "sessions.json"
+    name = support.tmux_names(request, local_tmux_transport)[0]
+    near = (await support.run_cli(file, "create", "tmux", name, str(tmp_path)))[1].strip()
+
+    connected = asyncio.Event()
+
+    async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        connected.set()
+        while await reader.read(1024):
+            pass
+        writer.close()
+
+    async with await asyncio.start_server(accept, "127.0.0.1", 0) as server:
+        # A host cannot name a port, so the `ssh` that the command finds first adds it.
+        wrapper = tmp_path / "bin" / "ssh"
+        wrapper.parent.mkdir()
+        port = server.sockets[0].getsockname()[1]
+        wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(ssh)} -F /dev/null -p {port} "$@"\n')
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{wrapper.parent}:{os.environ['PATH']}")
+        data = tmux_data("far", runtime={"session_name": "diavlos-far", "state": "owned"})
+        FileSessionRegistry(file).set_session("far", {**data, "host": "nobody@127.0.0.1"}, "tmux")
+
+        started = time.monotonic()
+        stalled = asyncio.create_task(support.run_cli(file, "exec", "--timeout", "6", "far", ":"))
+        await asyncio.wait_for(connected.wait(), 5)
+
+        assert await support.run_cli(file, "exec", near, "echo hi") == (0, "hi\n", "")
+        assert (await support.run_cli(file, "terminate", "far"))[0] == cli.FAILURE
+        assert await support.run_cli(file, "terminate", near) == (0, "", "")
+        assert not stalled.done()
+
+        status, _, error = await stalled
+        assert (status, "the command was not started" in error) == (cli.FAILURE, True)
+        # `ssh` itself gives up only after `CONNECT_TIMEOUT_SECONDS`.
+        assert time.monotonic() - started < cli.CONNECT_TIMEOUT_SECONDS

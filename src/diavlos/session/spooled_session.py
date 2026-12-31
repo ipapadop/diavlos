@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The base class of sessions whose shell reads its commands from spooled files."""
+
 import logging
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable, Mapping

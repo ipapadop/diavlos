@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""A session in a dtach process."""
+
 import logging
 import shlex
 from collections.abc import Sequence
