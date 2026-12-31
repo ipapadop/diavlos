@@ -108,6 +108,8 @@ class DtachStartCommand(Command):
         executable: The dtach program, taken from `DtachRuntime` when not given.
         ended: The file to make when the shell ends, or `None` for none. The shell then runs in a
             subshell that outlives it.
+        workspace: The directory to enter before dtach starts, or `None` to start it where the
+            command runs. The command fails if the directory can't be entered.
     """
 
     socket: str
@@ -116,6 +118,7 @@ class DtachStartCommand(Command):
     log: str | None = None
     executable: str = field(default_factory=lambda: DtachRuntime.executable)
     ended: str | None = None
+    workspace: str | None = None
 
     def render(self) -> str:
         """Render the dtach command, with the FIFO piped into the shell.
@@ -137,7 +140,12 @@ class DtachStartCommand(Command):
             inner_command = f"{_OUTLIVE_SHELL}; {inner_command}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
-        return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
+        start = shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
+        if self.workspace is None:
+            return start
+        # `cd -- -` enters the previous directory, not the one named `-`.
+        path = "./-" if self.workspace == "-" else self.workspace
+        return f"cd -- {shlex.quote(path)} && {start}"
 
 
 STOP_TIMEOUT_SECONDS = 2
@@ -180,6 +188,7 @@ class DtachRuntime(Runtime):
         keep_log: bool = False,
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
         session_root_parent: str | None = None,
+        enter_workspace: bool = False,
     ) -> None:
         """Initialize the dtach runtime for one session.
 
@@ -195,6 +204,8 @@ class DtachRuntime(Runtime):
                 sent `SIGKILL`, recorded so that every later release uses them.
             session_root_parent: The directory that will hold the session root, or `None` for
                 `/tmp`.
+            enter_workspace: `True` if the shell starts in `workspace`; `False` otherwise. It isn't
+                recorded, because only the creation needs it.
 
         Raises:
             ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more, or
@@ -213,6 +224,7 @@ class DtachRuntime(Runtime):
         self.shell = shell
         self.host = host
         self.keep_log = keep_log
+        self.enter_workspace = enter_workspace
         self._handle_id: str | None = None
 
     @classmethod
@@ -338,7 +350,13 @@ class DtachRuntime(Runtime):
         await self.transport.run(setup_command)
         await self.transport.run(
             DtachStartCommand(
-                paths.socket, paths.fifo, self.shell, paths.log, self.executable, paths.ended
+                paths.socket,
+                paths.fifo,
+                self.shell,
+                paths.log,
+                self.executable,
+                paths.ended,
+                self.workspace if self.enter_workspace else None,
             )
         )
         return paths.socket

@@ -2,8 +2,12 @@
 """The exceptions that Diavlos raises."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 from diavlos.manifest import SyncMapping
+
+SetupStep = Literal["preflight", "session_root", "mounts", "runtime", "forwards"]
+"""The step of a session creation that failed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +142,14 @@ class SessionHostError(DiavlosError):
 
 
 class SessionSetupError(DiavlosError):
-    """Raised when a session fails to initialize or connect."""
+    """Raised when a session fails to initialize or connect.
+
+    Attributes:
+        handle_id: The handle of the session being created, or `None` if there is none.
+        cleanup_error: The failure of the rollback, or `None`.
+        failed_step: The step of the creation that failed, or `None` if it is none of them or
+            the error isn't from a creation.
+    """
 
     def __init__(
         self,
@@ -146,6 +157,7 @@ class SessionSetupError(DiavlosError):
         *,
         handle_id: str | None = None,
         cleanup_error: SessionCleanupError | None = None,
+        failed_step: SetupStep | None = None,
     ) -> None:
         """Initialize a setup error with optional lifecycle recovery context.
 
@@ -153,10 +165,12 @@ class SessionSetupError(DiavlosError):
             message: The description of the setup failure.
             handle_id: The provisional session identifier available for cleanup.
             cleanup_error: The cleanup failure raised while rolling back setup.
+            failed_step: The step of the creation that failed.
         """
         super().__init__(message)
         self.handle_id = handle_id
         self.cleanup_error = cleanup_error
+        self.failed_step = failed_step
 
 
 class RegistryDataError(DiavlosError):

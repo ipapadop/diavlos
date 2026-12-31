@@ -13,6 +13,7 @@ from diavlos import Diavlos, JobStatus
 from diavlos.exceptions import (
     SessionCleanupError,
     SessionExecutionError,
+    SessionSetupError,
     SessionTimeoutError,
     TransportError,
 )
@@ -208,6 +209,41 @@ async def test_exec_cmd(
     await session.terminate()
     with pytest.raises(TransportError):
         await transport.run(f"test -e {shlex.quote(str(session_root_path(session.handle_id)))}")
+
+
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_enter_workspace(
+    request: pytest.FixtureRequest, transport_fixture: str, isolated_registry: SessionRegistry
+) -> None:
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    workspace = await _workspace(request, transport)
+
+    session = await _create(request, transport, isolated_registry, workspace, enter_workspace=True)
+
+    assert (await session.exec_cmd("pwd", timeout=10)).stdout == f"{workspace}\n"
+    # Only the dtach process matches, not a shell that ran `cd` in front of it.
+    await _dtach_pid(transport, session.socket_path)
+    await session.terminate()
+    assert isolated_registry.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_enter_missing_workspace(
+    request: pytest.FixtureRequest, transport_fixture: str, isolated_registry: SessionRegistry
+) -> None:
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    missing = f"/tmp/diavlos-integration-{uuid.uuid4().hex}"
+
+    with pytest.raises(SessionSetupError) as caught:
+        await _create(request, transport, isolated_registry, missing, enter_workspace=True)
+
+    assert caught.value.failed_step == "runtime"
+    assert caught.value.cleanup_error is None
+    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert caught.value.handle_id is not None
+    root = session_root_path(caught.value.handle_id)
+    with pytest.raises(TransportError):
+        await transport.run(f"test -e {shlex.quote(str(root))}")
 
 
 @pytest.mark.local

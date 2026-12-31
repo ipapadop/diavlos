@@ -27,6 +27,17 @@ def test_dtach_command_render() -> None:
     assert cmd.render() == f"dtach -n /tmp/sock /bin/bash -c {shlex.quote(inner)}"
 
 
+@pytest.mark.parametrize(
+    ("workspace", "enter"),
+    [("/a b", "cd -- '/a b'"), ("-x", "cd -- -x"), ("-", "cd -- ./-")],
+)
+def test_dtach_enters_the_workspace(workspace: str, enter: str) -> None:
+    """A workspace is one argument of `cd`, and `-` is a directory, not `$OLDPWD`."""
+    cmd = DtachStartCommand("/s", "/f", workspace=workspace)
+
+    assert cmd.render().startswith(f"{enter} && dtach -n /s ")
+
+
 def test_tmux_quotes_values() -> None:
     """A session name or workspace with shell metacharacters stays one argument."""
     cmd = TmuxNewSessionCommand(session_name="my session; rm -rf /", workspace="/ws dir", owner="h")

@@ -80,6 +80,13 @@ def test_setup_error_context() -> None:
     assert error.cleanup_error is cleanup_error
 
 
+def test_setup_error_pickles() -> None:
+    """The step that failed survives a process boundary."""
+    error = SessionSetupError("session setup failed", failed_step="mounts")
+
+    assert pickle.loads(pickle.dumps(error)).failed_step == "mounts"
+
+
 def test_cleanup_error_failures() -> None:
     """Catch cleanup failures that drop the handle or individual failures."""
     failures: list[CleanupFailure] = [CleanupFailure("mount", "sshfs", "/target", OSError())]

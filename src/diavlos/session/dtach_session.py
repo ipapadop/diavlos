@@ -177,6 +177,7 @@ class DtachSession(SpooledSession):
         reverse_forwards: Sequence[ReverseForwardSpec] = (),
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
         session_root_parent: str | None = None,
+        enter_workspace: bool = False,
     ) -> Self:
         """Create a new dtach session and initialize the remote environment.
 
@@ -187,8 +188,8 @@ class DtachSession(SpooledSession):
         Args:
             transport: The transport instance to use for session initialization.
             registry: The session registry instance for storing metadata.
-            workspace: The working directory recorded for the session. The shell doesn't start in
-                it.
+            workspace: The working directory recorded for the session. The shell starts in it
+                only if `enter_workspace` is `True`.
             shell: The shell the dtach process runs.
             host: The host string, such as `user@address`, or `None` for local.
             keep_log: If `True`, appends every line of the session's output to a log, enabling
@@ -206,6 +207,8 @@ class DtachSession(SpooledSession):
                 session root, or `None` for `/tmp`. It must exist, and other users must not be able
                 to replace what is in it. At most 37 bytes, because it is
                 part of the path of a socket.
+            enter_workspace: If `True`, the shell starts in `workspace`, and creation fails if the
+                directory can't be entered.
 
         Returns:
             A newly created and initialized `DtachSession` instance.
@@ -230,6 +233,7 @@ class DtachSession(SpooledSession):
             keep_log=keep_log,
             stop_timeout=stop_timeout,
             session_root_parent=session_root_parent,
+            enter_workspace=enter_workspace,
         )
         handle_id = await create_session(
             runtime,

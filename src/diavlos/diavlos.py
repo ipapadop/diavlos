@@ -162,6 +162,7 @@ class Diavlos:
         reverse_forwards: Sequence[ReverseForwardSpec] = ...,
         stop_timeout: int = ...,
         session_root_parent: str | None = ...,
+        enter_workspace: bool = ...,
         user_data: object = ...,
     ) -> DtachSession: ...
 
