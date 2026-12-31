@@ -1147,6 +1147,102 @@ def test_a_job_is_cancelled_and_removed(
     getattr(job, method).assert_awaited_once_with()
 
 
+def test_a_job_is_found_by_the_start_of_its_id(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    jobs = [_job(), _job(), _job()]
+    for job, job_id in zip(jobs, ("abcd1" * 6 + "ab", "abcd2" * 6 + "ab", "ef" * 16), strict=True):
+        job.id = job_id
+    session.list_jobs.return_value = jobs
+
+    assert _run(file, "cancel", "h", "abcd2") == 0
+    jobs[1].cancel.assert_awaited_once_with()
+
+    assert _run(file, "cancel", "h", "abcd") == cli.FAILURE
+    assert capsys.readouterr().err == (
+        f"diavlos-cli: Several jobs match 'abcd': {jobs[0].id}, {jobs[1].id}\n"
+    )
+    assert _run(file, "cancel", "h", "efe") == cli.FAILURE  # too short
+    assert _run(file, "cancel", "h", "0000") == cli.FAILURE
+    jobs[0].cancel.assert_not_awaited()
+    jobs[2].cancel.assert_not_awaited()
+
+
+def test_status_shows_the_jobs_and_forwards(
+    file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _add(file.read(), "h", host="box")
+    session.forwards = session.reverse_forwards = []
+    session.list_jobs.return_value = [_job()]
+    printed = (
+        "handle: h\nname: diavlos-h\ntype: tmux\nhost: box\nstatus: active\n"
+        f"JOB{' ' * 31}STATUS     COMMAND\n{'a' * 32}  running    make\n"
+    )
+
+    assert _run(file, "status", "h") == 0
+    assert capsys.readouterr().out == printed
+
+    assert _run(file, "status", "--json", "h") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["jobs"] == [{"id": "a" * 32, "status": "running", "command": "make"}]
+    assert report["forwards"] == []
+
+    assert _run(file, "status") == 0
+    assert capsys.readouterr().out == printed
+
+
+def test_status_of_all_sessions(
+    file: cli.RegistryFile,
+    session: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One session can't hide the others, and one with forwards isn't opened, or it restores."""
+    assert _run(file, "status") == 0
+    assert capsys.readouterr().out == ""
+    _add(file.read(), "ok")
+    _add(file.read(), "busy")
+    _add(file.read(), "forwards")
+    file.read().update_session_data("forwards", {"forwards": [{"any": 1}]})
+    monkeypatch.setattr(Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.ACTIVE))
+    session.forwards = session.reverse_forwards = []
+    session.list_jobs.return_value = []
+    opened = AsyncMock(
+        side_effect=[contextlib.nullcontext(session), cli.SessionStateError("busy now")]
+    )
+    monkeypatch.setattr(cli, "open_jobs", opened)
+
+    assert _run(file, "status", "--json") == 0
+
+    ok, busy, forwards = json.loads(capsys.readouterr().out)
+    assert (ok["jobs"], ok["status"]) == ([], "active")
+    assert busy == {"handle_id": "busy", "error": "busy now"}
+    assert (forwards["jobs"], forwards["forwards"], forwards["status"]) == (None, None, "active")
+    assert opened.await_count == 2
+
+    opened.side_effect = [contextlib.nullcontext(session), cli.SessionStateError("busy now")]
+    assert _run(file, "status") == 0
+    out = capsys.readouterr().out
+    assert "\n\nhandle: busy\nerror: busy now\n\n" in out
+    assert out.endswith("jobs and forwards: run diavlos-cli status forwards\n")
+
+
+def test_status_of_a_session_that_ended(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ended = MagicMock(spec=cli.EndedSession)
+    ended.list_jobs.return_value = [_job(JobStatus.FINISHED)]
+    opened = contextlib.nullcontext(ended)
+    monkeypatch.setattr(cli, "open_jobs", AsyncMock(return_value=opened))
+    _add(file.read(), "h")
+
+    assert _run(file, "status", "h") == 0
+
+    out = capsys.readouterr().out
+    assert "status: vanished\n" in out
+    assert f"{'a' * 32}  finished   make\n" in out
+
+
 @pytest.mark.parametrize("command", ["logs", "wait", "cancel", "remove-job"])
 def test_an_unknown_job_is_an_error(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str], command: str
@@ -1518,6 +1614,7 @@ def test_exec_failure_prints_partial_output(
         ["pull", "h", "/a", "b"],
         ["forward", "h", "80"],
         ["jobs", "h"],
+        ["status", "h"],
     ],
 )
 def test_an_ended_session_is_kept(

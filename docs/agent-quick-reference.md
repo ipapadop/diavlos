@@ -14,23 +14,25 @@ session, its handle, or the first 4 or more characters of the handle.
 - `diavlos-cli create tmux NAME WORKSPACE [--host HOST] [--label TEXT]` prints a handle. The shell
   starts in WORKSPACE, and keeps its directory and exported variables between calls. With `--host`,
   WORKSPACE is an absolute path on that host.
-- `diavlos-cli list [--json]` shows every session with its handle, status, and label.
+- `diavlos-cli status [--json] [HANDLE]` shows a session with its label, jobs, and forwards. Without
+  HANDLE, it shows all sessions. Start with it if you take over from another agent.
 - `diavlos-cli exec --timeout SECONDS HANDLE 'COMMAND LINE'` runs in that shell, prints the output
   when the command ends, and exits with its status. After a timeout, the command still runs and
   blocks the shell, so do not repeat it. Never run `exit`.
 - `diavlos-cli interrupt HANDLE` stops the running command, as Ctrl+C does, and keeps the shell.
   `diavlos-cli capture HANDLE` prints the terminal.
-- `diavlos-cli start HANDLE 'COMMAND LINE'` starts a background job and prints its ID. The shell
-  stays free. `diavlos-cli wait --timeout SECONDS HANDLE JOB` prints all output of the job and exits
+- `diavlos-cli start HANDLE 'COMMAND LINE'` starts a background job and prints its ID. The job starts
+  in the directory of the shell, with its variables. Diavlos keeps its stdout, stderr, and exit
+  status apart until `terminate`. The shell stays free. JOB is the ID, or its first 4 or more
+  characters. `diavlos-cli wait --timeout SECONDS HANDLE JOB` prints all output of the job and exits
   with its status. If the time elapses, it exits with 1, and you can call it again.
   `diavlos-cli logs HANDLE JOB` prints the output so far. `diavlos-cli cancel HANDLE JOB` ends it.
-  `diavlos-cli jobs HANDLE` lists the jobs with their IDs, also those of an earlier agent.
 - `diavlos-cli push HANDLE LOCAL REMOTE` and `diavlos-cli pull HANDLE REMOTE LOCAL` copy a file or
   directory. Use absolute paths in the session.
 - `diavlos-cli forward HANDLE REMOTE_PORT` prints a local port that reaches the port of the session.
   `diavlos-cli reverse-forward HANDLE LOCAL_PORT` prints the address in the session that reaches a
-  port of this machine. `diavlos-cli forwards HANDLE` lists both kinds. To close one early, give its
-  port on this machine to `remove-forward` or `remove-reverse-forward`.
+  port of this machine. To close one early, give its port on this machine to `remove-forward` or
+  `remove-reverse-forward`.
 - `diavlos-cli terminate HANDLE` ends the session, its jobs, and all its forwards. You need not close them
   first. It does not find a process that was started with `setsid`. End only the sessions that you
   created.

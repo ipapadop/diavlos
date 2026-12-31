@@ -69,6 +69,7 @@ REMOTE_TIMEOUT_SECONDS = 60
 PROBE_WORKERS = 8
 LOCK_POLL_SECONDS = 0.05
 MIN_PREFIX_LENGTH = 4
+JOB_ID_LENGTH = 32
 ANSWER_SECONDS = 5
 FAILURE = 1
 INTERRUPTED = 130
@@ -1018,15 +1019,23 @@ async def get_job(session: Session | EndedSession, job_id: str) -> Job:
 
     Args:
         session: The session of the job.
-        job_id: The ID of the job.
+        job_id: The ID of the job, or its first characters if no other job has the same.
 
     Returns:
         The job.
 
     Raises:
-        SessionStateError: If the session has no such job.
+        SessionStateError: If the session has no such job, or several.
     """
-    job = await session.get_job(job_id)
+    if MIN_PREFIX_LENGTH <= len(job_id) < JOB_ID_LENGTH:
+        matches = [job for job in await session.list_jobs() if job.id.startswith(job_id)]
+        if len(matches) > 1:
+            found = ", ".join(job.id for job in matches)
+            msg = f"Several jobs match {job_id!r}: {found}"
+            raise SessionStateError(msg)
+        job = matches[0] if matches else None
+    else:
+        job = await session.get_job(job_id)
     if job is None:
         msg = f"No job has the ID {job_id!r}"
         raise SessionStateError(msg)
@@ -1057,6 +1066,45 @@ def printable_lines(text: str) -> str:
     return "\n".join(map(printable, text.strip().splitlines()))
 
 
+async def job_rows(session: Session | EndedSession) -> list[dict[str, str]]:
+    """Return each job of a session with its status and command, oldest first.
+
+    Args:
+        session: The session.
+
+    Returns:
+        The rows, without the jobs that were removed after they were listed.
+    """
+    slots = asyncio.Semaphore(PROBE_WORKERS)
+
+    async def describe(job: Job) -> dict[str, str] | None:
+        """Return one row, or `None` if the job was removed after it was listed."""
+        async with slots:
+            try:
+                status = await job.status()
+            except SessionExecutionError:
+                if await session.get_job(job.id) is None:
+                    return None
+                raise
+        return {"id": job.id, "status": status, "command": job.command}
+
+    described = await asyncio.gather(*map(describe, await session.list_jobs()))
+    return [row for row in described if row is not None]
+
+
+def print_jobs(rows: list[dict[str, str]]) -> None:
+    """Print a table of jobs.
+
+    Args:
+        rows: The jobs.
+    """
+    layout = "{:<32}  {:<9}  {}"
+    print(layout.format("JOB", "STATUS", "COMMAND"))
+    for row in rows:
+        first, *rest = map(printable, row["command"].splitlines() or [""])
+        print(layout.format(row["id"], row["status"], f"{first} ..." if rest else first))
+
+
 async def list_jobs(file: RegistryFile, args: argparse.Namespace) -> int:
     """Print each job of a session with its status and command, oldest first.
 
@@ -1068,29 +1116,110 @@ async def list_jobs(file: RegistryFile, args: argparse.Namespace) -> int:
         The exit status.
     """
     with await open_jobs(file, args.handle) as session:
-        slots = asyncio.Semaphore(PROBE_WORKERS)
-
-        async def describe(job: Job) -> dict[str, str] | None:
-            """Return one row, or `None` if the job was removed after it was listed."""
-            async with slots:
-                try:
-                    status = await job.status()
-                except SessionExecutionError:
-                    if await session.get_job(job.id) is None:
-                        return None
-                    raise
-            return {"id": job.id, "status": status, "command": job.command}
-
-        described = await asyncio.gather(*map(describe, await session.list_jobs()))
-    rows = [row for row in described if row is not None]
+        rows = await job_rows(session)
     if args.json:
         print(json.dumps(rows, indent=2))
+    else:
+        print_jobs(rows)
+    return 0
+
+
+async def session_report(
+    file: RegistryFile, handle_id: str, *, restore: bool = True
+) -> dict[str, Any]:
+    """Return a session with its jobs and forwards.
+
+    Args:
+        file: The registry file.
+        handle_id: The handle of the session.
+        restore: If `False`, leaves out the jobs and forwards of a session that has mounts or
+            forwards, because opening it restores those that are down.
+
+    Returns:
+        The report. What was left out is `None`.
+    """
+    registry = file.read()
+    record = get_record(registry, handle_id)
+    _, label = session_details(record)
+    report: dict[str, Any] = {
+        "handle_id": handle_id,
+        "name": session_name(record),
+        "type": record["type"],
+        "host": record["data"]["host"],
+        "status": SessionStatus.ACTIVE,
+        "label": label,
+        "jobs": None,
+        "forwards": None,
+    }
+    if not restore and has_resources(record):
+        report["status"] = await connect_to(registry, handle_id).session_status(handle_id)
+        return report
+    with await open_jobs(file, handle_id) as session:
+        report["jobs"] = await job_rows(session)
+        if isinstance(session, EndedSession):
+            report["status"] = SessionStatus.VANISHED
+            report["forwards"] = []
+        else:
+            report["forwards"] = forward_rows(session)
+    return report
+
+
+def print_report(report: dict[str, Any]) -> None:
+    """Print a session with its jobs and forwards.
+
+    Args:
+        report: The report of `session_report()`.
+    """
+    for key in ("handle_id", "name", "type", "host", "status", "label"):
+        if report[key] is not None:
+            print(f"{key.removesuffix('_id')}: {printable(report[key])}")
+    if report["jobs"] is None:
+        print(f"jobs and forwards: run diavlos-cli status {report['handle_id']}")
+    if report["jobs"]:
+        print_jobs(report["jobs"])
+    if report["forwards"]:
+        print_forwards(report["forwards"])
+
+
+async def show_status(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print one session or all, with jobs and forwards, so that one call shows what runs.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+    """
+    if args.handle is not None:
+        report = await session_report(file, args.handle)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print_report(report)
         return 0
-    layout = "{:<32}  {:<9}  {}"
-    print(layout.format("JOB", "STATUS", "COMMAND"))
-    for row in rows:
-        first, *rest = map(printable, row["command"].splitlines() or [""])
-        print(layout.format(row["id"], row["status"], f"{first} ..." if rest else first))
+    slots = asyncio.Semaphore(PROBE_WORKERS)
+
+    async def describe(handle_id: str) -> dict[str, Any]:
+        """Return one report, or the error, so that one session can't hide the others."""
+        async with slots:
+            try:
+                return await session_report(file, handle_id, restore=False)
+            except Exception as exc:
+                return {"handle_id": handle_id, "error": str(exc).strip() or type(exc).__name__}
+
+    handle_ids = file.read().list_sessions(include_incomplete=True)
+    reports = await asyncio.gather(*map(describe, handle_ids))
+    if args.json:
+        print(json.dumps(reports, indent=2))
+        return 0
+    for number, report in enumerate(reports):
+        if number:
+            print()
+        if "error" in report:
+            print(f"handle: {report['handle_id']}\nerror: {printable_lines(report['error'])}")
+        else:
+            print_report(report)
     return 0
 
 
@@ -1273,6 +1402,52 @@ async def reverse_forward(file: RegistryFile, args: argparse.Namespace) -> int:
     return 0
 
 
+def forward_rows(session: Session) -> list[dict[str, Any]]:
+    """Return each forward and reverse forward of a session.
+
+    Args:
+        session: The session.
+
+    Returns:
+        The rows.
+    """
+    return [
+        {
+            "type": "forward",
+            "local_host": "127.0.0.1",
+            "local_port": item.local_port,
+            "remote_host": item.spec.target_host,
+            "remote_port": item.spec.remote_port,
+            "open": item.state is ResourceState.OWNED,
+        }
+        for item in session.forwards
+    ] + [
+        {
+            "type": "reverse",
+            "local_host": item.spec.local_host,
+            "local_port": item.local_port,
+            "remote_host": item.remote_host,
+            "remote_port": item.remote_port,
+            "open": item.state is ResourceState.OWNED,
+        }
+        for item in session.reverse_forwards
+    ]
+
+
+def print_forwards(rows: list[dict[str, Any]]) -> None:
+    """Print a table of forwards.
+
+    Args:
+        rows: The forwards.
+    """
+    layout = "{:<7}  {:<4}  {:<21}  {}"
+    print(layout.format("TYPE", "OPEN", "LOCAL", "REMOTE"))
+    for row in rows:
+        local = address(row["local_host"], row["local_port"])
+        remote = address(row["remote_host"], row["remote_port"])
+        print(layout.format(row["type"], "yes" if row["open"] else "no", local, remote))
+
+
 async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
     """Print each forward and reverse forward of a session.
 
@@ -1284,36 +1459,11 @@ async def list_forwards(file: RegistryFile, args: argparse.Namespace) -> int:
         The exit status.
     """
     with await open_session(file, args.handle) as session:
-        rows: list[dict[str, Any]] = [
-            {
-                "type": "forward",
-                "local_host": "127.0.0.1",
-                "local_port": item.local_port,
-                "remote_host": item.spec.target_host,
-                "remote_port": item.spec.remote_port,
-                "open": item.state is ResourceState.OWNED,
-            }
-            for item in session.forwards
-        ] + [
-            {
-                "type": "reverse",
-                "local_host": item.spec.local_host,
-                "local_port": item.local_port,
-                "remote_host": item.remote_host,
-                "remote_port": item.remote_port,
-                "open": item.state is ResourceState.OWNED,
-            }
-            for item in session.reverse_forwards
-        ]
+        rows = forward_rows(session)
     if args.json:
         print(json.dumps(rows, indent=2))
-        return 0
-    layout = "{:<7}  {:<4}  {:<21}  {}"
-    print(layout.format("TYPE", "OPEN", "LOCAL", "REMOTE"))
-    for row in rows:
-        local = address(row["local_host"], row["local_port"])
-        remote = address(row["remote_host"], row["remote_port"])
-        print(layout.format(row["type"], "yes" if row["open"] else "no", local, remote))
+    else:
+        print_forwards(rows)
     return 0
 
 
@@ -1649,7 +1799,7 @@ def add_shell_commands(
 def add_job_commands(
     add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
 ) -> None:
-    """Add the commands that start and manage the jobs of a session.
+    """Add the commands that start and manage the jobs of a session, and that shows it with them.
 
     Args:
         add_parser: The function that adds a command.
@@ -1665,7 +1815,7 @@ def add_job_commands(
     command.set_defaults(run=list_jobs)
     command.add_argument("--json", action="store_true", help="print JSON")
     job = argparse.ArgumentParser(add_help=False, parents=[handle])
-    job.add_argument("job", help="ID of the job")
+    job.add_argument("job", help="ID of the job, or its first 4 or more characters")
     command = add_parser("logs", parents=[job], help="print what a job wrote")
     command.set_defaults(run=logs)
     group = command.add_mutually_exclusive_group()
@@ -1683,6 +1833,16 @@ def add_job_commands(
     command.set_defaults(run=cancel)
     command = add_parser("remove-job", parents=[job], help="delete a job that has ended")
     command.set_defaults(run=remove_job)
+    summary = "show one session, or all, with the jobs and forwards"
+    command = add_parser("status", help=summary, description=f"{summary.capitalize()}.")
+    command.set_defaults(run=show_status)
+    command.add_argument(
+        "handle",
+        nargs="?",
+        help="handle of the session, its first characters, or its name; the default is all "
+        "sessions",
+    )
+    command.add_argument("--json", action="store_true", help="print JSON")
 
 
 def add_copy_commands(
@@ -2096,7 +2256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging(args.verbose)
     try:
         file = RegistryFile(args.registry)
-        if hasattr(args, "handle"):
+        if getattr(args, "handle", None) is not None:
             args.handle = resolve_handle(file.read(), args.handle)
         status = asyncio.run(args.run(file, args))
         sys.stdout.flush()  # Not left to the exit, which would report a closed pipe itself.
