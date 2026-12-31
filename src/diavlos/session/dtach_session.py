@@ -15,7 +15,6 @@ from diavlos.runtime.dtach import (
     STOP_TIMEOUT_SECONDS,
     DtachPaths,
     DtachRuntime,
-    ended_mark,
     interruptible,
 )
 from diavlos.session.lifecycle import create_session
@@ -59,7 +58,7 @@ class DtachSession(SpooledSession):
         host: The host string, such as `user@address`, or `None` for local.
         workspace: The path to the workspace directory on the remote host.
         registry: The session registry instance for persistence.
-        paths: The socket, FIFO, and log the session runs on.
+        paths: The files the session runs on.
     """
 
     workspace: str
@@ -355,10 +354,10 @@ class DtachSession(SpooledSession):
         """
         fifo = shlex.quote(self.fifo_path)
         return (
-            f"if [ -e {shlex.quote(ended_mark(self.fifo_path))} ]; then printf {_NO_READER}; else "
+            f"if [ -e {shlex.quote(self.paths.ended)} ]; then printf {_NO_READER}; exit 0; fi; "
             f"exec 3<>{fifo} && exec 4>>{fifo} 3>&- && {{ write_polls=0; "
             # In a subshell, because SIGPIPE ends the shell that writes.
             f"until (printf '%s\\n' {shlex.quote(line)} >&4) 2>/dev/null; do "
             f'if [ "$write_polls" -ge {READER_POLLS} ]; then printf {_NO_READER}; break; fi; '
-            "sleep 0.1; write_polls=$((write_polls + 1)); done; }; fi"
+            "sleep 0.1; write_polls=$((write_polls + 1)); done; }"
         )
