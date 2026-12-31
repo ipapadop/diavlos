@@ -31,6 +31,17 @@ def test_import_does_not_load_the_docker_sdk() -> None:
     assert _run(code) == "False"
 
 
+def test_automatic_classes_load_docker() -> None:
+    code = (
+        "import asyncio\n"
+        "from diavlos import SessionFactory\n"
+        "classes = asyncio.run(SessionFactory.automatic_classes(docker=True))\n"
+        "print(*(cls.__name__ for cls in classes))"
+    )
+
+    assert _run(code) == "TmuxSession ScreenSession DtachSession DockerSession"
+
+
 def test_factory_loads_docker() -> None:
     """Looking up the Docker type imports and registers its session class."""
     code = (

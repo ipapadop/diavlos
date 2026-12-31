@@ -10,6 +10,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `Diavlos.create_auto_session()` and `diavlos-cli create auto`, which create a session without the
+  name of a type. Diavlos picks the first of tmux, screen, and dtach that works on the host, or
+  Docker if you ask for isolation. `Session.session_type` names the picked type. See [Automatic
+  sessions](docs/sessions.md#automatic-sessions).
+- `Diavlos.check_tools()` and `diavlos-cli tools`, which report which session types work on a host,
+  with their version, their features, and the reason if one does not work.
+- Custom backends can take part in both. See [Take part in automatic
+  creation](docs/custom-backends.md#5-take-part-in-automatic-creation).
+- `enter_workspace` for dtach sessions, which starts the shell in the `workspace`.
+- `SessionSetupError.failed_step`, which names the step at which a creation failed.
 - `diavlos-cli` takes the name of a session, or the first characters of its handle, in place of the
   handle. `list` shows the names. See [Names and short handles](docs/cli.md#names-and-short-handles).
 - `diavlos-cli status`, which shows a session with its jobs and forwards in one call.
@@ -91,11 +101,32 @@ All notable changes to this project are documented in this file. The format is b
   host while its original pane is active.
 - A `diavlos-cli` command that needs a session that another command uses now fails at once, instead of
   waiting. See [Commands at the same time](docs/cli.md#commands-at-the-same-time).
+- `Session.session_type` is a property without a setter, so a custom session class that assigns
+  `self.session_type` fails with an `AttributeError`. Remove the assignment.
 - `--timeout` of `diavlos-cli exec`, `wait`, and `interrupt` now limits the whole call, with the time to
   reach the host. See [Time limits](docs/cli.md#time-limits).
 
 ### Fixed
 
+- A screen session whose `workspace` cannot be entered is no longer created in the home directory.
+  Creation fails.
+- Creation of a screen session fails if the session does not start. Before, it could succeed without a
+  session, because `screen` exits with 0 in that case.
+- Creation of a tmux session fails if the tmux server does not answer within 5 seconds, or hangs for
+  30 seconds while it starts the session. A short `timeout` of the `SSHTransport` shortens both. Before, it waited forever, or until the `timeout` of the
+  `SSHTransport`.
+- The end of a tmux or screen session that hangs fails after a few seconds and keeps the record. Before,
+  it could wait forever on the local machine. A screen session that did not answer in time could also
+  count as ended.
+- A relative `workspace` of a tmux or screen session is always below the current directory of the
+  session host. Before, `CDPATH` could lead to another directory, and `-` meant the previous one.
+- If the connection to the Docker daemon is lost during a creation, the record is kept, so that
+  `cleanup_session()` can remove a container that the daemon still finishes. Before, no record named
+  that container. See [Lost connection to Docker](docs/sessions.md#lost-connection-to-docker).
+- `diavlos-cli create screen` refuses `--session-root-parent`, which screen does not support. Before, it
+  ended with a traceback.
+- A screen session name longer than 34 bytes is refused. Before, creation succeeded with a session
+  that took no commands, and could leave its processes running.
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
   session whose shell has ended.
 - `terminate_session()` and `reconcile()` now kill the processes, also the jobs, that a session left

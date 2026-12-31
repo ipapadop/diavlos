@@ -75,10 +75,11 @@ and state. `stat_line` renders one as `/proc/<pid>/stat` does, if it can be iden
 _TIMEOUT = r"""
 use Time::HiRes;
 $ENV{$1} = $2, shift while $ARGV[0] =~ /^(PERL\w+)=(.*)/s;  # for the command only
+my $signal = "TERM"; $signal = $1, shift if $ARGV[0] =~ /^-s(\w+)$/;
 my $seconds = shift; setpgrp; my $pid = fork; defined $pid or exit 125;
 if (!$pid) { exec { $ARGV[0] } @ARGV; exit 127 }
 for my $name (qw(HUP INT TERM)) { $SIG{$name} = sub { $SIG{$name} = "IGNORE"; kill $name, -$$ } }
-$SIG{ALRM} = sub { $SIG{TERM} = "IGNORE"; kill "TERM", -$$; waitpid($pid, 0); exit 124 };
+$SIG{ALRM} = sub { $SIG{$signal} = "IGNORE"; kill $signal, -$$; waitpid($pid, 0); exit 124 };
 Time::HiRes::alarm($seconds); waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 """
 
@@ -253,7 +254,8 @@ def timeout_fallback(executable: str) -> str:
 
     Put it before the first use in the same shell. As GNU `timeout` does, the function runs the
     command in a process group of its own and ends that group if the time runs out. It then exits
-    with 124, and otherwise as the command.
+    with 124, and otherwise as the command. The signal is `TERM`, or the one of a first argument
+    such as `-sKILL`. With `KILL`, it ends itself too, which a shell reports as 137.
 
     Args:
         executable: The configured program. A path of the user's own gets no replacement.

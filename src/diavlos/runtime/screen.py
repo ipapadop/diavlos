@@ -6,6 +6,7 @@ longer name. Each session therefore runs in its own private `SCREENDIR` below th
 the only socket in that directory belongs to this session.
 """
 
+import os
 import re
 import shlex
 from collections.abc import Sequence
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from diavlos.command import Command
+from diavlos.command import Command, enter_directory
 from diavlos.exceptions import SessionSetupError
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
@@ -22,10 +23,11 @@ from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.session_root import SCREEN_DIRECTORY, session_root_path
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import with_session_variable
-from .runtime import Runtime, RuntimeStatus
+from .runtime import Runtime, RuntimeStatus, seconds_for_each
 
 STOP_TIMEOUT_SECONDS = 2
 """Default seconds a screen process has to exit on `SIGTERM` before it is sent `SIGKILL`."""
@@ -37,6 +39,11 @@ _STUFF_ESCAPE = str.maketrans({"\\": r"\\", "$": r"\$", "^": r"\^"})
 # Conservative chunk size for `stuff`: long lines are lost silently by screen (about 3000 chars
 # failed in testing, about 600 worked; the exact limit is unknown).
 STUFF_CHUNK = 200
+
+# The socket is `<SCREENDIR>/<pid>.<name>`, and a socket address holds 107 bytes on Linux. A
+# SCREENDIR below `/tmp` takes 64 and a process ID up to 7. Screen truncates or fails on a longer
+# path, and can leave a process that no command reaches, while `screen -dm` still exits 0.
+MAX_SESSION_NAME_BYTES = 34
 
 
 def escape_stuff(text: str) -> str:
@@ -152,7 +159,7 @@ class ScreenStartCommand(Command):
             executable=self.executable,
         )
         start = with_session_variable(start, self.owner)
-        return f"cd -- {shlex.quote(self.workspace)} 2>/dev/null || cd; {start}"
+        return f"{enter_directory(self.workspace)} && {start}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,12 +190,15 @@ class ScreenRuntime(Runtime):
     session_type = SessionType.SCREEN
     locator_key = "session_name"
     label = "screen runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS})
     executable = "screen"
     # Screen 4.0+ provides detached sessions, `stuff`, `hardcopy -h`, and `-X quit`.
     minimum_version = (4, 0)
     _present_sentinel = "__DIAVLOS_SCREEN_PRESENT__"
     _absent_sentinel = "__DIAVLOS_SCREEN_ABSENT__"
-    _version_pattern = re.compile(r"([0-9]+)\.([0-9]+)")
+    _start_polls = 50
+    """Waits of `_start_poll_seconds` that a new session gets until its socket answers."""
+    _start_poll_seconds = 0.1
     _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f/\\]")
 
     def __init__(
@@ -224,7 +234,7 @@ class ScreenRuntime(Runtime):
 
     @classmethod
     def validate_session_name(cls, session_name: str) -> None:
-        """Reject a name that is empty or unsafe in a screen command or socket listing.
+        """Reject a name that is empty, too long, or unsafe in a screen command or socket listing.
 
         Args:
             session_name: The screen session name.
@@ -234,6 +244,12 @@ class ScreenRuntime(Runtime):
         """
         if not session_name or cls._invalid_session_name.search(session_name):
             msg = f"Invalid screen session name {session_name!r}"
+            raise SessionSetupError(msg)
+        if len(os.fsencode(session_name)) > MAX_SESSION_NAME_BYTES:
+            msg = (
+                f"Screen session name {session_name!r} is longer than "
+                f"{MAX_SESSION_NAME_BYTES} bytes"
+            )
             raise SessionSetupError(msg)
 
     @classmethod
@@ -250,6 +266,28 @@ class ScreenRuntime(Runtime):
             RegistryDataError: If the handle isn't a safe path component.
         """
         return session_root_path(handle_id) / SCREEN_DIRECTORY
+
+    @classmethod
+    def check_command(cls) -> str:
+        """Return the shell snippet that checks screen and its helpers on a host.
+
+        Returns:
+            The snippet.
+        """
+        # Sessions of this backend call `timeout` without a replacement, so it has to be installed.
+        return cls._tool_snippet("--version", "/bin/bash", cls.timeout_executable)
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed.
+
+        Returns:
+            The status of screen.
+        """
+        return cls._tool_status(output, cls.minimum_version)
 
     @property
     def locator(self) -> str:
@@ -305,13 +343,9 @@ class ScreenRuntime(Runtime):
         Raises:
             SessionSetupError: If the version is present and too old.
         """
-        match = self._version_pattern.search(version)
-        if match is None:
-            return
-        found = (int(match.group(1)), int(match.group(2)))
-        if found < self.minimum_version:
-            minimum = ".".join(map(str, self.minimum_version))
-            msg = f"screen {minimum} or newer is required, found {found[0]}.{found[1]}"
+        match, needed = self._read_version(version, self.minimum_version)
+        if match is not None and needed is not None:
+            msg = f"screen {needed} or newer is required, found {int(match[1])}.{int(match[2])}"
             raise SessionSetupError(msg)
 
     async def acquire(
@@ -321,25 +355,40 @@ class ScreenRuntime(Runtime):
     ) -> str:
         """Create the private SCREENDIR and start the detached screen session.
 
+        `screen -dm` exits with 0 before the detached process has made its socket, also if that
+        process then fails. The start therefore waits on the host until the session answers.
+
         Args:
             handle_id: The owning session handle, already recorded as creating.
             mounts: The mounts already prepared for this session.
 
         Returns:
             The screen session name.
+
+        Raises:
+            SessionSetupError: If the session doesn't appear.
+            TransportError: If a command fails.
         """
         screen_dir = str(self.session_directory(handle_id))
         await self.transport.run(private_directory_command(self.session_directory(handle_id)))
-        await self.transport.run(
-            ScreenStartCommand(
-                screen_dir,
-                self.session_name,
-                self.workspace,
-                shell=self.shell,
-                executable=self.executable,
-                owner=handle_id,
-            )
+        start = ScreenStartCommand(
+            screen_dir,
+            self.session_name,
+            self.workspace,
+            shell=self.shell,
+            executable=self.executable,
+            owner=handle_id,
         )
+        connection = ScreenConnection(self.transport, handle_id, screen_dir, self.session_name)
+        # Less than the limit of the transport, so that a session that never starts is told apart
+        # from a host that does not answer.
+        seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
+        polls = min(self._start_polls, int(seconds / self._start_poll_seconds))
+        wait = self._wait_present_command(connection, self.session_name, polls)
+        output = await self.transport.run(f"{start.render()} && {{ {wait}; }}")
+        if self._present_sentinel not in output.splitlines():
+            msg = f"The screen session {self.session_name!r} did not start"
+            raise SessionSetupError(msg)
         windows = self._windows_command(screen_dir)
         await self._see_terminal(windows, handle_id)
         return self.session_name
@@ -383,6 +432,26 @@ class ScreenRuntime(Runtime):
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
+        command = cls._probe_command(connection, locator)
+        status = (await connection.transport.run(command)).strip()
+        if status == cls._present_sentinel:
+            return RuntimeStatus.PRESENT
+        if status == cls._absent_sentinel:
+            return RuntimeStatus.ABSENT
+        msg = f"Unexpected screen runtime inspection result for {locator!r}"
+        raise SessionSetupError(msg)
+
+    @classmethod
+    def _probe_command(cls, connection: ScreenConnection, locator: str) -> str:
+        """Render the command of `probe`, which prints a sentinel.
+
+        Args:
+            connection: The session identity.
+            locator: The screen session name.
+
+        Returns:
+            The shell command. It exits the shell with an error if screen can't be asked.
+        """
         present = shlex.quote(f"{cls._present_sentinel}\\n")
         absent = shlex.quote(f"{cls._absent_sentinel}\\n")
         timeout = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
@@ -393,20 +462,13 @@ class ScreenRuntime(Runtime):
         # `screen -ls` exits 0 when a session matches and 1 when none match. A session whose
         # process was killed shows as `Dead ???` and still exits 0, so the listing is read too:
         # a dead socket is absent.
-        command = (
+        return (
             f"screen_listing=$({listed} 2>&1); screen_status=$?; "
             f'if [ "$screen_status" -eq 1 ]; then printf {absent}; '
             'elif [ "$screen_status" -ne 0 ]; then exit "$screen_status"; '
             'else case "$screen_listing" in '
             f"*'(Dead'*) printf {absent};; *) printf {present};; esac; fi"
         )
-        status = (await connection.transport.run(command)).strip()
-        if status == cls._present_sentinel:
-            return RuntimeStatus.PRESENT
-        if status == cls._absent_sentinel:
-            return RuntimeStatus.ABSENT
-        msg = f"Unexpected screen runtime inspection result for {locator!r}"
-        raise SessionSetupError(msg)
 
     @classmethod
     async def kill(
@@ -423,14 +485,7 @@ class ScreenRuntime(Runtime):
             TransportError: If the session can't be stopped.
         """
         del stop_timeout
-        quit_command = screen_command(
-            connection.screen_dir, locator, "-X", "quit", executable=cls.executable
-        )
-        # Quit may fail if the session is already gone; probe confirms the end state.
-        await connection.transport.run(
-            f"{quit_command} >/dev/null 2>&1 || true; "
-            f"{cls._wait_absent_command(connection, locator)}"
-        )
+        await connection.transport.run(cls._quit_command(connection, locator))
 
     @classmethod
     async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
@@ -487,6 +542,49 @@ class ScreenRuntime(Runtime):
         )
 
     @classmethod
+    def _wait_present_command(cls, connection: ScreenConnection, locator: str, polls: int) -> str:
+        """Render a command that waits until the screen session answers, or the time runs out.
+
+        Args:
+            connection: The session identity.
+            locator: The screen session name.
+            polls: The number of waits of `_start_poll_seconds`.
+
+        Returns:
+            The shell command, which prints the last sentinel of `_probe_command`.
+        """
+        return (
+            "screen_polls=0; while :; do "
+            f"screen_state=$( {cls._probe_command(connection, locator)} ) || exit $?; "
+            f'if [ "$screen_state" = {cls._present_sentinel} ] || '
+            f'[ "$screen_polls" -ge {polls} ]; then break; fi; '
+            f"sleep {cls._start_poll_seconds}; screen_polls=$((screen_polls + 1)); done; "
+            "printf '%s\\n' \"$screen_state\""
+        )
+
+    @classmethod
+    def _quit_command(cls, connection: ScreenConnection, locator: str) -> str:
+        """Render a command that quits the screen session and waits until it is gone.
+
+        Args:
+            connection: The session identity.
+            locator: The screen session name.
+
+        Returns:
+            The shell command, which also succeeds if the session is absent.
+        """
+        quit_command = (
+            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
+            f"{cls._bounded(cls.executable, '-S', locator, '-X', 'quit')}"
+        )
+        # Quit may fail if the session is already gone, or run out of time if it hangs; the wait
+        # confirms the end state.
+        return (
+            f"{quit_command} >/dev/null 2>&1 || true; "
+            f"{cls._wait_absent_command(connection, locator)}"
+        )
+
+    @classmethod
     def _wait_absent_command(cls, connection: ScreenConnection, locator: str) -> str:
         """Render a command that waits until the screen session is absent.
 
@@ -495,7 +593,8 @@ class ScreenRuntime(Runtime):
             locator: The screen session name.
 
         Returns:
-            The shell command.
+            The shell command, which exits the shell with an error if the session stays, or if
+            screen can't be asked.
         """
         listed = (
             f"SCREENDIR={shlex.quote(connection.screen_dir)} "
@@ -504,7 +603,10 @@ class ScreenRuntime(Runtime):
         )
         return (
             "screen_polls=0; "
-            f"while screen_listing=$({listed} 2>&1); do "
+            # A status of 1 means that no session matches. Any other one, such as that of a time
+            # limit, proves nothing.
+            f"while screen_listing=$({listed} 2>&1) || {{ screen_status=$?; "
+            '[ "$screen_status" -eq 1 ] || exit "$screen_status"; false; }; do '
             "case \"$screen_listing\" in *'(Dead'*) break;; esac; "
             'if [ "$screen_polls" -ge 20 ]; then '
             f"echo 'screen session did not exit: {locator}' >&2; exit 1; fi; "
@@ -535,27 +637,35 @@ class ScreenRuntime(Runtime):
         process = cls._recorded_runtime(data)
         await super().release(transport, registry, handle_id, data)
         if process.state is not ResourceState.PLANNED:
-            await transport.run(cls._remove_root_command(handle_id))
+            connection = await cls.connect(data, transport)
+            await transport.run(cls._remove_root_command(connection, process.locator))
 
     @classmethod
-    def _remove_root_command(cls, handle_id: str) -> str:
-        """Build a command that removes the session's SCREENDIR.
+    def _remove_root_command(cls, connection: ScreenConnection, locator: str) -> str:
+        """Build a command that ends a session that appeared late, then removes its SCREENDIR.
+
+        A detached process can make its socket after the session was seen to be absent. Without the
+        socket, no command would reach that process. The command therefore removes only the files
+        that were there before it made sure that no session runs. A later socket makes `rmdir` fail,
+        so that a retry finds the session. Without the directory, a process that comes even later
+        can't make a socket, and exits.
 
         Args:
-            handle_id: The owning session handle.
+            connection: The session identity.
+            locator: The screen session name.
 
         Returns:
             The shell command.
         """
-        root = session_root_path(handle_id)
-        directory = cls.session_directory(handle_id)
-        quoted_directory = shlex.quote(str(directory))
-        # Remove only socket files that screen made, then the directory itself.
+        directory = shlex.quote(connection.screen_dir)
         return owned_root_command(
-            root,
-            f"if [ -d {quoted_directory} ]; then "
-            f"find {quoted_directory} -mindepth 1 -maxdepth 1 -exec rm -f -- {{}} +; "
-            f"rmdir -- {quoted_directory}; fi",
+            session_root_path(connection.owner),
+            f"if [ -d {directory} ]; then "
+            f"screen_files=$(find {directory} -mindepth 1 -maxdepth 1); "
+            f"{cls._quit_command(connection, locator)}; "
+            "printf '%s\\n' \"$screen_files\" | while IFS= read -r screen_file; do "
+            '[ -z "$screen_file" ] || rm -f -- "$screen_file"; done; '
+            f"rmdir -- {directory}; fi",
         )
 
     @classmethod

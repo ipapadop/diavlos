@@ -2,9 +2,11 @@
 """A session in a tmux session."""
 
 import logging
+import secrets
 from collections.abc import Sequence
 from typing import Any, Self, cast
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, ReverseForwardSpec
 from diavlos.mount import MountManager, MountSpec, SSHFSConfig
 from diavlos.registry import SessionRegistry
@@ -55,6 +57,7 @@ class TmuxSession(SpooledSession):
     workspace: str
     registry_schema = TmuxSessionData
     runtime_class = TmuxRuntime
+    automatic = True
 
     def __init__(
         self,
@@ -190,6 +193,27 @@ class TmuxSession(SpooledSession):
             workspace=runtime.workspace,
             registry=registry,
         )
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        """Map the arguments of an automatic creation to those of `create()`.
+
+        Args:
+            request: What the caller asks for.
+
+        Returns:
+            The arguments, with a random session name.
+
+        Raises:
+            ValueError: If the parent directory of the session root is too long.
+        """
+        TmuxRuntime.validate_parent_length(request.session_root_parent)
+        return {
+            "session_name": f"diavlos-{secrets.token_hex(4)}",
+            "workspace": request.workspace,
+            "session_root_parent": request.session_root_parent,
+            **request.resource_options(),
+        }
 
     def runtime_data(self) -> dict[str, Any]:
         """Return the tmux session name this session owns.

@@ -4,6 +4,7 @@
 import logging
 from typing import TYPE_CHECKING
 
+from .automatic_request import AutomaticRequest
 from .command import Command, CommandResult
 from .container_options import ContainerOptions
 from .diavlos import Diavlos, ReconcileReport, SessionStatus
@@ -19,6 +20,7 @@ from .exceptions import (
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
+    NoUsableToolError,
     RegistryConflictError,
     RegistryDataError,
     RegistryLockError,
@@ -50,6 +52,7 @@ from .session import (
     register_session,
 )
 from .session_type import SessionType
+from .tools import Feature, ToolStatus
 from .transport import LocalTransport, SSHTransport, Transport
 
 if TYPE_CHECKING:
@@ -61,6 +64,7 @@ if TYPE_CHECKING:
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__: list[str] = [
+    "AutomaticRequest",
     "BatchSyncError",
     "CleanupFailure",
     "Command",
@@ -72,6 +76,7 @@ __all__: list[str] = [
     "DockerSession",
     "DtachSession",
     "EndedSession",
+    "Feature",
     "FileSessionRegistry",
     "ForwardCleanupError",
     "ForwardConfigurationError",
@@ -87,6 +92,7 @@ __all__: list[str] = [
     "MountRecoveryError",
     "MountSetupError",
     "MountSpec",
+    "NoUsableToolError",
     "ReconcileReport",
     "RegistryConflictError",
     "RegistryDataError",
@@ -114,6 +120,7 @@ __all__: list[str] = [
     "SyncFailure",
     "SyncMapping",
     "TmuxSession",
+    "ToolStatus",
     "Transport",
     "TransportError",
     "register_session",

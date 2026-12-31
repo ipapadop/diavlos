@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from diavlos.command import Command
+from diavlos.command import Command, enter_directory
 from diavlos.exceptions import SessionSetupError
 from diavlos.host_fallbacks import timeout_fallback
 from diavlos.mount.models import ResolvedMount
@@ -16,10 +16,11 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import Terminal
-from .runtime import Runtime, RuntimeStatus
+from .runtime import Runtime, RuntimeStatus, seconds_for_each
 
 OWNER_OPTION = "@diavlos-handle"
 """tmux user option that tags a session with the handle of the record owning it."""
@@ -76,7 +77,7 @@ class TmuxNewSessionCommand(Command):
             [self.executable, "set-option", "-t", f"={self.session_name}:", PANE_OPTION]
         )
         return (
-            f"cd -- {shlex.quote(self.workspace)} && diavlos_tmux_pane=$({new_session}) "
+            f"{enter_directory(self.workspace)} && diavlos_tmux_pane=$({new_session}) "
             f'&& {set_pane} "$diavlos_tmux_pane"'
         )
 
@@ -112,8 +113,15 @@ class TmuxRuntime(Runtime):
     session_type = SessionType.TMUX
     locator_key = "session_name"
     label = "tmux runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.INTERRUPT})
     executable = "tmux"
     minimum_version = (2, 1)
+    _start_timeout_seconds = 30
+    """Limit of a start. It is longer than that of a probe, because a new server first runs the
+    configuration of the user."""
+    _answer_seconds = 2
+    """Seconds left for the answer of a start that ran out of time to arrive before the transport
+    gives up."""
     _present_sentinel = "__DIAVLOS_TMUX_PRESENT__"
     _absent_sentinel = "__DIAVLOS_TMUX_ABSENT__"
     # tmux rewrites `.` and `:` to `_`, splits a target at `:` and `.`, resolves a `/`
@@ -123,7 +131,6 @@ class TmuxRuntime(Runtime):
     _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f:./#\\]|^[$@%=-]|;\Z")
     _resolved_variable = "diavlos_tmux_session"
     _pane_variable = "diavlos_tmux_pane"
-    _version_pattern = re.compile(r"([0-9]+)\.([0-9]+)")
 
     def __init__(
         self,
@@ -152,7 +159,22 @@ class TmuxRuntime(Runtime):
                 the lines that Diavlos types.
         """
         super().__init__(transport, registry, session_root_parent=session_root_parent)
-        parent = self.session_root_parent
+        self.validate_parent_length(self.session_root_parent)
+        self.validate_session_name(session_name)
+        self.session_name = session_name
+        self.workspace = workspace
+        self.host = host
+
+    @classmethod
+    def validate_parent_length(cls, parent: str | None) -> None:
+        """Reject a parent directory of the session root that makes the typed lines too long.
+
+        Args:
+            parent: The normalized directory, or `None` for `/tmp`.
+
+        Raises:
+            ValueError: If it is too long.
+        """
         if (
             parent is not None
             and len(os.fsencode(shlex.quote(parent))) > MAX_SESSION_ROOT_PARENT_BYTES
@@ -162,10 +184,6 @@ class TmuxRuntime(Runtime):
                 f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes, with shell quotes: {parent!r}"
             )
             raise ValueError(msg)
-        self.validate_session_name(session_name)
-        self.session_name = session_name
-        self.workspace = workspace
-        self.host = host
 
     @classmethod
     def validate_session_name(cls, session_name: str) -> None:
@@ -235,21 +253,44 @@ class TmuxRuntime(Runtime):
         )
 
     @classmethod
-    def bounded(cls, command: str) -> str:
+    def bounded(cls, command: str, seconds: int | None = None) -> str:
         """Limit the time of a command, for a tmux server that doesn't answer.
 
         Args:
             command: The shell text, such as `targeted_command()` returns.
+            seconds: The limit, or `None` for that of a probe.
 
         Returns:
             Shell text that fails, and says why, if the time runs out.
         """
         no_answer = "printf '%s\\n' 'tmux did not answer' >&2"
         return (
-            f"{timeout_fallback(cls.timeout_executable)}{cls._bounded('sh', '-c', command)} || "
+            f"{timeout_fallback(cls.timeout_executable)}"
+            f"{cls._bounded('sh', '-c', command, seconds=seconds)} || "
             f'{{ tmux_status=$?; [ "$tmux_status" -ne 124 ] || {no_answer}; '
             '(exit "$tmux_status"); }'
         )
+
+    @classmethod
+    def check_command(cls) -> str:
+        """Return the shell snippet that checks tmux and its helpers on a host.
+
+        Returns:
+            The snippet.
+        """
+        return cls._tool_snippet("-V")
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed.
+
+        Returns:
+            The status of tmux.
+        """
+        return cls._tool_status(output, cls.minimum_version)
 
     @property
     def locator(self) -> str:
@@ -268,13 +309,17 @@ class TmuxRuntime(Runtime):
 
         Raises:
             SessionSetupError: If tmux is older than `minimum_version`, the name is taken,
-                or inspection fails.
+                inspection fails, or the tmux server doesn't answer in time.
         """
         executable = shlex.quote(self.executable)
         quoted_session_name = shlex.quote(f"={self.session_name}")
+        # Less than the limit of the transport, so that the answer tells which one ran out.
+        seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
+        bounded = self._bounded(self.executable, seconds=seconds)
+        has_session = f"{bounded} has-session -t {quoted_session_name}"
         status_command = (
-            f"{executable} -V 2>/dev/null; "
-            f"{executable} has-session -t {quoted_session_name} >/dev/null 2>&1; "
+            f"{timeout_fallback(self.timeout_executable)}{executable} -V 2>/dev/null; "
+            f"{has_session} >/dev/null 2>&1; "
             "tmux_status=$?; printf '%s' \"$tmux_status\""
         )
         try:
@@ -285,6 +330,9 @@ class TmuxRuntime(Runtime):
         self._require_minimum_version(version)
         if status == "0":
             msg = f"Tmux session {self.session_name!r} already exists"
+            raise SessionSetupError(msg)
+        if status == "124":
+            msg = f"The tmux server did not answer within {seconds} seconds"
             raise SessionSetupError(msg)
         if status != "1":
             msg = f"Failed to inspect tmux session {self.session_name!r}: status {status!r}"
@@ -325,18 +373,21 @@ class TmuxRuntime(Runtime):
         Returns:
             The tmux session name.
         """
-        await self.transport.run(
-            TmuxNewSessionCommand(
-                self.session_name, self.workspace, self.executable, owner=handle_id
-            )
+        start = TmuxNewSessionCommand(
+            self.session_name, self.workspace, self.executable, owner=handle_id
         )
+        seconds = self._start_timeout_seconds
+        if (limit := self.transport.call_time_limit()) is not None:
+            # Just less, so that a hung tmux is told apart from a host that does not answer.
+            seconds = max(1, min(seconds, int(limit) - self._answer_seconds))
+        await self.transport.run(self.bounded(start.render(), seconds))
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
         pane_format = "#{pane_pid} TMUX=*,#{pid},#{session_id}"
         pane = self.targeted_command(
             *(self.session_name, "display-message", "-p", pane_format), owner=handle_id, pane=True
         )
         self._terminal = await Terminal.see(
-            self.transport, f"{{ {pane}; }} | tr -d '$'", self.pgrep_executable
+            self.transport, f"{{ {self.bounded(pane)}; }} | tr -d '$'", self.pgrep_executable
         )
         return self.session_name
 
@@ -412,7 +463,7 @@ class TmuxRuntime(Runtime):
             TransportError: If no session has exactly that name and tag, or tmux fails.
         """
         command = cls.targeted_command(locator, "kill-session", owner=connection.owner)
-        await connection.transport.run(command)
+        await connection.transport.run(cls.bounded(command))
 
     @classmethod
     async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
@@ -501,12 +552,9 @@ class TmuxRuntime(Runtime):
         Raises:
             SessionSetupError: If the version is older than `minimum_version`.
         """
-        found = cls._version_pattern.search(version)
-        if found is None:
-            return
-        if (int(found[1]), int(found[2])) < cls.minimum_version:
-            minimum = ".".join(map(str, cls.minimum_version))
-            msg = f"Diavlos needs tmux {minimum} or later to tag its sessions; found {version!r}"
+        _, needed = cls._read_version(version, cls.minimum_version)
+        if needed is not None:
+            msg = f"Diavlos needs tmux {needed} or later to tag its sessions; found {version!r}"
             raise SessionSetupError(msg)
 
     @classmethod

@@ -17,6 +17,7 @@ from diavlos.exceptions import (
     SessionCleanupError,
     SessionSetupError,
     SessionStateError,
+    SetupStep,
 )
 from diavlos.forward.manager import ForwardManager
 from diavlos.forward.models import ForwardSpec, ReverseForwardSpec
@@ -324,6 +325,7 @@ def _failure_summary(failures: Sequence[CleanupFailure]) -> str:
 
 async def _roll_back(
     lifecycle: SessionLifecycle,
+    runtime: Runtime,
     handle_id: str,
     error: BaseException,
     release_runtime: Callable[[], Awaitable[None]] | None,
@@ -332,6 +334,7 @@ async def _roll_back(
 
     Args:
         lifecycle: The lifecycle of the session being created.
+        runtime: The backend runtime. If it can still start, nothing is released.
         handle_id: The provisional session handle.
         error: The failure that ended the creation.
         release_runtime: An idempotent backend cleanup callback, or `None` if the runtime was never
@@ -350,6 +353,8 @@ async def _roll_back(
             handle_id,
         )
         return None
+    if runtime.may_still_start:
+        return _keep_record(handle_id, runtime.locator, error)
     try:
         await lifecycle.rollback_creation(handle_id, release_runtime)
     except SessionCleanupError as exc:
@@ -361,6 +366,29 @@ async def _roll_back(
         )
         return exc
     return None
+
+
+def _keep_record(handle_id: str, locator: str, error: BaseException) -> SessionCleanupError:
+    """Report a failed creation whose runtime can still start, so that nothing is released yet.
+
+    Args:
+        handle_id: The provisional session handle, whose record stays in the state `creating`.
+        locator: The locator of the runtime.
+        error: The failure that ended the creation.
+
+    Returns:
+        The cleanup failure for the caller.
+    """
+    logger.warning(
+        "Creation of session %r failed with %s, but its runtime may still start; "
+        "its record is kept for cleanup_session()",
+        handle_id,
+        type(error).__name__,
+    )
+    cause = (
+        error if isinstance(error, Exception) else SessionSetupError("The creation was cancelled")
+    )
+    return SessionCleanupError(handle_id, [CleanupFailure("runtime", "runtime", locator, cause)])
 
 
 async def _prepare_mounts(
@@ -406,6 +434,46 @@ async def _start_reverse_forwards(
         await manager.start(await runtime.connect_reverse_forwards(manager.resolve(specs)))
 
 
+def _planned_data(
+    runtime: Runtime,
+    handle_id: str,
+    session_root: SessionRoot,
+    config: SSHFSConfig | None,
+    specs: Sequence[MountSpec],
+) -> dict[str, Any]:
+    """Build the data of the record that exists before anything external changes.
+
+    Args:
+        runtime: The backend runtime to start.
+        handle_id: The provisional session handle.
+        session_root: The session's root on the destination host.
+        config: The SSHFS configuration, or `None` for a session with no mounts.
+        specs: The declared mounts.
+
+    Returns:
+        The session data.
+    """
+    data = runtime.plan(handle_id) | session_root.planned()
+    if config is not None:
+        mounts = (
+            []
+            if runtime.stages_mounts
+            else [ResolvedMount(spec, spec.target_path) for spec in specs]
+        )
+        data |= {
+            "mount_config": config.to_dict(),
+            "mounts": [mount.to_dict() for mount in mounts],
+        }
+    return data
+
+
+async def _release_attempt(runtime: Runtime, handle_id: str) -> None:
+    """Release whatever runtime a failed creation may have started."""
+    record = runtime.registry.get_session(handle_id)
+    if record is not None:
+        await runtime.release_own(handle_id, record["data"])
+
+
 async def _preflight(runtime: Runtime) -> None:
     """Reject a creation that can't succeed, before anything external changes.
 
@@ -416,10 +484,16 @@ async def _preflight(runtime: Runtime) -> None:
         SessionSetupError: If the backend refuses, or the chosen parent directory of the session
             root isn't safe.
     """
-    await runtime.preflight()
-    # `/tmp` is not checked, because its safety is up to the host and not to the caller.
-    if runtime.session_root_parent is not None:
-        await check_session_root_parent(runtime.transport, runtime.session_root_parent)
+    step: SetupStep = "preflight"
+    try:
+        await runtime.preflight()
+        # `/tmp` is not checked, because its safety is up to the host and not to the caller.
+        if runtime.session_root_parent is not None:
+            step = "session_root"
+            await check_session_root_parent(runtime.transport, runtime.session_root_parent)
+    except SessionSetupError as exc:
+        exc.failed_step = step
+        raise
 
 
 async def create_session(
@@ -455,8 +529,8 @@ async def create_session(
             directory for its control socket.
         MountConfigurationError: If the mounts or SSHFS configuration are untyped, or two
             targets are duplicate or nested.
-        SessionSetupError: If preflight or any step fails; its `cleanup_error` holds any
-            rollback failure.
+        SessionSetupError: If preflight or any step fails; its `failed_step` names the step,
+            and its `cleanup_error` holds any rollback failure.
     """
     transport = runtime.transport
     registry = runtime.registry
@@ -478,15 +552,7 @@ async def create_session(
         runtime.host, registry, handle_id, check=partial(runtime.check_reverse_forward, transport)
     )
     session_root = SessionRoot(transport, registry, handle_id, runtime.session_root(handle_id))
-    planned_mounts = (
-        [] if runtime.stages_mounts else [ResolvedMount(spec, spec.target_path) for spec in mounts]
-    )
-    session_data = runtime.plan(handle_id) | session_root.planned()
-    if config is not None:
-        session_data |= {
-            "mount_config": config.to_dict(),
-            "mounts": [mount.to_dict() for mount in planned_mounts],
-        }
+    session_data = _planned_data(runtime, handle_id, session_root, config, mounts)
 
     # Local ports are chosen this early because a backend that publishes its own ports,
     # such as Docker, must know them while it creates the runtime.
@@ -506,38 +572,39 @@ async def create_session(
     lifecycle.begin_creation(handle_id, session_type, session_data)
 
     runtime_attempted = False
+    step: SetupStep | None = "session_root"
     try:
         # A command that a cancellation stops waiting for can still take effect on the
         # destination, after a cleanup has looked for what it makes. So each of these steps
         # ends before a cancellation is raised, as each mount does.
         await settled(session_root.create())
+        step = "mounts"
         resolved_mounts = await _prepare_mounts(runtime, mount_manager, mounts)
+        # A failure of the registry says nothing about the tool.
+        step = None
         runtime.mark_acquiring(handle_id)
         runtime_attempted = True
+        step = "runtime"
         locator = await settled(
             runtime.acquire(handle_id, resolved_mounts), grace=runtime.acquire_grace
         )
+        step = "forwards"
         if resolved_forwards:
             await forward_manager.start(await runtime.connect_forwards(resolved_forwards))
         await _start_reverse_forwards(runtime, reverse_manager, reverse_specs)
+        step = None
         lifecycle.activate(handle_id, runtime.activation_payload(locator))
     # A cancellation too: its caller never learns the handle that names what was made. The
     # rollback is bounded by the timeout of the transport. A cancellation that meets it
     # gives it a grace to end, and then leaves the record for `cleanup_session()`.
     except (Exception, asyncio.CancelledError) as exc:
-
-        async def release_runtime() -> None:
-            """Release whatever runtime this attempt may have started."""
-            record = registry.get_session(handle_id)
-            if record is not None:
-                await runtime.release_own(handle_id, record["data"])
-
-        cleanup_error = await settled(
-            _roll_back(lifecycle, handle_id, exc, release_runtime if runtime_attempted else None)
-        )
+        release = partial(_release_attempt, runtime, handle_id) if runtime_attempted else None
+        cleanup_error = await settled(_roll_back(lifecycle, runtime, handle_id, exc, release))
         if isinstance(exc, asyncio.CancelledError):
             raise
         msg = f"Failed to create {session_type} session {runtime.locator!r}: {exc}"
-        raise SessionSetupError(msg, handle_id=handle_id, cleanup_error=cleanup_error) from exc
+        raise SessionSetupError(
+            msg, handle_id=handle_id, cleanup_error=cleanup_error, failed_step=step
+        ) from exc
     logger.info("Created %s session %r (%s)", session_type, handle_id, locator)
     return handle_id

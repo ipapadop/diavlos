@@ -23,6 +23,8 @@ Use `FileSessionRegistry`, or save it in your own way.
 
 Use Diavlos to:
 
+- Create a session [without the name of a tool][automatic-sessions]. Diavlos picks one that works on
+  the host.
 - Run commands in a session, and get the exit code and output of each one.
 - Start long jobs, and let a later process stream their output and get their exit code.
 - Open an interactive shell in a session.
@@ -182,7 +184,7 @@ and how to add and remove mounts while a session runs.
 `diavlos-cli` records its sessions in a JSON file, so that later commands can find them:
 
 ```shell
-handle=$(diavlos-cli create tmux build /srv/project --host user@host)
+handle=$(diavlos-cli create auto /srv/project --host user@host)
 diavlos-cli exec "$handle" 'make -j8 2>&1 | tail'
 diavlos-cli attach "$handle"
 diavlos-cli list
@@ -248,6 +250,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 [agent-quick-reference]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-quick-reference.md
 [agents]: https://github.com/ipapadop/diavlos/blob/main/AGENTS.md
 [architecture]: https://github.com/ipapadop/diavlos/blob/main/docs/architecture.md
+[automatic-sessions]: https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md#automatic-sessions
 [changelog]: https://github.com/ipapadop/diavlos/blob/main/CHANGELOG.md
 [cli]: https://github.com/ipapadop/diavlos/blob/main/docs/cli.md
 [concurrency]: https://github.com/ipapadop/diavlos/blob/main/docs/concurrency.md

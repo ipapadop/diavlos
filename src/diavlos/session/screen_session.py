@@ -2,10 +2,12 @@
 """A Diavlos session backed by a GNU Screen session."""
 
 import logging
+import secrets
 import shlex
 from collections.abc import Sequence
 from typing import Any, Self, cast
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.exceptions import SessionExecutionError
 from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, ReverseForwardSpec
 from diavlos.mount import MountManager, MountSpec, SSHFSConfig
@@ -54,6 +56,7 @@ class ScreenSession(SpooledSession):
     workspace: str
     registry_schema = ScreenSessionData
     runtime_class = ScreenRuntime
+    automatic = True
 
     def __init__(
         self,
@@ -182,6 +185,28 @@ class ScreenSession(SpooledSession):
             workspace=runtime.workspace,
             registry=registry,
         )
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        """Map the arguments of an automatic creation to those of `create()`.
+
+        Args:
+            request: What the caller asks for.
+
+        Returns:
+            The arguments, with a random session name.
+
+        Raises:
+            ValueError: If the caller chose a parent directory for the session root.
+        """
+        if request.session_root_parent is not None:
+            msg = "screen does not support session_root_parent"
+            raise ValueError(msg)
+        return {
+            "session_name": f"diavlos-{secrets.token_hex(4)}",
+            "workspace": request.workspace,
+            **request.resource_options(),
+        }
 
     def runtime_data(self) -> dict[str, Any]:
         """Return the screen session name this session owns.

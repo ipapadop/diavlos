@@ -2,9 +2,12 @@
 """Main diavlos module for managing sessions across multiple hosts."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from enum import StrEnum
+from types import EllipsisType
 from typing import Any, Literal, NamedTuple, overload
+
+from . import automatic
 
 # The module, because it imports `DockerSession`, and with it the Docker SDK, on first use only.
 from . import session as session_package
@@ -15,9 +18,11 @@ from .forward import ForwardSpec, ReverseForwardSpec
 from .mount import MountSpec, SSHFSConfig
 from .registry import SessionRecordState, SessionRegistry
 from .registry.schema import validate_handle_id
-from .runtime import RuntimeStatus
+from .runtime import Runtime, RuntimeStatus
 from .session import DtachSession, EndedSession, Session, SessionFactory, TmuxSession
 from .session_type import SessionType
+from .tool_check import check_host
+from .tools import Feature, ToolStatus
 from .transport import SSHTransport, Transport
 
 logger = logging.getLogger(__name__)
@@ -159,6 +164,7 @@ class Diavlos:
         reverse_forwards: Sequence[ReverseForwardSpec] = ...,
         stop_timeout: int = ...,
         session_root_parent: str | None = ...,
+        enter_workspace: bool = ...,
         user_data: object = ...,
     ) -> DtachSession: ...
 
@@ -190,6 +196,114 @@ class Diavlos:
         """
         self._check_host(kwargs.setdefault("host", self.host))
         return await self.factory.create(session_type, self.transport, self.registry, **kwargs)
+
+    async def create_auto_session(
+        self,
+        *,
+        workspace: str,
+        needs: Iterable[Feature | str] = (),
+        image: str | None = None,
+        host: str | EllipsisType | None = ...,
+        mounts: Sequence[MountSpec] = (),
+        mount_config: SSHFSConfig | None = None,
+        forwards: Sequence[ForwardSpec] = (),
+        reverse_forwards: Sequence[ReverseForwardSpec] = (),
+        session_root_parent: str | None = None,
+        user_data: object = None,
+    ) -> Session:
+        """Create a session without naming its type.
+
+        The first type that works on the host is used: tmux, screen, dtach, and then each custom
+        type that sets `automatic`, in the order of registration. If a tool fails to start the
+        session and nothing is left of the attempt, the next type is tried. After any other
+        failure, the call stops. `Session.session_type` names the picked type.
+
+        Docker, and any custom type that isolates its sessions, takes part only if `needs` has
+        `Feature.ISOLATION`. The workspace is then a directory in the container, which doesn't hold
+        the files of the host.
+
+        Args:
+            workspace: The directory the session starts in. It must exist, unless it is in one of
+                the `mounts` or the session is isolated.
+            needs: The features that the session must have, as `Feature` values or their names.
+            image: The image of the container, which Docker needs. Only with `Feature.ISOLATION`.
+            host: The host string, such as `user@address`, or `None` for the local machine.
+                Defaults to the `host` of this instance.
+            mounts: The caller directories the session mounts.
+            mount_config: The SSHFS configuration, required when `mounts` is non-empty.
+            forwards: The ports of the session to make reachable on the caller's machine.
+            reverse_forwards: The ports of the caller's machine to make reachable from the session.
+            session_root_parent: The absolute directory on the host that will hold the session root,
+                or `None` for `/tmp`. A type that can't use it is passed over.
+            user_data: A value stored in the registry alongside the session.
+
+        Returns:
+            A new session instance.
+
+        Raises:
+            ForwardConfigurationError: If the forwards or reverse forwards are invalid.
+            ForwardSetupError: If no local port or control socket is available for a forward.
+            MountConfigurationError: If the mounts or their configuration are invalid.
+            NoUsableToolError: If no type can start the session. Its `tools` holds the reason for
+                each type.
+            SessionHostError: If `host` isn't one this instance reaches.
+            SessionSetupError: If the workspace can't be entered, or the creation fails in a way
+                that another tool can't repair. Its `cleanup_error` holds any rollback failure.
+            TransportError: If the command that checks the host fails.
+            ValueError: If `workspace` is empty, `needs` has an unknown feature, `image` is given
+                without `Feature.ISOLATION`, or `session_root_parent` is invalid.
+        """
+        session_host = self.host if isinstance(host, EllipsisType) else host
+        self._check_host(session_host)
+        request = automatic.make_request(
+            workspace=workspace,
+            needs=needs,
+            image=image,
+            mounts=mounts,
+            mount_config=mount_config,
+            forwards=forwards,
+            reverse_forwards=reverse_forwards,
+            session_root_parent=session_root_parent,
+        )
+        return await automatic.create(
+            request,
+            transport=self.transport,
+            factory=self.factory,
+            host=session_host,
+            user_data=user_data,
+            create_session=self.create_session,
+        )
+
+    async def check_tools(self) -> list[ToolStatus]:
+        """Check which session types can be used on the host of this instance.
+
+        The shell tools are checked with one command on the host, and Docker through its daemon.
+        Nothing is created or recorded. A type is left out if its class doesn't set `automatic`,
+        or its runtime has no check.
+
+        Returns:
+            The status of each type, in the order that automatic creation prefers them.
+
+        Raises:
+            TransportError: If the command on the host fails.
+        """
+        classes = await self.factory.automatic_classes(docker=True)
+        runtimes = [session_class.runtime_class for session_class in classes]
+
+        async def check(runtime: type[Runtime] | None) -> list[ToolStatus]:
+            """Check the service of one runtime, or for `None` all shell tools."""
+            if runtime is None:
+                return list((await check_host(self.transport, runtimes)).tools.values())
+            status = await runtime.check_service(self.host)
+            return [] if status is None else [status]
+
+        found = await map_bounded(len(runtimes) + 1, check, [None, *runtimes])
+        statuses = {status.session_type: status for group in found for status in group}
+        return [
+            statuses[runtime.session_type]
+            for runtime in runtimes
+            if runtime.session_type in statuses
+        ]
 
     def list_sessions(self, *, include_incomplete: bool = False) -> list[str]:
         """List session handle IDs.

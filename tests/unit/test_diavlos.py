@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import docker
 import pytest
 
-from diavlos import MountSpec, ResourceState, SessionType, SSHFSConfig
+from diavlos import MountSpec, ResourceState, SessionType, SSHFSConfig, ToolStatus
 from diavlos.command import Command
 from diavlos.diavlos import Diavlos, SessionStatus
 from diavlos.exceptions import (
@@ -23,11 +23,19 @@ from diavlos.exceptions import (
 )
 from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRecordState, SessionRegistry
-from diavlos.runtime import RuntimeStatus
+from diavlos.runtime import DockerRuntime, Runtime, RuntimeStatus
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.tmux import TmuxRuntime
-from diavlos.session import DockerSession, DtachSession, Session, SessionFactory, TmuxSession
+from diavlos.session import (
+    DockerSession,
+    DtachSession,
+    ScreenSession,
+    Session,
+    SessionFactory,
+    TmuxSession,
+)
 from diavlos.session_root import session_root_path
+from diavlos.tool_check import HostCheck
 from diavlos.transport import LocalTransport, SSHTransport
 from tests.unit.fakes import PerSessionTransport, ScriptedTransport, registry_mock, tmux_data
 
@@ -377,7 +385,9 @@ async def test_terminate_unbuildable_session() -> None:
     lookup, jobs, kill = transport.commands
     assert "list-panes" in lookup
     assert "/tmp/diavlos-session-h/jobs/*" in jobs
-    assert kill == TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")
+    assert kill == TmuxRuntime.bounded(
+        TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")
+    )
 
 
 @pytest.mark.parametrize("retry", ["terminate_session", "cleanup_session"])
@@ -445,7 +455,7 @@ async def test_cleanup_pending_record() -> None:
 
     assert diavlos.registry.get_session("h") is None
     assert transport.commands == [
-        TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h"),
+        TmuxRuntime.bounded(TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")),
     ]
 
 
@@ -640,7 +650,9 @@ async def test_reconcile_incomplete_on_request() -> None:
     assert report.incomplete == []
     assert diavlos.list_sessions(include_incomplete=True) == []
     assert transport.commands == [
-        TmuxRuntime.targeted_command("diavlos-half", "kill-session", owner="half"),
+        TmuxRuntime.bounded(
+            TmuxRuntime.targeted_command("diavlos-half", "kill-session", owner="half")
+        ),
     ]
 
 
@@ -966,3 +978,105 @@ def test_create_session_overloads(session_class: type[Session]) -> None:
 
     expected = keywords(inspect.signature(session_class.create))
     assert keywords(overload) == {**expected, "user_data": (object, False)}
+
+
+def _status(session_type: str) -> ToolStatus:
+    return ToolStatus(session_type, version="1", features=frozenset(), reason=None)
+
+
+class _CustomRuntime(TmuxRuntime):
+    session_type = "custom"
+
+    @classmethod
+    def check_command(cls) -> str | None:
+        return "true"
+
+
+class _CustomSession(TmuxSession):
+    runtime_class = _CustomRuntime
+    automatic = True
+
+
+@pytest.fixture
+def host_checks(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Answer the shell check and the Docker check without reaching a host."""
+
+    async def check_host(_transport: object, runtimes: list[type[Runtime]]) -> HostCheck:
+        checked = [r.session_type for r in runtimes if r.check_command() is not None]
+        return HostCheck({name: _status(name) for name in checked}, None)
+
+    service = AsyncMock(return_value=_status("docker"))
+    monkeypatch.setattr("diavlos.diavlos.check_host", check_host)
+    monkeypatch.setattr(DockerRuntime, "check_service", service)
+    return service
+
+
+@pytest.mark.usefixtures("custom_types")
+async def test_check_tools_order(host_checks: AsyncMock) -> None:
+    """The built-in types keep their rank, custom types follow, and Docker is last."""
+    SessionFactory.register("custom", _CustomSession)
+    diavlos = Diavlos(ScriptedTransport(), SessionFactory(), host="user@host")
+
+    types = [status.session_type for status in await diavlos.check_tools()]
+
+    assert types == ["tmux", "screen", "dtach", "custom", "docker"]
+    host_checks.assert_awaited_once_with("user@host")
+
+
+@pytest.mark.usefixtures("custom_types", "host_checks")
+@pytest.mark.parametrize("opts_in", [False, True])
+async def test_check_tools_leaves_out(*, opts_in: bool) -> None:
+    """A type that does not opt in, or that nothing can check, is left out."""
+
+    class UncheckedRuntime(TmuxRuntime):
+        session_type = "custom"
+
+        @classmethod
+        def check_command(cls) -> str | None:
+            return None
+
+    class UncheckedSession(TmuxSession):
+        runtime_class = UncheckedRuntime if opts_in else _CustomRuntime
+        automatic = opts_in
+
+    SessionFactory.register("custom", UncheckedSession)
+
+    statuses = await Diavlos(ScriptedTransport(), SessionFactory()).check_tools()
+
+    assert [status.session_type for status in statuses] == ["tmux", "screen", "dtach", "docker"]
+
+
+@pytest.mark.usefixtures("host_checks")
+async def test_check_tools_records_nothing() -> None:
+    registry = SessionRegistry()
+    before = copy.deepcopy(registry.data)
+
+    await Diavlos(ScriptedTransport(), SessionFactory(), registry).check_tools()
+
+    assert registry.data == before
+
+
+@pytest.mark.usefixtures("host_checks")
+async def test_check_tools_unreachable_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "diavlos.diavlos.check_host", AsyncMock(side_effect=TransportError("ssh down"))
+    )
+
+    with pytest.raises(TransportError, match="ssh down"):
+        await Diavlos(ScriptedTransport(), SessionFactory()).check_tools()
+
+
+@pytest.mark.parametrize(
+    ("session_class", "session_type"),
+    [
+        (TmuxSession, "tmux"),
+        (ScreenSession, "screen"),
+        (DtachSession, "dtach"),
+        (DockerSession, "docker"),
+    ],
+)
+def test_built_in_types_are_automatic(session_class: type[Session], session_type: str) -> None:
+    assert session_class.automatic
+    assert not Session.automatic
+    # The property reads the class alone, so the session needs no state.
+    assert object.__new__(session_class).session_type == session_type

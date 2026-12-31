@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from types import TracebackType
 from typing import Any, ClassVar, Self
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.command import CommandResult, validate_command_scope
 from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, map_bounded, settled
 from diavlos.exceptions import (
@@ -69,6 +70,10 @@ class Session(ABC):
 
     Attributes:
         registry_schema: The TypedDict describing the data the session stores in the registry.
+        automatic: `True` if the type takes part in the check of tools and in automatic creation;
+            `False` otherwise. Only the value that a class sets itself counts, so a registered
+            subclass of such a class has to set it again. The class also defines
+            `automatic_options()`, unless it inherits one that fits.
         handle_id: The unique handle identifier for the session.
         host: The host string the session runs on, or `None` for the local machine.
         registry: The registry holding the session's record.
@@ -87,6 +92,7 @@ class Session(ABC):
 
     registry_schema: ClassVar[type]
     runtime_class: ClassVar[type[Runtime]]
+    automatic: ClassVar[bool] = False
     _HOME_COMMAND: ClassVar[str] = 'printf %s "${HOME-}"'
     handle_id: str
     host: str | None
@@ -189,6 +195,27 @@ class Session(ABC):
         Returns:
             A newly created and initialized session instance.
         """
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        """Map the arguments of an automatic creation to those of `create()`.
+
+        A type that sets `automatic` defines this method. It is called before anything is created,
+        and must not reach the host. Refuse what the type can't take, rather than ignore it.
+
+        Args:
+            request: What the caller asks for.
+
+        Returns:
+            The keyword arguments of `create()`, except `host`, which is always passed.
+
+        Raises:
+            ValueError: If the type can't take an argument. It is then passed over, with the message
+                as the reason. A `DiavlosError` has the same effect.
+            NotImplementedError: If the type doesn't define the method.
+        """
+        msg = f"{cls.__name__} sets automatic but does not define automatic_options()"
+        raise NotImplementedError(msg)
 
     @abstractmethod
     async def run_cmd(self, command: str) -> str:
@@ -405,6 +432,15 @@ class Session(ABC):
             TransportError: If the transfer fails.
         """
         await self.transport.pull(remote_path, local_path)
+
+    @property
+    def session_type(self) -> str:
+        """The name of the session's type.
+
+        Returns:
+            The name, such as `tmux`.
+        """
+        return str(self.runtime_class.session_type)
 
     @property
     def forwards(self) -> list[ResolvedForward]:

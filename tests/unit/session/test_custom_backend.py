@@ -4,13 +4,17 @@
 import asyncio
 import json
 import os
+import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
 
 from diavlos import (
     Diavlos,
+    Feature,
+    NoUsableToolError,
     SessionCleanupError,
     SessionExecutionError,
     SessionFactory,
@@ -18,6 +22,9 @@ from diavlos import (
     TransportError,
 )
 from diavlos.runtime import RuntimeStatus
+from diavlos.runtime.dtach import DtachRuntime
+from diavlos.runtime.screen import ScreenRuntime
+from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session_root import session_root_path
 from diavlos.transport import LocalTransport
 from examples import custom_backend as example_custom_backend
@@ -64,6 +71,45 @@ async def test_public_entry_point(diavlos: Diavlos, local_session_root: Path) ->
         RuntimeStatus.ABSENT
     )
     assert not root.exists()
+    assert diavlos.registry.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.usefixtures("custom_types")
+async def test_automatic_session(
+    diavlos: Diavlos, local_session_root: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A custom type that opts in is picked if no built-in tool works. One that doesn't never is."""
+    for runtime in (TmuxRuntime, ScreenRuntime, DtachRuntime):
+        monkeypatch.setattr(runtime, "executable", "no-such-program")
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await diavlos.create_auto_session(workspace=str(tmp_path))
+    assert excinfo.value.tools == [
+        ("tmux", "not installed"),
+        ("screen", "not installed"),
+        ("dtach", "not installed"),
+    ]
+
+    # The page is the only copy of this type, so its code runs as written.
+    monkeypatch.setitem(sys.modules, "custom_backend", example_custom_backend)
+    page = Path(__file__).parents[3] / "docs" / "custom-backends.md"
+    [code] = [
+        c
+        for c in re.findall(r"```python\n(.*?)```", page.read_text(), re.DOTALL)
+        if "automatic =" in c
+    ]
+    exec(code, {"__name__": "workspace_shell"})  # noqa: S102
+    workspace = tmp_path / "it's a workspace"
+    workspace.mkdir()
+
+    session = await diavlos.create_auto_session(workspace=str(workspace), needs={Feature.JOBS})
+    try:
+        record = diavlos.registry.get_session(session.handle_id)
+        assert record["type"] == session.session_type == "workspace-shell"
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{workspace}\n"
+    finally:
+        await session.terminate()
+
     assert diavlos.registry.list_sessions(include_incomplete=True) == []
 
 

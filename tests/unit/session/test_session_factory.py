@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import logging
-from collections.abc import Iterator
 from enum import Enum
 from typing import Any, Literal, NotRequired, Optional, TypedDict
 from unittest.mock import MagicMock
@@ -17,16 +16,7 @@ from diavlos.session import DockerSessionData, SessionFactory, register_session
 from diavlos.session_type import session_type_name
 from diavlos.transport import LocalTransport, Transport
 
-
-@pytest.fixture(autouse=True)
-def clean_registry(monkeypatch) -> Iterator[None]:
-    """Fixture to restore the SessionFactory session classes and schemas after each test."""
-    monkeypatch.setattr(SessionFactory, "_session_classes", SessionFactory._session_classes.copy())
-    schemas = registered_schemas()
-    old_schemas = schemas.copy()
-    yield
-    schemas.clear()
-    schemas.update(old_schemas)
+pytestmark = pytest.mark.usefixtures("custom_types")
 
 
 class MockDockerRuntime:

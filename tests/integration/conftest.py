@@ -55,6 +55,12 @@ def local_tmux_transport(local_transport: LocalTransport) -> LocalTransport:
 
 
 @pytest.fixture
+def local_screen_transport(local_transport: LocalTransport) -> LocalTransport:
+    support.require_local_commands(("screen", "pkill", "pgrep"), "screen integration")
+    return local_transport
+
+
+@pytest.fixture
 def local_dtach_transport(local_transport: LocalTransport) -> LocalTransport:
     support.require_local_commands(("dtach", "pkill", "pgrep"), "dtach integration")
     return local_transport
@@ -85,6 +91,16 @@ def ssh_transport(ssh_host: str) -> SSHTransport:
 @pytest.fixture
 def ssh_tmux_transport(ssh_transport: SSHTransport) -> SSHTransport:
     support.require_command(ssh_transport.host, "tmux", "tmux over SSH")
+    return ssh_transport
+
+
+@pytest.fixture
+def ssh_screen_transport(ssh_transport: SSHTransport) -> SSHTransport:
+    support.require_commands(
+        ssh_transport.host,
+        ("screen", "pkill", "pgrep"),
+        "screen over SSH",
+    )
     return ssh_transport
 
 

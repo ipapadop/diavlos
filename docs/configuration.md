@@ -42,6 +42,7 @@ name of the helper.
 | Class | Variables |
 |---|---|
 | `TmuxRuntime` | `executable` (tmux), `pgrep_executable`, `pkill_executable`, `timeout_executable` |
+| `ScreenRuntime` | `executable` (screen), `pgrep_executable`, `pkill_executable`, `timeout_executable` |
 | `DtachRuntime` | `executable` (dtach), `pgrep_executable`, `pkill_executable`, `timeout_executable` |
 | `DockerRuntime` | `executable` (docker, for the `exec` and `cp` commands that a session runs), `ss_executable` |
 | `SSHTransport` | `executable` (ssh), `scp_executable` |
@@ -72,7 +73,7 @@ If a host lacks one of these programs, as macOS does, Diavlos uses a replacement
 
 | Variable | Replacement |
 |---|---|
-| `timeout_executable` | `/usr/bin/perl`. A path that you set gets no replacement. |
+| `timeout_executable` | `/usr/bin/perl`. A path that you set gets no replacement. Screen sessions still need `timeout`. |
 | `findmnt_executable` | `/usr/bin/perl`, on macOS only |
 | `unmount_executables` | `/sbin/umount`, on macOS only |
 | `ss_executable` | `netstat` |

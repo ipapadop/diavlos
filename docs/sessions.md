@@ -66,12 +66,19 @@ user started after the Diavlos session ended. Diavlos never types into it, captu
 ### screen
 
 A screen session needs GNU Screen 4.0 or newer on the session host. On an older version, creation
-raises `SessionSetupError`. Screen 5.x uses the same commands.
+raises `SessionSetupError`. Screen 5.x uses the same commands. screen sessions are [not supported on a
+macOS session host](requirements.md#supported-platforms).
+
+The `workspace` must be a directory that the shell can enter, or creation fails.
+
+`screen` reports success before the session runs. Creation therefore waits until the session answers,
+and raises `SessionSetupError` if it does not within about 5 seconds.
 
 The session name must meet these rules, or creation raises `SessionSetupError`:
 
 - It is not empty.
 - It contains no whitespace, control character, `/`, or backslash.
+- It is at most 34 bytes long, so that the path of the screen socket fits in a socket address.
 
 Screen matches `-S` names by prefix. To ensure commands act only on the session that the record
 owns, Diavlos runs each screen session in its own private `SCREENDIR` under
@@ -87,6 +94,10 @@ in `<session root>/dtach`.
 
 The session runs `/bin/bash`. If the session host does not have it, pass another shell to
 `create_session()`, such as `shell="/bin/sh"`.
+
+The record holds the `workspace`, but the shell does not start there. To start it in the
+`workspace`, pass `enter_workspace=True`. Creation then fails if the shell cannot enter the
+directory.
 
 To attach without Diavlos, run `dtach -a <session.socket_path>` on the session host. To detach,
 press `Ctrl-\`.
@@ -141,6 +152,7 @@ The directory must meet these rules, or creation raises `ValueError` or `Session
 - For a dtach session, the path has at most 37 bytes, because the path of a Unix socket is limited.
 - For a tmux session, the path has at most 64 bytes, because the terminal limits the length of a line.
   If the path has a character that a shell must quote, such as a space, the quotes count too.
+- A screen session does not take the option.
 
 The record stores the path, so later processes find the session without the option. Nothing removes
 the session root after a restart of the host, as many hosts do in `/tmp`. To remove it, call
@@ -152,12 +164,102 @@ make an empty one in its place first. Do not use a mount point itself as the dir
 directory below it. Diavlos cannot tell an unmounted mount point from an empty directory, and would
 delete the record.
 
+### Lost connection to Docker
+
+If the connection to the Docker daemon is lost, or the daemon takes too long, while Diavlos creates a
+container, the daemon can still finish that container. `create_session()` then raises
+`SessionSetupError` with a `cleanup_error`, releases nothing, and keeps the record. When the daemon
+answers again, pass the `handle_id` of the error to `cleanup_session()`. It removes the container and
+deletes the record. `reconcile(cleanup_incomplete=True)` does the same for all such records.
+
 ### Custom types
 
 To add a session type of your own, call `register_session("name")`. `create_session()` then takes
 that name, and the registry stores the records of that type. See [Custom
 backends](custom-backends.md) and
 [examples/custom_backend.py](../examples/custom_backend.py).
+
+## Automatic sessions
+
+`create_auto_session()` creates a session without the name of a type. Diavlos picks the first type
+that works on the session host:
+
+```python
+from diavlos import Feature
+
+session = await diavlos.create_auto_session(workspace="/tmp", needs={Feature.INTERRUPT})
+print(session.session_type)  # Such as tmux.
+```
+
+The order is tmux, screen, dtach, the [custom types that take
+part](custom-backends.md#5-take-part-in-automatic-creation) in the order of their registration, and
+then Docker. Diavlos checks the host again in each call and remembers no earlier result. The record
+holds the picked type, so a later process uses the session like any other.
+
+The session starts in `workspace`, which must be a directory that the shell can enter. `needs` names
+the [features](cli.md#automatic-sessions) that the session must have, as `Feature` values or as
+strings. Diavlos passes over a type that lacks one of them.
+
+The mounts, the forwards, `session_root_parent`, `host`, and `user_data` mean the same as for
+`create_session()`. Diavlos also passes over a type that cannot take one of these arguments. For
+example, screen does not take a `session_root_parent`.
+
+### Isolation
+
+Docker takes part only if `needs` has `Feature.ISOLATION`, because the files of the host are not in
+the container. Docker is then the only built-in type that fits, and it needs an `image`:
+
+```python
+session = await diavlos.create_auto_session(
+    workspace="/work", needs={Feature.ISOLATION}, image="alpine:3.20"
+)
+```
+
+`workspace` is then an absolute path in the container. Docker creates the directory if the image
+does not have it. An `image` without `Feature.ISOLATION` raises `ValueError`.
+
+The container runs the main process of the image, in a terminal. An interactive shell, as in
+`alpine`, therefore keeps running. If the main process of an image ends, the session can run no
+commands. For such an image, use `create_session()` with a `command` in the [container
+options](#container-options).
+
+### When the next type is tried
+
+Diavlos tries the next type only if the tool is the problem and nothing is left of the attempt:
+
+| Case | Result |
+|---|---|
+| The tool is not usable, or fails to start the session | The next type is tried |
+| No type is left | `NoUsableToolError`. Its `tools` attribute holds the reason for each type |
+| The `workspace` cannot be entered | `SessionSetupError`, before any type is tried |
+| A forward finds no free local port, or no private directory for its control socket | `ForwardSetupError`, before the session is recorded |
+| The session root, a mount, or the start of a forward fails | `SessionSetupError`, because another tool would fail too. Its `failed_step` names the step |
+| Something is left of the attempt | `SessionSetupError` with a `cleanup_error`. Pass its `handle_id` to `cleanup_session()` |
+| The host does not answer | `TransportError`, or `SessionSetupError` if the creation had begun |
+| The connection to the Docker daemon is lost during the creation | `SessionSetupError` with a `cleanup_error`. See [Lost connection to Docker](#lost-connection-to-docker) |
+| The tmux server does not answer the check of the session name within 5 seconds, or within about half of the `timeout` of the transport if that is less | The next type is tried |
+| tmux hangs for 30 seconds while it starts the session, or until 2 seconds before the `timeout` of the transport if that is less | The next type is tried if nothing is left of the attempt |
+| With isolation, the Docker daemon does not answer its check | Docker is not usable, so `NoUsableToolError` if no other type is left |
+
+If `workspace` is in one of the `mounts`, it can be absent until the mount is made. Diavlos then
+does not check it first. If the tool cannot start the session, the call stops, because the
+`workspace` can be the cause.
+
+### Check the tools of a host
+
+`check_tools()` reports which types work on the host of the `Diavlos` object. It creates and records
+nothing:
+
+```python
+for status in await diavlos.check_tools():
+    print(status.session_type, status.usable, status.version, status.reason)
+```
+
+It returns a `ToolStatus` for each type, in the order above. `features` holds what the type can do,
+and `reason` says why a type is not usable. One command on the host checks tmux, screen, and dtach,
+with a limit of 5 seconds for each, so a tool that hangs does not hide the others. The Docker daemon
+gets 10 seconds. If the command on the host fails, for example because the host does not answer,
+`check_tools()` raises `TransportError`.
 
 ## Container options
 

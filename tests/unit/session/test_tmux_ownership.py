@@ -24,7 +24,7 @@ from diavlos.diavlos import SessionStatus
 from diavlos.exceptions import SessionSetupError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus
-from diavlos.runtime.tmux import TmuxNewSessionCommand, TmuxRuntime
+from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import SessionFactory
 from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
@@ -192,8 +192,9 @@ async def test_create_records_tag_first() -> None:
     seen: list[dict[str, Any]] = []
 
     def run(command: str | Command) -> str:
-        if isinstance(command, TmuxNewSessionCommand):
-            record = registry.get_session(command.owner)
+        if "new-session" in str(command):
+            (handle_id,) = registry.list_sessions(include_incomplete=True)
+            record = registry.get_session(handle_id)
             assert record is not None
             seen.append(dict(record["data"]))
         return "1"

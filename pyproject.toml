@@ -101,6 +101,7 @@ markers = [
     "local: tests that use local host capabilities",
     "ssh: tests that require non-interactive SSH and SCP access",
     "tmux: tests that require the tmux executable",
+    "screen: tests that require the screen executable",
     "dtach: tests that require the dtach executable",
     "docker: tests that require a reachable Docker daemon and a pre-pulled image",
     "sshfs: tests that require FUSE, sshfs, and reverse SSH back to the caller",

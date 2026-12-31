@@ -28,6 +28,7 @@ from diavlos import (
     CommandResult,
     ContainerOptions,
     Diavlos,
+    Feature,
     ForwardCleanupError,
     ForwardConfigurationError,
     ForwardSetupError,
@@ -38,6 +39,7 @@ from diavlos import (
     LocalTransport,
     MountAccess,
     MountSpec,
+    NoUsableToolError,
     ResolvedForward,
     ResolvedMount,
     ResolvedReverseForward,
@@ -52,6 +54,7 @@ from diavlos import (
     SSHFSConfig,
     SyncFailure,
     SyncMapping,
+    ToolStatus,
     TransportError,
     cli,
 )
@@ -816,6 +819,11 @@ def test_uses_public_package_only() -> None:
     assert imported == {"diavlos"}
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [["docker", "alpine"], ["auto", "/w"]],
+    ids=["docker", "auto"],
+)
 @pytest.mark.parametrize("interrupts", [1, 2])
 def test_interrupted_create(
     file: cli.RegistryFile,
@@ -823,6 +831,7 @@ def test_interrupted_create(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     interrupts: int,
+    arguments: list[str],
 ) -> None:
     """A step that nothing can stop holds the first interrupt, and a second one ends the wait."""
     hosts[None] = _host()
@@ -840,7 +849,7 @@ def test_interrupted_create(
         await wait_until(lambda: creation.cancelling() > 0, description="the first interrupt")
         interrupt_in(0.2)
 
-    async def create_session(self: Diavlos, _kind: SessionType, **_options: Any) -> None:
+    async def create_session(self: Diavlos, *_kind: SessionType, **_options: Any) -> None:
         _add(self.registry, "new", state=SessionRecordState.CREATING)
         creation = asyncio.current_task()
         assert creation is not None
@@ -857,14 +866,207 @@ def test_interrupted_create(
                 again.cancel()
 
     monkeypatch.setattr(Diavlos, "create_session", create_session)
+    monkeypatch.setattr(Diavlos, "create_auto_session", create_session)
 
-    assert _run(file, "create", "docker", "alpine") == cli.INTERRUPTED
+    assert _run(file, "create", *arguments) == cli.INTERRUPTED
 
     error = capsys.readouterr().err
     assert error.count("Interrupt again") == 1
     assert ("diavlos-cli terminate new" in error) == (interrupts == 2)
     assert "terminate old" not in error
     assert _handles(file) == (["old"] if interrupts == 1 else ["old", "new"])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "options"),
+    [
+        (["sub"], {"workspace": "{cwd}/sub"}),
+        (["/w", "--host", "far", "--label", "me"], {"workspace": "/w"}),
+        (
+            ["/w", "--need", "attach", "--need", "jobs", "--session-root-parent", "/data"],
+            {"workspace": "/w", "needs": ["attach", "jobs"], "session_root_parent": "/data"},
+        ),
+        (
+            ["/w", "--need", "isolation", "--image", "alpine"],
+            {"workspace": "/w", "needs": ["isolation"], "image": "alpine"},
+        ),
+    ],
+)
+def test_create_auto(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    options: dict[str, Any],
+) -> None:
+    hosts.update({None: _host(), "far": _host()})
+    session = MagicMock(handle_id="new", session_type="tmux")
+    session.__enter__.return_value = session
+    created: list[tuple[str | None, dict[str, Any], Any]] = []
+
+    async def create_auto_session(self: Diavlos, **kwargs: Any) -> MagicMock:
+        user_data = kwargs.pop("user_data")
+        created.append((self.host, kwargs, user_data))
+        _add(self.registry, "new")
+        return session
+
+    monkeypatch.setattr(Diavlos, "create_auto_session", create_auto_session)
+
+    assert _run(file, "create", "auto", *arguments) == 0
+
+    expected = {"needs": [], "image": None, "session_root_parent": None} | options
+    expected["workspace"] = expected["workspace"].format(cwd=Path.cwd())
+    [(host, kwargs, user_data)] = created
+    assert (host, kwargs) == ("far" if "far" in arguments else None, expected)
+    assert user_data.keys() == {"created_at", "label"}
+    assert user_data["label"] == ("me" if "--label" in arguments else None)
+    assert capsys.readouterr() == ("new\n", "Picked tmux\n")
+    session.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["sub", "--host", "far"], "absolute path: 'sub'"),
+        (["sub", "--need", "isolation", "--image", "alpine"], "absolute path: 'sub'"),
+        ([""], "workspace must not be empty"),
+        (["", "--host", "far"], "workspace must not be empty"),
+        (["", "--need", "isolation", "--image", "alpine"], "workspace must not be empty"),
+        (["/w", "--image", "alpine"], "--image needs --need isolation"),
+        (["/w", "--image", ""], "--image needs --need isolation"),
+        (["/w", "--need", "isolation"], "--need isolation needs --image"),
+        (["/w", "--need", "isolation", "--image", ""], "--need isolation needs --image"),
+    ],
+)
+def test_create_auto_refuses_arguments(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    message: str,
+) -> None:
+    hosts.update({None: _host(), "far": _host()})
+
+    assert _run(file, "create", "auto", *arguments) == cli.FAILURE
+
+    output = capsys.readouterr()
+    assert message in output.err
+    assert output.out == ""
+    assert _handles(file) == []
+
+
+def test_create_auto_refuses_an_unknown_feature(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        _run(file, "create", "auto", "/w", "--need", "nope")
+
+    assert error.value.code == 2
+    assert "invalid choice: 'nope'" in capsys.readouterr().err
+
+
+def test_create_auto_names_why_each_type_was_passed_over(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts[None] = _host()
+    tools = [("tmux", "no tmux"), ("dtach", "failed:\n\x1b[2K")]
+    monkeypatch.setattr(
+        Diavlos, "create_auto_session", AsyncMock(side_effect=NoUsableToolError(tools))
+    )
+
+    assert _run(file, "create", "auto", "/w") == cli.FAILURE
+
+    error = (
+        "diavlos-cli: No tool can start the session\n  tmux: no tmux\n  dtach: failed:\\n\\x1b[2K\n"
+    )
+    assert capsys.readouterr() == ("", error)
+
+
+_STATUSES = [
+    ToolStatus(
+        "tmux",
+        version="3.4",
+        features=frozenset({Feature.JOBS, Feature.ATTACH}),
+        reason=None,
+    ),
+    ToolStatus("dtach", version="\x1b[2K", features=frozenset(), reason="bad\n\x07"),
+    ToolStatus(
+        "docker",
+        version=None,
+        features=frozenset({Feature.ISOLATION}),
+        reason="no daemon",
+    ),
+]
+
+
+@pytest.fixture
+def hosts_for_tools(hosts: dict[str | None, PerSessionTransport]) -> None:
+    hosts.update({None: _host(), "far": _host()})
+
+
+@pytest.fixture
+def checked(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Make each host report `_STATUSES`, and return the hosts that were asked."""
+    asked: list[str | None] = []
+
+    async def check_tools(self: Diavlos) -> list[ToolStatus]:
+        asked.append(self.host)
+        return _STATUSES
+
+    monkeypatch.setattr(Diavlos, "check_tools", check_tools)
+    return asked
+
+
+@pytest.mark.usefixtures("hosts_for_tools")
+def test_tools_prints_a_table(
+    file: cli.RegistryFile, checked: list[str | None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(file, "tools") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split() for line in lines] == [
+        ["TYPE", "USABLE", "VERSION", "FEATURES", "REASON"],
+        ["tmux", "yes", "3.4", "attach,jobs", "-"],
+        ["dtach", "no", "\\x1b[2K", "-", "bad\\n\\x07"],
+        ["docker", "no", "-", "isolation", "no", "daemon"],
+    ]
+    assert checked == [None]
+
+
+@pytest.mark.usefixtures("hosts_for_tools")
+def test_tools_prints_json_without_the_registry(
+    file: cli.RegistryFile, checked: list[str | None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    file.path.parent.mkdir()
+    file.path.write_text("{", encoding="utf-8")
+
+    assert _run(file, "tools", "--json", "--host", "far") == 0
+
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[0] == {
+        "type": "tmux",
+        "usable": True,
+        "version": "3.4",
+        "features": ["attach", "jobs"],
+        "reason": None,
+    }
+    assert [row["usable"] for row in rows] == [True, False, False]
+    assert checked == ["far"]
+    assert file.path.read_text(encoding="utf-8") == "{"
+
+
+@pytest.mark.usefixtures("hosts_for_tools")
+def test_tools_succeeds_if_nothing_is_usable(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(Diavlos, "check_tools", AsyncMock(return_value=_STATUSES[1:]))
+
+    assert _run(file, "tools") == 0
+    assert len(capsys.readouterr().out.splitlines()) == 3
 
 
 def _session_mock() -> MagicMock:
@@ -1301,6 +1503,16 @@ def test_push_and_pull_name_the_source_first(file: cli.RegistryFile, session: Ma
 
     session.sync_local_to_remote.assert_awaited_once_with("here", "/there")
     session.sync_remote_to_local.assert_awaited_once_with("/there", "here")
+
+
+def test_create_screen_takes_no_session_root_parent(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Screen can't keep its files elsewhere, so the option is refused before anything runs."""
+    with pytest.raises(SystemExit):
+        _run(file, "create", "screen", "work", "/w", "--session-root-parent", "/data")
+
+    assert "unrecognized arguments: --session-root-parent /data" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", ["", "http", ":80", "80:", "1:2:3", "0", "80:65536"])

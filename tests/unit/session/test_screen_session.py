@@ -1,15 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for the GNU Screen session backend."""
 
+import asyncio
+import os
+import shutil
+import signal
+import subprocess
+import uuid
+from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from diavlos import ScreenSession, SessionSetupError
+from diavlos import Diavlos, LocalTransport, ScreenSession, SessionFactory, SessionSetupError
+from diavlos.command import Command
+from diavlos.exceptions import SessionCleanupError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenConnection,
     ScreenRuntime,
+    ScreenStartCommand,
     chunk_stuff,
     escape_stuff,
     screen_command,
@@ -17,6 +28,12 @@ from diavlos.runtime.screen import (
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 from tests.unit.fakes import registry_mock
+from tests.waiting import wait_until
+
+needs_screen = pytest.mark.skipif(
+    None in map(shutil.which, ("screen", "timeout", "pgrep")),
+    reason="screen, its timeout, or pgrep missing",
+)
 
 
 @pytest.fixture
@@ -129,6 +146,24 @@ def test_validate_session_name_rejects_unsafe_names() -> None:
             ScreenRuntime.validate_session_name(name)
 
 
+def test_validate_session_name_rejects_a_name_too_long_for_the_socket() -> None:
+    """The socket path, `<SCREENDIR>/<pid>.<name>`, must fit in a socket address."""
+    screen_dir = ScreenRuntime.session_directory("12345678-1234-1234-1234-123456789012")
+    longest = "a" * 34
+
+    ScreenRuntime.validate_session_name(longest)
+    assert len(f"{screen_dir}/4194304.{longest}") == 107
+    with pytest.raises(SessionSetupError, match="longer than 34"):
+        ScreenRuntime.validate_session_name(longest + "a")
+
+
+def test_validate_session_name_counts_the_bytes_of_undecodable_text() -> None:
+    """Python holds a byte of an argument that isn't UTF-8 as a surrogate escape."""
+    ScreenRuntime.validate_session_name(os.fsdecode(b"\xe9" * 34))
+    with pytest.raises(SessionSetupError, match="longer than 34"):
+        ScreenRuntime.validate_session_name(os.fsdecode(b"\xe9" * 35))
+
+
 def test_screen_command_scopes_to_screendir() -> None:
     """Rendered screen commands are scoped to the private SCREENDIR and name."""
     command = screen_command("/tmp/diavlos-session-h/screen", "mysession", "-X", "quit")
@@ -138,6 +173,181 @@ def test_screen_command_scopes_to_screendir() -> None:
     assert "screen" in command
     assert "-S mysession" in command or "-S 'mysession'" in command
     assert command.endswith("-X quit")
+
+
+def test_start_fails_without_the_workspace() -> None:
+    """The shell never starts elsewhere when the workspace can't be entered."""
+    command = ScreenStartCommand("/r/screen", "s", "/a b", owner="h").render()
+
+    assert command.startswith("cd -- '/a b' && DIAVLOS_SESSION=h SCREENDIR=/r/screen screen ")
+    assert "|| cd" not in command
+
+
+@pytest.fixture
+def replace_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Return a function that sets what `screen -dm` does. Other commands run the real screen."""
+
+    def replace(start: str) -> None:
+        program = tmp_path / "screen"
+        program.write_text(
+            f"#!/bin/sh\nreal={shutil.which('screen')}\n"
+            f'case " $* " in *" -dm "*)\n{start}\nexit 0 ;;\nesac\nexec "$real" "$@"\n'
+        )
+        program.chmod(0o755)
+        monkeypatch.setattr(ScreenRuntime, "executable", str(program))
+
+    return replace
+
+
+def _late(seconds: float) -> str:
+    return f'(sleep {seconds}; exec "$real" "$@") >/dev/null 2>&1 &'
+
+
+def _screen_runs(session_name: str) -> bool:
+    found = subprocess.run(["pgrep", "-f", f"SCREEN -S {session_name} "], check=False)
+    return found.returncode == 0
+
+
+@needs_screen
+async def test_start_that_fails_silently(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    short_session_root_parent: Path,
+    replace_start: Callable[[str], None],
+) -> None:
+    """`screen -dm` exits with 0 before the detached process has a socket."""
+    replace_start(":")
+    monkeypatch.setattr(ScreenRuntime, "_start_polls", 2, raising=False)
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    with pytest.raises(SessionSetupError, match="did not start") as caught:
+        await diavlos.create_session("screen", session_name="s", workspace=str(tmp_path))
+
+    assert (caught.value.failed_step, caught.value.cleanup_error) == ("runtime", None)
+    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert list(short_session_root_parent.iterdir()) == []
+
+
+@needs_screen
+@pytest.mark.usefixtures("short_session_root_parent")
+async def test_start_that_takes_a_moment(
+    tmp_path: Path, replace_start: Callable[[str], None]
+) -> None:
+    replace_start(_late(0.5))
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    session = await diavlos.create_session("screen", session_name="s", workspace=str(tmp_path))
+    try:
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{tmp_path}\n"
+    finally:
+        await session.terminate()
+
+
+@needs_screen
+async def test_quit_of_a_stopped_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_session_root_parent: Path
+) -> None:
+    """A screen process that doesn't answer keeps its record, and doesn't hold the caller."""
+    del short_session_root_parent
+    monkeypatch.setattr(ScreenRuntime, "_runtime_timeout_seconds", 1)
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    found = subprocess.check_output(["pgrep", "-f", f"SCREEN -S {name} "], text=True)
+    server = int(found.split()[0])
+    os.kill(server, signal.SIGSTOP)
+    try:
+        async with asyncio.timeout(30):
+            with pytest.raises(SessionCleanupError):
+                await session.terminate(kill_children=False)
+        assert diavlos.list_sessions(include_incomplete=True) == [session.handle_id]
+    finally:
+        os.kill(server, signal.SIGCONT)
+        await diavlos.cleanup_session(session.handle_id)
+
+    assert not _screen_runs(name)
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.skipif(shutil.which("timeout") is None, reason="timeout missing")
+async def test_quit_that_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    screen = tmp_path / "screen"
+    screen.write_text('#!/bin/sh\n[ "$1" = -ls ] && exit 1\nexec sleep 60\n')
+    screen.chmod(0o755)
+    monkeypatch.setattr(ScreenRuntime, "executable", str(screen))
+    monkeypatch.setattr(ScreenRuntime, "_runtime_timeout_seconds", 1)
+
+    async with asyncio.timeout(20):
+        await ScreenRuntime.kill(
+            ScreenConnection(LocalTransport(), "h", str(tmp_path), "work"), "work"
+        )
+
+
+@pytest.mark.parametrize(("status", "gone"), [(1, True), (124, False), (127, False)])
+async def test_only_a_missing_session_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, *, gone: bool
+) -> None:
+    """A listing that ran out of time says nothing about the session."""
+    screen = tmp_path / "screen"
+    screen.write_text(f'#!/bin/sh\n[ "$1" != -ls ] || exit {status}\n')
+    screen.chmod(0o755)
+    limit = tmp_path / "limit"
+    limit.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    limit.chmod(0o755)
+    monkeypatch.setattr(ScreenRuntime, "executable", str(screen))
+    monkeypatch.setattr(ScreenRuntime, "timeout_executable", str(limit))
+    connection = ScreenConnection(LocalTransport(), "h", str(tmp_path), "work")
+
+    if gone:
+        await ScreenRuntime.kill(connection, "work")
+    else:
+        with pytest.raises(TransportError) as caught:
+            await ScreenRuntime.kill(connection, "work")
+        assert caught.value.exit_code == status
+
+
+class _SlowTransport(LocalTransport):
+    """Lets the late session appear just before the directory of its socket is removed."""
+
+    def __init__(self, parent: Path) -> None:
+        self.parent = parent
+
+    async def run(self, command: str | Command) -> str:
+        if "rmdir" in self._resolve(command) and list(self.parent.glob("*/screen")):
+            await wait_until(
+                lambda: bool(list(self.parent.glob("*/screen/*.*"))), description="the socket"
+            )
+        return await super().run(command)
+
+
+@needs_screen
+@pytest.mark.parametrize("during_rollback", [True, False])
+async def test_start_that_is_too_late(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    short_session_root_parent: Path,
+    replace_start: Callable[[str], None],
+    *,
+    during_rollback: bool,
+) -> None:
+    """The rollback ends a session that appears during it, and one that comes later can't start."""
+    replace_start(_late(0.7))
+    monkeypatch.setattr(ScreenRuntime, "_start_polls", 0, raising=False)
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    transport = _SlowTransport(short_session_root_parent) if during_rollback else LocalTransport()
+    diavlos = Diavlos(transport, SessionFactory())
+
+    try:
+        with pytest.raises(SessionSetupError, match="did not start") as caught:
+            await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+        await asyncio.sleep(1)
+
+        assert caught.value.cleanup_error is None
+        assert not _screen_runs(name)
+        assert list(short_session_root_parent.iterdir()) == []
+        assert diavlos.list_sessions(include_incomplete=True) == []
+    finally:
+        subprocess.run(["pkill", "-f", f"SCREEN -S {name} "], check=False)
 
 
 def test_runtime_plan_records_owned_session_name(mock_transport: MagicMock) -> None:

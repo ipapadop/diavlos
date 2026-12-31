@@ -6,6 +6,7 @@ import shlex
 from collections.abc import Sequence
 from typing import Any, NotRequired, Self
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.exceptions import SessionExecutionError, TransportError
 from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, ReverseForwardSpec
 from diavlos.mount import MountManager, MountSpec, SSHFSConfig
@@ -19,6 +20,7 @@ from diavlos.runtime.dtach import (
 )
 from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature
 from diavlos.transport import Transport
 
 from .session import Session
@@ -65,6 +67,7 @@ class DtachSession(SpooledSession):
     paths: DtachPaths
     registry_schema = DtachSessionData
     runtime_class = DtachRuntime
+    automatic = True
 
     def __init__(
         self,
@@ -176,6 +179,7 @@ class DtachSession(SpooledSession):
         reverse_forwards: Sequence[ReverseForwardSpec] = (),
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
         session_root_parent: str | None = None,
+        enter_workspace: bool = False,
     ) -> Self:
         """Create a new dtach session and initialize the remote environment.
 
@@ -186,8 +190,8 @@ class DtachSession(SpooledSession):
         Args:
             transport: The transport instance to use for session initialization.
             registry: The session registry instance for storing metadata.
-            workspace: The working directory recorded for the session. The shell doesn't start in
-                it.
+            workspace: The working directory recorded for the session. The shell starts in it
+                only if `enter_workspace` is `True`.
             shell: The shell the dtach process runs.
             host: The host string, such as `user@address`, or `None` for local.
             keep_log: If `True`, appends every line of the session's output to a log, enabling
@@ -205,6 +209,8 @@ class DtachSession(SpooledSession):
                 session root, or `None` for `/tmp`. It must exist, and other users must not be able
                 to replace what is in it. At most 37 bytes, because it is
                 part of the path of a socket.
+            enter_workspace: If `True`, the shell starts in `workspace`, and creation fails if the
+                directory can't be entered.
 
         Returns:
             A newly created and initialized `DtachSession` instance.
@@ -229,6 +235,7 @@ class DtachSession(SpooledSession):
             keep_log=keep_log,
             stop_timeout=stop_timeout,
             session_root_parent=session_root_parent,
+            enter_workspace=enter_workspace,
         )
         handle_id = await create_session(
             runtime,
@@ -245,6 +252,31 @@ class DtachSession(SpooledSession):
             registry=registry,
             keep_log=keep_log,
         )
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        """Map the arguments of an automatic creation to those of `create()`.
+
+        The session keeps a log only if `needs` has `Feature.CAPTURE`, because the log makes the
+        shell's stdout a pipe.
+
+        Args:
+            request: What the caller asks for.
+
+        Returns:
+            The arguments.
+
+        Raises:
+            ValueError: If the parent directory of the session root is too long.
+        """
+        DtachRuntime.validate_parent_length(request.session_root_parent)
+        return {
+            "workspace": request.workspace,
+            "enter_workspace": True,
+            "keep_log": Feature.CAPTURE in request.needs,
+            "session_root_parent": request.session_root_parent,
+            **request.resource_options(),
+        }
 
     def runtime_data(self) -> dict[str, Any]:
         """Return what locates this session's runtime when its record is gone.

@@ -23,7 +23,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Generator,
+    Iterable,
+    Sequence,
+)
 from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
@@ -36,6 +44,7 @@ from diavlos import (
     Diavlos,
     DiavlosError,
     EndedSession,
+    Feature,
     FileSessionRegistry,
     ForwardCleanupError,
     ForwardSetupError,
@@ -45,6 +54,7 @@ from diavlos import (
     MountAccess,
     MountCleanupError,
     MountSpec,
+    NoUsableToolError,
     ResourceState,
     ReverseForwardSpec,
     Session,
@@ -667,7 +677,7 @@ async def probe(registry: SessionRegistry) -> dict[str, SessionStatus | Exceptio
 
 
 async def create(file: RegistryFile, args: argparse.Namespace) -> int:
-    """Create a session and print its handle.
+    """Create a session of a named type and print its handle.
 
     Args:
         file: The registry file.
@@ -684,28 +694,115 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     if session_type is SessionType.DOCKER:
         options = docker_options(args)
     else:
-        workspace = args.workspace
-        if args.host is None:
-            workspace = absolute_path(workspace)
-        elif not workspace.startswith("/"):
-            msg = f"The workspace on a remote host must be an absolute path: {workspace!r}"
-            raise ValueError(msg)
-        options = {"workspace": workspace}
+        options = {"workspace": host_workspace(args.workspace, args.host)}
         if session_type is SessionType.TMUX or session_type is SessionType.SCREEN:
             options["session_name"] = args.name
         else:
             options["keep_log"] = args.keep_log
-    if args.session_root_parent is not None:
+    # `create screen` doesn't have the option.
+    if getattr(args, "session_root_parent", None) is not None:
         options["session_root_parent"] = args.session_root_parent
-    options["user_data"] = {
+
+    async def start(diavlos: Diavlos, user_data: object) -> Session:
+        return await diavlos.create_session(session_type, user_data=user_data, **options)
+
+    with await create_recorded(file, args, start) as session:
+        print(session.handle_id)
+    return 0
+
+
+async def create_auto(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Create a session of the type that Diavlos picks, and print its handle.
+
+    The picked type is printed on stderr, so that stdout holds only the handle.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status.
+
+    Raises:
+        ValueError: If the workspace is relative on a remote host or in a container, or only one of
+            `--image` and `--need isolation` is given.
+    """
+    isolation = Feature.ISOLATION in args.need
+    # The library refuses these too, but names its own arguments.
+    if args.image is not None and not isolation:
+        msg = "--image needs --need isolation"
+        raise ValueError(msg)
+    if isolation and not args.image:
+        msg = "--need isolation needs --image"
+        raise ValueError(msg)
+    workspace = args.workspace
+    # The library refuses an empty workspace, which would become the current directory here.
+    if workspace:
+        if not isolation:
+            workspace = host_workspace(workspace, args.host)
+        elif not workspace.startswith("/"):
+            msg = f"The workspace in a container must be an absolute path: {workspace!r}"
+            raise ValueError(msg)
+
+    async def start(diavlos: Diavlos, user_data: object) -> Session:
+        return await diavlos.create_auto_session(
+            workspace=workspace,
+            needs=args.need,
+            image=args.image,
+            session_root_parent=args.session_root_parent,
+            user_data=user_data,
+        )
+
+    with await create_recorded(file, args, start) as session:
+        print(f"Picked {session.session_type}", file=sys.stderr)
+        print(session.handle_id)
+    return 0
+
+
+def host_workspace(workspace: str, host: str | None) -> str:
+    """Return the workspace of a session that runs on a host, not in a container.
+
+    Args:
+        workspace: The argument.
+        host: The SSH host, or `None` for the local machine.
+
+    Returns:
+        The workspace, made absolute if the host is the local machine.
+
+    Raises:
+        ValueError: If the workspace on a remote host is relative.
+    """
+    if host is None:
+        return absolute_path(workspace)
+    if not workspace.startswith("/"):
+        msg = f"The workspace on a remote host must be an absolute path: {workspace!r}"
+        raise ValueError(msg)
+    return workspace
+
+
+async def create_recorded(
+    file: RegistryFile,
+    args: argparse.Namespace,
+    start: Callable[[Diavlos, object], Coroutine[Any, Any, Session]],
+) -> Session:
+    """Create a session in the registry file, and release it if the command is interrupted.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+        start: Creates the session through the entry point of the host, and stores the data that
+            it is given as `user_data`.
+
+    Returns:
+        The session. The caller closes it.
+    """
+    user_data = {
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "label": args.label,
     }
     async with file.new_session() as registry:
         existing = registry.list_sessions(include_incomplete=True)
-        creation = asyncio.ensure_future(
-            connect(registry, args.host).create_session(session_type, **options)
-        )
+        creation = asyncio.create_task(start(connect(registry, args.host), user_data))
         try:
             await asyncio.wait([creation])
         except asyncio.CancelledError:
@@ -727,8 +824,42 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
                 if handle_id not in existing:
                     print(f"To release it: diavlos-cli terminate {handle_id}", file=sys.stderr)
             raise
-        with creation.result() as session:
-            print(session.handle_id)
+        return creation.result()
+
+
+async def show_tools(file: RegistryFile, args: argparse.Namespace) -> int:  # noqa: ARG001
+    """Print which session types can be used on a host.
+
+    It doesn't read the registry, so it works also if the file is damaged.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status, which is 0 also if no type can be used.
+    """
+    statuses = await connect(SessionRegistry(), args.host).check_tools()
+    if args.json:
+        rows = [
+            {
+                "type": status.session_type,
+                "usable": status.usable,
+                "version": status.version,
+                "features": sorted(status.features),
+                "reason": status.reason,
+            }
+            for status in statuses
+        ]
+        print(json.dumps(rows, indent=2))
+        return 0
+    layout = "{:<6}  {:<6}  {:<10}  {:<29}  {}"
+    print(layout.format("TYPE", "USABLE", "VERSION", "FEATURES", "REASON"))
+    for status in statuses:
+        usable = "yes" if status.usable else "no"
+        features = ",".join(sorted(status.features)) or "-"
+        version, reason = (printable(value or "-") for value in (status.version, status.reason))
+        print(layout.format(status.session_type, usable, version, features, reason))
     return 0
 
 
@@ -1701,6 +1832,11 @@ def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
         error: The error.
         subject: The subject of the error.
     """
+    if isinstance(error, NoUsableToolError):
+        print(f"{subject}: No tool can start the session", file=sys.stderr)
+        for session_type, reason in error.tools:
+            print(f"  {printable(session_type)}: {printable(reason)}", file=sys.stderr)
+        return
     print(f"{subject}: {printable_lines(str(error))}", file=sys.stderr)
     setup = error.__cause__ if isinstance(error, SessionSetupError) else error
     if isinstance(setup, ForwardSetupError) and setup.__cause__ is not None:
@@ -2176,6 +2312,49 @@ def add_forward_commands(
     command.set_defaults(run=remove_reverse_forward)
 
 
+def add_auto_commands(
+    add_type: Callable[..., argparse.ArgumentParser],
+    add_parser: Callable[..., argparse.ArgumentParser],
+    parents: list[argparse.ArgumentParser],
+) -> None:
+    """Add `create auto`, and the command that shows what it can pick.
+
+    Args:
+        add_type: The function that adds a type of `create`.
+        add_parser: The function that adds a command.
+        parents: The parsers of the options that `create auto` shares with other types.
+    """
+    auto = add_type(
+        "auto",
+        parents=parents,
+        help="a session of the first type that works on the host",
+        description="A session of the first type that works on the host: tmux, screen, or dtach. "
+        "With --need isolation, a Docker container. The picked type is printed on stderr.",
+    )
+    auto.set_defaults(run=create_auto)
+    auto.add_argument(
+        "workspace",
+        help="directory the session starts in; with --need isolation, a path in the container",
+    )
+    features = [feature.value for feature in Feature]
+    auto.add_argument(
+        "--need",
+        action="append",
+        choices=features,
+        default=[],
+        metavar="FEATURE",
+        help=f"feature that the session must have: {', '.join(features)}; can be repeated",
+    )
+    auto.add_argument("--image", help="image of the container; needs --need isolation")
+
+    command = add_parser("tools", help="show which session types work on a host")
+    command.set_defaults(run=show_tools)
+    command.add_argument(
+        "--host", help="SSH host, such as user@address; the default is this machine"
+    )
+    command.add_argument("--json", action="store_true", help="print JSON")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the parser, in which each command names the function that runs it.
 
@@ -2207,22 +2386,23 @@ def build_parser() -> argparse.ArgumentParser:
     host = argparse.ArgumentParser(add_help=False)
     host.add_argument("--host", help="SSH host, such as user@address; the default is this machine")
     host.add_argument("--label", metavar="TEXT", help="note that list shows, such as your name")
-    host.add_argument(
+    root = argparse.ArgumentParser(add_help=False)
+    root.add_argument(
         "--session-root-parent",
         metavar="DIR",
         help="absolute path of the directory on the session host for the session's files; "
         "the default is /tmp",
     )
-    tmux = types.add_parser("tmux", parents=[host], help="a tmux session")
+    tmux = types.add_parser("tmux", parents=[host, root], help="a tmux session")
     tmux.add_argument("name", help="name of the tmux session")
     tmux.add_argument("workspace", help="directory the session starts in")
     screen = types.add_parser("screen", parents=[host], help="a GNU screen session")
     screen.add_argument("name", help="name of the screen session")
     screen.add_argument("workspace", help="directory the session starts in")
-    dtach = types.add_parser("dtach", parents=[host], help="a dtach session")
+    dtach = types.add_parser("dtach", parents=[host, root], help="a dtach session")
     dtach.add_argument("workspace", help="directory recorded for the session; not entered")
     dtach.add_argument("--keep-log", action="store_true", help="keep a log of the output")
-    docker = types.add_parser("docker", parents=[host], help="a Docker container")
+    docker = types.add_parser("docker", parents=[host, root], help="a Docker container")
     docker.add_argument("image", help="image to run")
     docker.add_argument("--name", help="name of the container")
     docker.add_argument(
@@ -2236,6 +2416,7 @@ def build_parser() -> argparse.ArgumentParser:
         "command forwards lists; can be repeated",
     )
     add_container_options(docker)
+    add_auto_commands(types.add_parser, commands.add_parser, [host, root])
 
     add_overview_commands(commands.add_parser)
 

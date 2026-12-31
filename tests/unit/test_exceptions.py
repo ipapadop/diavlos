@@ -16,6 +16,7 @@ from diavlos.exceptions import (
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
+    NoUsableToolError,
     RegistryDataError,
     SessionCleanupError,
     SessionExecutionError,
@@ -80,6 +81,13 @@ def test_setup_error_context() -> None:
     assert error.cleanup_error is cleanup_error
 
 
+def test_setup_error_pickles() -> None:
+    """The step that failed survives a process boundary."""
+    error = SessionSetupError("session setup failed", failed_step="mounts")
+
+    assert pickle.loads(pickle.dumps(error)).failed_step == "mounts"
+
+
 def test_cleanup_error_failures() -> None:
     """Catch cleanup failures that drop the handle or individual failures."""
     failures: list[CleanupFailure] = [CleanupFailure("mount", "sshfs", "/target", OSError())]
@@ -123,6 +131,7 @@ _FAILURES = [CleanupFailure("mount", "sshfs", "/target", OSError("busy"))]
             SessionSetupError("failed", cleanup_error=SessionCleanupError("h", _FAILURES)),
             {"handle_id", "cleanup_error"},
         ),
+        (NoUsableToolError([("tmux", "not installed")]), {"tools", "failed_step"}),
         (TransportError("failed", exit_code=3), {"exit_code"}),
         (SessionExecutionError("failed", exit_code=3), {"exit_code"}),
         (

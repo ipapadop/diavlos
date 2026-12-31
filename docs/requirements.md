@@ -19,6 +19,8 @@ Diavlos requires Python 3.11 or newer. The caller and the session host can each 
 Windows is not supported, because the transports and sessions run POSIX tools such as `ssh`, `tmux`,
 and `dtach`.
 
+screen sessions are not supported on a macOS session host, because they need `timeout`.
+
 ## Required programs
 
 Diavlos runs the programs in this table but does not install them. The program and the service of
@@ -30,7 +32,9 @@ programs of the features that use it.
 | `SSHTransport`, port forwards | OpenSSH client 8.7 or later (`ssh`, `scp`) | `sshd` with the SFTP subsystem |
 | Jobs | | `base64`, `find`, and [process information](#process-information). For a Docker session, these and `/bin/sh` in the image, and a writable `/tmp` in the container |
 | tmux sessions | | `tmux` 2.1 or later, `base64`, `pgrep`, `pkill`, `timeout`, and [process information](#process-information) |
+| screen sessions, not on macOS | | `screen` 4.0 or later, `/bin/bash`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and [process information](#process-information) |
 | dtach sessions | | `dtach`, `/bin/bash` unless you pass another `shell`, `base64`, `pgrep`, `pkill`, `timeout` of GNU coreutils, and [process information](#process-information) |
+| [Automatic sessions](sessions.md#automatic-sessions) and the check of the tools | | `sed`, and what the picked session type needs |
 | Docker sessions | For a remote host, the `docker-ssh` extra | A Docker daemon that the caller can reach. File copies and `interactive_shell()` also need the `docker` CLI |
 | Reverse forwards into Docker sessions | | `ss` or `netstat`. Also `GatewayPorts clientspecified` in the configuration of `sshd`, unless Docker [runs containers in a virtual machine](forwards.md#reverse-forwards-of-a-remote-docker-session) |
 | SSHFS mounts | See [SSHFS mounts](sshfs-mounts.md) | See [SSHFS mounts](sshfs-mounts.md) |
@@ -59,6 +63,8 @@ macOS includes every program that the table names, except these:
 - `tmux` and `dtach`. Install them, for example with Homebrew.
 - `timeout`, `ss`, and `findmnt`. Diavlos has [replacements](configuration.md#common-utilities).
 - `sshfs`. Install [FUSE-T](sshfs-mounts.md#macos-session-hosts).
+
+The replacement of `timeout` does not apply to screen sessions, which are not supported on macOS.
 
 A command over SSH does not read the login profile, which is where Homebrew extends `PATH`. If
 Diavlos does not find `tmux` or `dtach`, do one of these on the session host or in your program:
@@ -121,6 +127,7 @@ version that is not in the tables can work, but no test ran with it.
 | OpenSSH client and server | 10.2p1. The SSH tests also ran on Ubuntu 24.04 with the server 9.6p1, and the clients 9.6p1 and 8.7p1 |
 | tmux | 2.1, 2.6, 2.9a, 3.0a, 3.2a, 3.3a, 3.4, 3.5a, and 3.6 |
 | dtach | 0.9 |
+| GNU Screen | 4.09.01 |
 | Docker daemon and CLI | 29.10.2 |
 | Docker SDK for Python | 7.2.0. The unit tests also ran with 7.1.0 |
 | SSHFS | 3.7.3, with FUSE 3.18.2 |
@@ -137,6 +144,8 @@ The integration suite covers these features:
 | Feature | Tested with |
 |---|---|
 | Commands and output capture | tmux, dtach, and Docker sessions, each local and over SSH |
+| Automatic sessions, and the check of the tools | tmux, screen, dtach, and Docker, each local and over SSH |
+| Creation, `exec_cmd()`, the end of jobs at termination, and rebuild from a registry | screen sessions, each local and over SSH |
 | Interrupts | tmux and dtach sessions, each local and over SSH |
 | Jobs | tmux, dtach, and Docker sessions, each local; tmux and Docker sessions over SSH |
 | File copies | Local and SSH transports; tmux and Docker sessions |
@@ -146,6 +155,7 @@ The integration suite covers these features:
 | SSHFS mounts declared at creation | tmux, dtach, and Docker sessions |
 | SSHFS mounts added later | tmux and Docker sessions |
 | `diavlos-cli`: sessions, commands, and jobs | Local tmux sessions |
+| `diavlos-cli`: `create auto` | tmux sessions, local and over SSH |
 | `diavlos-cli`: file copies | tmux, dtach, and Docker sessions, each local and over SSH |
 | `diavlos-cli`: forwards and reverse forwards | tmux and Docker sessions over SSH |
 | `diavlos-cli`: interrupts and terminal output | Local tmux sessions |
@@ -175,7 +185,7 @@ The unit suite tests manifest sync and `reconcile()`. The integration suite runs
 
 The workflows in [`.github/workflows/`](../.github/workflows/) run the unit suite on Python 3.11 to
 3.14 on Linux, and on Python 3.14 on macOS. They run the integration tests on Python 3.12:
-all of them on Linux, and those that do not need Docker on macOS. In these tests, the
+all of them on Linux, and those that need neither Docker nor screen on macOS. In these tests, the
 runner is also the remote host.
 
 ## Related pages

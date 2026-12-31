@@ -103,7 +103,7 @@ Implement these methods:
 |---|---|
 | `locator` | The name of the runtime that this creation will own, such as a path. It is a property, and it must be known after `plan()`. |
 | `plan(handle_id)` | Return the complete session data, with the runtime in the state `PLANNED`. It must not change anything outside the process. Also store the locator in a top-level field named by `locator_key`, unless you override `recorded_locator()`. |
-| `acquire(handle_id, mounts)` | Start the runtime and return its locator. Return only when `probe()` finds the runtime. |
+| `acquire(handle_id, mounts)` | Start the runtime and return its locator. Return only when `probe()` finds the runtime. If the tool refuses, raise `SessionSetupError`. |
 | `probe(connection, locator)` | Return `PRESENT` or `ABSENT`. If you cannot tell, raise an exception. The session then stays in the registry. |
 | `kill(connection, locator, stop_timeout=...)` | Stop the runtime. Return only when `needs_kill()` no longer finds it. If it does not stop, raise an exception. |
 
@@ -206,7 +206,85 @@ diavlos = Diavlos(LocalTransport(), SessionFactory())
 session = await diavlos.create_session("fifo-shell")
 ```
 
-[`diavlos-cli`](cli.md) creates only the built-in types.
+[`diavlos-cli`](cli.md) creates only the built-in types by name. An application that registers a
+backend can let Diavlos pick it, as the next step describes.
+
+## 5. Take part in automatic creation
+
+This step is optional. It lets `create_auto_session()` pick your type, and `check_tools()` report
+it. See [Automatic sessions](sessions.md#automatic-sessions) for the order of the types.
+
+In the session class, define these members:
+
+| Member | Contract |
+|---|---|
+| `automatic` | Set it to `True`. A class takes part only if it sets the variable itself. A registered subclass of `TmuxSession`, for example, does not inherit it. |
+| `automatic_options(request)` | Return the arguments of `create()` for an `AutomaticRequest`, without `host`. The session must start in `request.workspace`. If the type cannot take something that the request holds, such as a mount, raise `ValueError` with the reason. Diavlos then passes over the type. This class method must not reach the host. |
+
+In the runtime class, define what the type can do and how to check its tool:
+
+| Member | Contract |
+|---|---|
+| `features` | The set of `Feature` values that your sessions support. It is empty by default. A type with `Feature.ISOLATION` takes part only if the caller asks for isolation. |
+| `check_command()` | Return a snippet for `sh -c` that tests for the tool, or `None` (the default) for no shell check. Diavlos runs it with the snippets of the other types in one command, with a time limit for each. It must not change anything on the host. |
+| `read_check(output)` | Return the `ToolStatus` for the output of the snippet. It is called only if the snippet exits with 0. Any other status makes the tool not usable. Diavlos logs the `reason`, so do not put command output in it. |
+| `check_service(host)` | For a tool that a shell cannot check, such as a daemon behind an SDK: return its `ToolStatus`. The default returns `None`. This coroutine must limit its own time, and return a status that is not usable instead of raising an exception. |
+
+Use `check_command()` or `check_service()`, not both. The status that `check_service()` returns
+replaces the one of the shell check.
+
+All of them are class members, because the check runs before a runtime object exists. If a type has
+no check, automatic creation tries it when its turn comes, and `check_tools()` leaves it out.
+
+If the tool is not usable after all, raise `SessionSetupError` in `preflight()`. Diavlos then tries
+the next type. Any other exception there stops the call.
+
+If the tool refuses to start the session, raise `SessionSetupError` in `acquire()`, or let the
+`TransportError` of a command that exits with an error pass. Diavlos then tries the next type if the
+rollback is complete. Any other exception stops the call, because the tool may still start the session
+later. Do not turn a lost connection or a timeout into a `SessionSetupError`, unless you raise it
+`from` a `TransportError` without an exit code.
+
+The FIFO shell of the example does not take part. This module, in the directory of
+`custom_backend.py`, adds a type that does. The inherited `create()` starts the shell in the
+`workspace`:
+
+```python
+import shlex
+from typing import Any
+
+from custom_backend import FifoShellRuntime, FifoShellSession
+
+from diavlos import AutomaticRequest, Feature, ToolStatus, register_session
+
+
+class WorkspaceShellRuntime(FifoShellRuntime):
+    session_type = "workspace-shell"
+    features = frozenset({Feature.JOBS})
+
+    @classmethod
+    def check_command(cls) -> str:
+        return f"command -v {shlex.quote(cls.tail_executable)} >/dev/null || echo missing"
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        reason = f"needs {cls.tail_executable}" if "missing" in output else None
+        return ToolStatus(cls.session_type, None, cls.features, reason)
+
+
+@register_session("workspace-shell")
+class WorkspaceShellSession(FifoShellSession):
+    runtime_class = WorkspaceShellRuntime
+    automatic = True
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        if request.mounts or request.forwards or request.reverse_forwards:
+            raise ValueError("takes no mounts or forwards")
+        if request.session_root_parent is not None:
+            raise ValueError("does not support session_root_parent")
+        return {"workspace": request.workspace}
+```
 
 ## What the shared code does
 
@@ -224,10 +302,15 @@ step.
 7. It records the runtime as `OWNED` and the session as `active`.
 
 If one of the steps 3 to 7 fails, the shared code releases what this attempt acquired and raises
-`SessionSetupError`. An error in step 1 or 2 is raised unchanged. A cancelled creation is rolled
-back in the same way as a failed one, and then raises the cancellation. If a step may still take
-effect after the cancellation, nothing is released and the record is kept. See
-[Cancellation](concurrency.md#cancellation).
+`SessionSetupError`. Its `failed_step` names the step, or is `None` for step 7. An error in step 1
+or 2 is raised unchanged, except that a `SessionSetupError` of `preflight()` gets the `failed_step`
+`preflight`. A cancelled creation is rolled back in the same way as a failed one, and then raises the
+cancellation. If a step may still take effect after the cancellation, nothing is released and the
+record is kept. See [Cancellation](concurrency.md#cancellation).
+
+If `acquire()` fails although the runtime can still start later, for example because the connection to
+a daemon was lost, set `self.may_still_start = True` before you raise the error. Nothing is then
+released, the record is kept, and the error has a `cleanup_error`.
 
 If the process stops between two steps, the record shows how far the creation went.
 `Diavlos.cleanup_session()` then releases the remainder. See [Interrupted
@@ -291,7 +374,7 @@ concurrency](architecture.md#locking-and-concurrency).
 
 | Name | Import from |
 |---|---|
-| `register_session`, `Session`, `SessionFactory`, `SessionRegistry`, `ResourceState`, `RuntimeStatus`, `ResolvedMount`, `MountSpec`, `SSHFSConfig`, `Transport`, the exceptions | `diavlos` |
+| `register_session`, `Session`, `SessionFactory`, `SessionRegistry`, `ResourceState`, `RuntimeStatus`, `ResolvedMount`, `MountSpec`, `SSHFSConfig`, `Transport`, `AutomaticRequest`, `Feature`, `ToolStatus`, the exceptions | `diavlos` |
 | `SpooledSession`, `create_session` | `diavlos.session` |
 | `Runtime` | `diavlos.runtime` |
 | `SessionResourceData`, `OwnedResource` | `diavlos.registry` |

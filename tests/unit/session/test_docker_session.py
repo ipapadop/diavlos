@@ -23,12 +23,14 @@ import pytest
 from diavlos import (
     ContainerOptions,
     DockerSession,
+    Feature,
     ForwardSpec,
     MountAccess,
     MountSpec,
     ResourceState,
     SessionType,
     SSHFSConfig,
+    ToolStatus,
 )
 from diavlos.exceptions import (
     DiavlosError,
@@ -244,13 +246,13 @@ async def test_create_records_first(
 async def test_create_failure_closes_client(mock_from_env: MagicMock) -> None:
     """A client is closed, and the provisional record rolled back, if no container starts."""
     client = MagicMock()
-    client.containers.run.side_effect = RuntimeError("container run failed")
+    client.containers.run.side_effect = docker.errors.APIError("container run failed")
     client.containers.get.side_effect = docker.errors.NotFound("gone")
     mock_from_env.return_value = client
     registry = SessionRegistry()
 
     with pytest.raises(
-        SessionSetupError, match=r"Failed to create docker session '.*': container run failed$"
+        SessionSetupError, match=r"Failed to create docker session '.*': .*container run failed$"
     ):
         await DockerSession.create(MagicMock(spec=Transport), registry, image="alpine:3.20")
 
@@ -673,7 +675,7 @@ async def test_create_mount_failure(mounted_docker) -> None:
 async def test_create_container_failure(mounted_docker) -> None:
     """A failed container run releases the mounts the attempt acquired."""
     client, registry = mounted_docker
-    client.containers.run.side_effect = RuntimeError("container run failed")
+    client.containers.run.side_effect = docker.errors.APIError("container run failed")
 
     with pytest.raises(SessionSetupError, match="Failed to create docker session"):
         await _create_mounted(registry)
@@ -2070,3 +2072,76 @@ async def test_interrupt_is_not_supported() -> None:
     """Commands in a container don't wait for each other, so there is no shell to free."""
     with pytest.raises(SessionExecutionError, match="share no shell"):
         await _docker_session(MagicMock()).interrupt()
+
+
+_DOCKER_FEATURES = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.ISOLATION})
+
+
+def _unusable(reason: str) -> ToolStatus:
+    return ToolStatus("docker", version=None, features=_DOCKER_FEATURES, reason=reason)
+
+
+@patch("diavlos.runtime.docker.open_client")
+async def test_docker_daemon_absent(mock_open: AsyncMock) -> None:
+    mock_open.side_effect = SessionSetupError("Could not reach the Docker daemon for host None")
+
+    status = await DockerRuntime.check_service(None)
+
+    assert status == _unusable("Could not reach the Docker daemon for host None")
+
+
+@patch("diavlos.runtime.docker.open_client")
+async def test_docker_version(mock_open: AsyncMock) -> None:
+    client = mock_open.return_value
+    client.version = MagicMock(return_value={"Version": "29.1"})
+    client.close = MagicMock()
+
+    status = await DockerRuntime.check_service("user@host")
+
+    assert status == ToolStatus("docker", version="29.1", features=_DOCKER_FEATURES, reason=None)
+    mock_open.assert_awaited_once_with("user@host")
+    client.close.assert_called_once_with()
+
+
+@patch("diavlos.runtime.docker.open_client")
+async def test_docker_version_fails(mock_open: AsyncMock) -> None:
+    """The text of an SDK error can hold private values, so the reason is a fixed one."""
+    client = mock_open.return_value
+    client.version = MagicMock(side_effect=docker.errors.APIError("secret"))
+    client.close = MagicMock()
+
+    status = await DockerRuntime.check_service(None)
+
+    assert status == _unusable("the Docker daemon did not answer")
+    client.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("hangs", ["open", "version"])
+@patch("docker.from_env")
+async def test_docker_daemon_never_answers(
+    mock_from_env: MagicMock, hangs: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check gives up, and the client is closed when the call ends at last."""
+    monkeypatch.setattr("diavlos.runtime.docker.CHECK_SECONDS", 0.05)
+    release = threading.Event()
+    closed = threading.Event()
+    client = MagicMock()
+    client.close.side_effect = closed.set
+
+    def wait(result: object) -> object:
+        assert release.wait(10)
+        return result
+
+    if hangs == "open":
+        mock_from_env.side_effect = lambda: wait(client)
+        client.version.return_value = {"Version": "29.1"}
+    else:
+        mock_from_env.return_value = client
+        client.version.side_effect = lambda: wait({"Version": "29.1"})
+
+    status = await DockerRuntime.check_service(None)
+
+    assert status == _unusable("the Docker daemon did not answer")
+    assert not closed.is_set()
+    release.set()
+    assert await asyncio.to_thread(closed.wait, 10)

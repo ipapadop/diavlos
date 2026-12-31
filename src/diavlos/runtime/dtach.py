@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
-from diavlos.command import Command
+from diavlos.command import Command, enter_directory
 from diavlos.exceptions import SessionSetupError, SessionStateError
 from diavlos.host_fallbacks import IS_MACOS, catches_interrupt_command, timeout_fallback
 from diavlos.mount.models import ResolvedMount
@@ -25,6 +25,7 @@ from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_stop_timeout
 from diavlos.session_root import DTACH_DIRECTORY, recorded_session_root
 from diavlos.session_type import SessionType
+from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import with_session_variable
@@ -108,6 +109,8 @@ class DtachStartCommand(Command):
         executable: The dtach program, taken from `DtachRuntime` when not given.
         ended: The file to make when the shell ends, or `None` for none. The shell then runs in a
             subshell that outlives it.
+        workspace: The directory to enter before dtach starts, or `None` to start it where the
+            command runs. The command fails if the directory can't be entered.
         owner: The handle that the environment of the session names, or `None` for none.
     """
 
@@ -117,6 +120,7 @@ class DtachStartCommand(Command):
     log: str | None = None
     executable: str = field(default_factory=lambda: DtachRuntime.executable)
     ended: str | None = None
+    workspace: str | None = None
     owner: str | None = None
 
     def render(self) -> str:
@@ -140,7 +144,10 @@ class DtachStartCommand(Command):
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
         start = shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
-        return with_session_variable(start, self.owner)
+        start = with_session_variable(start, self.owner)
+        if self.workspace is None:
+            return start
+        return f"{enter_directory(self.workspace)} && {start}"
 
 
 STOP_TIMEOUT_SECONDS = 2
@@ -164,6 +171,7 @@ class DtachRuntime(Runtime):
     session_type = SessionType.DTACH
     locator_key = "socket"
     label = "dtach runtime"
+    features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.INTERRUPT})
     executable = "dtach"
     _stop_polls = 20
     """Waits of `_stop_poll_seconds` that a process gets after `SIGKILL` to exit."""
@@ -182,6 +190,7 @@ class DtachRuntime(Runtime):
         keep_log: bool = False,
         stop_timeout: int = STOP_TIMEOUT_SECONDS,
         session_root_parent: str | None = None,
+        enter_workspace: bool = False,
     ) -> None:
         """Initialize the dtach runtime for one session.
 
@@ -197,6 +206,8 @@ class DtachRuntime(Runtime):
                 sent `SIGKILL`, recorded so that every later release uses them.
             session_root_parent: The directory that will hold the session root, or `None` for
                 `/tmp`.
+            enter_workspace: `True` if the shell starts in `workspace`; `False` otherwise. It isn't
+                recorded, because only the creation needs it.
 
         Raises:
             ValueError: If `stop_timeout` isn't a whole number of seconds, zero or more, or
@@ -204,18 +215,51 @@ class DtachRuntime(Runtime):
         """
         self.stop_timeout = validate_stop_timeout(stop_timeout)
         super().__init__(transport, registry, session_root_parent=session_root_parent)
-        parent = self.session_root_parent
+        self.validate_parent_length(self.session_root_parent)
+        self.workspace = workspace
+        self.shell = shell
+        self.host = host
+        self.keep_log = keep_log
+        self.enter_workspace = enter_workspace
+        self._handle_id: str | None = None
+
+    @classmethod
+    def validate_parent_length(cls, parent: str | None) -> None:
+        """Reject a parent directory of the session root that makes the socket path too long.
+
+        Args:
+            parent: The normalized directory, or `None` for `/tmp`.
+
+        Raises:
+            ValueError: If it is too long.
+        """
         if parent is not None and len(os.fsencode(parent)) > MAX_SESSION_ROOT_PARENT_BYTES:
             msg = (
                 "session_root_parent is too long for the socket of a dtach session, which allows "
                 f"{MAX_SESSION_ROOT_PARENT_BYTES} bytes: {parent!r}"
             )
             raise ValueError(msg)
-        self.workspace = workspace
-        self.shell = shell
-        self.host = host
-        self.keep_log = keep_log
-        self._handle_id: str | None = None
+
+    @classmethod
+    def check_command(cls) -> str:
+        """Return the shell snippet that checks dtach and its helpers on a host.
+
+        Returns:
+            The snippet.
+        """
+        return cls._tool_snippet("--version", "/bin/bash")
+
+    @classmethod
+    def read_check(cls, output: str) -> ToolStatus:
+        """Read the output of the snippet from `check_command`.
+
+        Args:
+            output: What the snippet printed.
+
+        Returns:
+            The status of dtach.
+        """
+        return cls._tool_status(output, None)
 
     @property
     def locator(self) -> str:
@@ -324,8 +368,9 @@ class DtachRuntime(Runtime):
                 self.shell,
                 paths.log,
                 self.executable,
-                paths.ended,
-                handle_id,
+                ended=paths.ended,
+                workspace=self.workspace if self.enter_workspace else None,
+                owner=handle_id,
             )
         )
         leaders = self._leaders_command(self._process_pattern(paths.socket))

@@ -14,6 +14,7 @@ from typing import Any, NoReturn, Self, cast
 import docker
 from docker.utils import socket as docker_socket
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.command import CommandResult, partial_text, validate_command_scope
 from diavlos.concurrency import call_in_thread, settled, within
 from diavlos.container_options import ContainerOptions
@@ -136,6 +137,7 @@ class DockerSession(Session):
     docker_client: docker.DockerClient
     registry_schema = DockerSessionData
     runtime_class = DockerRuntime
+    automatic = True
 
     def __init__(
         self,
@@ -332,6 +334,31 @@ class DockerSession(Session):
             registry=registry,
             late_mount_root=late_mount_root,
         )
+
+    @classmethod
+    def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
+        """Map the arguments of an automatic creation to those of `create()`.
+
+        Args:
+            request: What the caller asks for.
+
+        Returns:
+            The arguments, with the workspace as the working directory in the container.
+
+        Raises:
+            ForwardConfigurationError: If a forward names a `target_host`.
+            ValueError: If there is no image.
+        """
+        if not request.image:
+            msg = "needs an image"
+            raise ValueError(msg)
+        validate_forward_targets(request.forwards)
+        return {
+            "image": request.image,
+            "options": ContainerOptions(working_dir=request.workspace),
+            "session_root_parent": request.session_root_parent,
+            **request.resource_options(),
+        }
 
     def runtime_data(self) -> dict[str, Any]:
         """Return the container this session owns.

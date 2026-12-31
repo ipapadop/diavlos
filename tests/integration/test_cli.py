@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from diavlos import FileSessionRegistry, cli
-from diavlos.transport import LocalTransport
+from diavlos.transport import LocalTransport, SSHTransport, Transport
 from tests import waiting
 from tests.unit.fakes import tmux_data
 
@@ -69,6 +69,32 @@ async def test_job_outlives_command(
     assert await run("remove-job", handle, job) == (0, "", "")
     assert await run("wait", handle, job) == (1, "", f"diavlos-cli: No job has the ID '{job}'\n")
     assert await run("terminate", handle) == (0, "", "")
+
+
+@pytest.mark.parametrize(
+    "transport_fixture",
+    [
+        pytest.param("local_tmux_transport", id="local"),
+        pytest.param("ssh_tmux_transport", marks=pytest.mark.ssh, id="ssh"),
+    ],
+)
+@pytest.mark.tmux
+async def test_an_automatic_session(
+    request: pytest.FixtureRequest, transport_fixture: str, tmp_path: Path
+) -> None:
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    workspace = support.tmux_names(request, transport)[1]
+    await transport.run(f"mkdir {workspace}")
+    where = ["--host", transport.host] if isinstance(transport, SSHTransport) else []
+    file = tmp_path / "sessions.json"
+
+    status, output, error = await support.run_cli(file, "create", "auto", workspace, *where)
+    assert (status, error) == (0, "Picked tmux\n")
+    handle = output.strip()
+
+    assert await support.run_cli(file, "exec", handle, "pwd") == (0, f"{workspace}\n", "")
+    assert await support.run_cli(file, "terminate", handle) == (0, "", "")
+    assert await support.run_cli(file, "list", "--json") == (0, "[]\n", "")
 
 
 @pytest.mark.parametrize(
