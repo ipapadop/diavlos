@@ -123,10 +123,10 @@ def read(path: Path) -> list[Row]:
     Args:
         path: The file.
     """
-    texts = {"task", "instructions", "diavlos", "problems"}
+    numbers = {field.name for field in fields(Row) if field.type is int}
     with path.open(newline="") as file:
         rows: list[dict[str, Any]] = [
-            {name: value if name in texts else int(value) for name, value in row.items()}
+            {name: int(value) if name in numbers else value for name, value in row.items()}
             for row in csv.DictReader(file)
         ]
     return [Row(**row) for row in rows]

@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -23,15 +22,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from benchmarks import measure
-from benchmarks.tasks import REMOTE_HOST, REPOSITORY, TASKS, Prepared, Run, is_running, prepare
+from benchmarks.tasks import REMOTE_HOST, REPOSITORY, TASKS, Prepared, Run, Task, call, prepare
 
-INSTRUCTIONS = ("tmux", "quick-reference", "tmux-plain", "guide")
 TMUX_TIPS = """\
 Each call of your shell tool makes you read your whole context again, so use few calls and short output:
 
 - Put all steps that do not need a decision from you in one call.
 - Write long output to a file, and print only the lines that you need.
 - End the session in the same call as the last command."""
+BY_HAND = {"tmux": TMUX_TIPS, "tmux-plain": None}
+INSTRUCTIONS = ("quick-reference", "guide", *BY_HAND)
 AGENT_SECONDS = 1800
 AGENT = (
     "claude",
@@ -57,9 +57,9 @@ def read_instructions(name: str, checkout: Path) -> str | None:
     Returns:
         The text; `None` for `tmux-plain` and `guide`, which have none.
     """
-    if name == "tmux":
-        return TMUX_TIPS
-    if name != "quick-reference":
+    if name in BY_HAND:
+        return BY_HAND[name]
+    if name == "guide":
         return None
     text = (checkout / "docs" / "agent-quick-reference.md").read_text()
     match = re.search(r"```markdown\n(.*?)```", text, re.DOTALL)
@@ -73,10 +73,6 @@ def _free_port() -> int:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         return listener.getsockname()[1]
-
-
-def _call(*command: str | Path, check: bool = True) -> str:
-    return subprocess.run(command, check=check, capture_output=True, text=True).stdout.strip()
 
 
 def _write_command(run: Run) -> None:
@@ -94,31 +90,31 @@ def _write_command(run: Run) -> None:
 
 def _start_others(run: Run, prepared: Prepared) -> None:
     """Start the sessions that other agents left."""
-    for label, commands in prepared.others.items():
+    for label, other in prepared.others.items():
         name = label.replace(" ", "-")
         if run.by_hand:
-            _call(run.command, "new-session", "-d", "-s", name, "-c", run.project)
-            for command in commands:
-                _call(run.command, "send-keys", "-t", name, command, "Enter")
+            call(run.command, "new-session", "-d", "-s", name, "-c", run.project)
+            for typed in filter(None, (other.setup, other.hanging, other.job)):
+                call(run.command, "send-keys", "-t", name, typed, "Enter")
             continue
-        _call(run.command, "create", "tmux", name, run.project, "--label", label)
-        for command in commands:
-            if command.startswith("sleep"):
-                _call(run.command, "start", name, command.removesuffix(" &"))
-            else:  # the import hangs, so the command times out
-                _call(run.command, "exec", "--timeout", "2", name, command, check=False)
+        call(run.command, "create", "tmux", name, run.project, "--label", label)
+        if other.setup:
+            call(run.command, "exec", "--timeout", "10", name, other.setup)
+        if other.hanging:  # so this times out
+            call(run.command, "exec", "--timeout", "2", name, other.hanging, check=False)
+        if other.job:
+            call(run.command, "start", name, other.job.removesuffix(" &"))
 
 
-def _clean_up(run: Run) -> None:
-    """End what is left in the tmux server and in the registry of a run."""
+def _clean_up(task: Task, run: Run) -> None:
+    """End what is left of a run."""
     if not run.by_hand:
-        for session in json.loads(_call(run.command, "list", "--json", check=False) or "[]"):
-            _call(run.command, "terminate", session["handle_id"], check=False)
+        for session in json.loads(call(run.command, "list", "--json", check=False) or "[]"):
+            call(run.command, "terminate", session["handle_id"], check=False)
     environment = {**os.environ, "TMUX_TMPDIR": str(run.directory / "tmux.d")}
     subprocess.run(["tmux", "kill-server"], env=environment, check=False, capture_output=True)
-    helper = run.directory / "helper.pid"
-    if helper.exists() and is_running(int(helper.read_text()), "sleep 86399"):
-        os.kill(int(helper.read_text()), signal.SIGTERM)
+    if task.clean_up:
+        task.clean_up(run)
 
 
 @contextlib.contextmanager
@@ -179,15 +175,13 @@ def run_once(
     """
     task = TASKS[task_name]
     name = f"{task_name}-{instructions}-{number}"
-    by_hand = instructions.startswith("tmux")
+    by_hand = instructions in BY_HAND
     run = Run(
         name=name,
         number=number,
         root=options.out,
-        command=options.out / name / ("tmux" if by_hand else "diavlos-cli"),
         by_hand=by_hand,
         checkout=options.checkout,
-        remote_directory=f"/tmp/{options.out.name}-{name}",  # noqa: S108 - on the remote host
         port=_free_port(),
         license_port=_free_port(),
     )
@@ -223,7 +217,7 @@ def run_once(
                 if error:
                     break
     finally:
-        _clean_up(run)
+        _clean_up(task, run)
     return rows
 
 
@@ -236,10 +230,10 @@ def _parse(arguments: list[str] | None) -> argparse.Namespace:
         "--instructions",
         nargs="+",
         choices=INSTRUCTIONS,
-        default=INSTRUCTIONS[:2],
+        default=("tmux", "quick-reference"),
         metavar="NAME",
         help=f"what the agents learn about their tools: {', '.join(INSTRUCTIONS)} "
-        "(default: the first two)",
+        "(default: tmux quick-reference)",
     )
     run.add_argument("--runs", type=int, default=5, help="runs of each task (default: 5)")
     run.add_argument("--parallel", type=int, default=4, help="runs at the same time (default: 4)")
@@ -280,29 +274,27 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"{options.out} is not empty", file=sys.stderr)
         return 1
     if any(TASKS[name].remote for name in options.tasks):
-        found = _call("ssh", "-o", "BatchMode=yes", REMOTE_HOST, "uname -n", check=False)
+        found = call("ssh", "-o", "BatchMode=yes", REMOTE_HOST, "uname -n", check=False)
         if found != REMOTE_HOST:
             print(f"SSH does not reach a host with the name {REMOTE_HOST}", file=sys.stderr)
             return 1
     options.checkout = options.checkout.resolve()
-    options.commit = _call("git", "-C", options.checkout, "describe", "--always", "--dirty")
-    wanted = [
-        (task, instructions, number, options)
-        for task in options.tasks
-        for number in range(1, options.runs + 1)
-        for instructions in options.instructions
-    ]
+    options.commit = call("git", "-C", options.checkout, "describe", "--always", "--dirty")
     results = options.out / "results.csv"
     rows: list[measure.Row] = []
     failed = False
     with ThreadPoolExecutor(options.parallel) as pool:
-        futures = {pool.submit(run_once, *each): each for each in wanted}
+        futures = {
+            pool.submit(run_once, task, instructions, number, options): (task, instructions, number)
+            for task in options.tasks
+            for number in range(1, options.runs + 1)
+            for instructions in options.instructions
+        }
         for future in as_completed(futures):
             try:
                 done = future.result()
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                task, instructions, number, _ = futures[future]
-                print(f"{task}-{instructions}-{number}: {error}", file=sys.stderr)
+                print(f"{futures[future]}: {error}", file=sys.stderr)
                 failed = True
                 continue
             measure.append(results, done)

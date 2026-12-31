@@ -35,8 +35,7 @@ def _result(answer: str, **values: object) -> str:
 
 
 def _run(tmp_path: Path, name: str, number: int = 1, *, by_hand: bool = True) -> Run:
-    command = tmp_path / name / "tool"
-    return Run(name, number, tmp_path, command, by_hand, REPOSITORY, "/tmp/x", 4001, 4002)
+    return Run(name, number, tmp_path, by_hand, REPOSITORY, 4001, 4002)
 
 
 def test_measure_uses_the_final_output_of_each_request() -> None:
@@ -150,7 +149,7 @@ def test_run_once_measures_and_checks(
     transcript.write_text("\n".join([*_request((1, 2, 3), 4, 1), _result(answer)]))
     copy = "import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text())"
     monkeypatch.setattr(bench, "AGENT", (sys.executable, "-c", copy, str(transcript)))
-    monkeypatch.setattr(bench, "_clean_up", lambda _: None)
+    monkeypatch.setattr(bench, "_clean_up", lambda *_: None)
     options = argparse.Namespace(
         out=tmp_path / "runs",
         checkout=REPOSITORY,

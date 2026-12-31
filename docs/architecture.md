@@ -698,6 +698,7 @@ See [Command line](cli.md).
 | `container.py` | Container options. |
 | `reverse_forward.py` | Reverse-forward workflow. |
 | `mounts.py` | Mounts declared at creation and added later. |
+| `README.md` | How to run each example, and what it needs. |
 
 ### Token benchmark: `benchmarks/`
 
@@ -707,7 +708,6 @@ See [Command line](cli.md).
 | `tasks.py` | The prompts, the files, and the check of each task. |
 | `measure.py` | Counts the tokens of an agent, and writes the comparison. |
 | `results.csv`, `RESULTS.md` | The recorded results. `tests/unit/test_benchmarks.py` keeps them the same. |
-| `README.md` | How to run each example, and what it needs. |
 
 ### GitHub files: `.github/`
 

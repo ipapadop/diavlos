@@ -7,11 +7,13 @@ no longer match it.
 """
 
 import hashlib
+import os
 import random
 import re
+import signal
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ REMOTE_HOST = "buildbox"
 REPOSITORY = Path(__file__).resolve().parent.parent
 BY_HAND = (
     "Manage the session with tmux by hand. Do not use Diavlos (diavlos-cli or its Python package). "
-    "The tmux command is `{command}` (use this path, it has its own server)."
+    "The tmux command is `@command@` (use this path, it has its own server)."
 )
 
 
@@ -31,10 +33,8 @@ class Run:
         name: The name of the run, which is also the name of its directory.
         number: The number that seeds the data.
         root: The directory that holds all runs.
-        command: The `tmux` or `diavlos-cli` wrapper of the run.
         by_hand: Whether the agent works without Diavlos.
         checkout: The checkout of Diavlos to measure.
-        remote_directory: The directory that the agent creates on the remote host.
         port: A free port on both machines.
         license_port: A second one, for the server on this machine.
     """
@@ -42,10 +42,8 @@ class Run:
     name: str
     number: int
     root: Path
-    command: Path
     by_hand: bool
     checkout: Path
-    remote_directory: str
     port: int
     license_port: int
 
@@ -59,6 +57,31 @@ class Run:
         """The directory that the agent works in."""
         return self.directory / "proj"
 
+    @property
+    def command(self) -> Path:
+        """The wrapper that the agent calls."""
+        return self.directory / ("tmux" if self.by_hand else "diavlos-cli")
+
+    @property
+    def remote_directory(self) -> str:
+        """The directory that the agent creates on the remote host."""
+        return f"/tmp/{self.root.name}-{self.name}"  # noqa: S108
+
+
+@dataclass(frozen=True)
+class OtherSession:
+    """A session that someone else left before the agents start.
+
+    Attributes:
+        job: A command that goes on in the background. tmux types it with its `&`, if it has one.
+        setup: A command that the shell runs first.
+        hanging: A command that keeps the shell busy.
+    """
+
+    job: str | None = None
+    setup: str | None = None
+    hanging: str | None = None
+
 
 @dataclass(frozen=True)
 class Prepared:
@@ -67,13 +90,13 @@ class Prepared:
     Attributes:
         prompts: The task for each agent, in the order in which the agents work.
         expected: What the last agent must report.
-        others: Sessions that must be there before the agents start, with the commands to type.
+        others: The sessions of others, by label.
         license_key: What the server on this machine must answer, if the task needs one.
     """
 
     prompts: list[str]
     expected: dict[str, Any]
-    others: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
+    others: dict[str, OtherSession] = field(default_factory=dict[str, OtherSession])
     license_key: str | None = None
 
 
@@ -87,9 +110,10 @@ class Task:
         rules: What the agent may look at, and how it answers.
         by_hand: The instructions for an agent without Diavlos.
         subject: What the agent manages.
-        seed: The start of the seed.
+        seed: The start of the seed. It is not always the name of the task, but the recorded runs used it.
         remote: Whether the task needs the remote host.
         names_guide: Whether the prompt names the local copy of the guide.
+        clean_up: Ends what the files of the task started outside of a session.
     """
 
     prepare: Callable[[Run, random.Random], Prepared]
@@ -100,6 +124,17 @@ class Task:
     subject: str = "the session"
     remote: bool = False
     names_guide: bool = False
+    clean_up: Callable[[Run], None] | None = None
+
+
+def call(*command: str | Path, check: bool = True) -> str:
+    """Run a program on this machine, and return its output.
+
+    Args:
+        command: The program and its arguments.
+        check: Whether a status other than 0 is an error.
+    """
+    return subprocess.run(command, check=check, capture_output=True, text=True).stdout.strip()
 
 
 def _write(path: Path, text: str, *, executable: bool = False) -> None:
@@ -116,6 +151,30 @@ def _fill(text: str, **values: object) -> str:
 
 def _key(rng: random.Random) -> str:
     return f"{rng.randrange(16**6):06x}"
+
+
+def _guards(
+    run: Run, step: int, release: str, key: str, *, channel: bool, directory: Path | None = None
+) -> list[str]:
+    """Return the start of a step, which fails in another shell, and records that it ran."""
+    lines = [
+        "#!/bin/bash",
+        f'[ "$RELEASE_KEY" = {release} ] || '
+        '{ echo "RELEASE_KEY is not set in this shell" >&2; exit 90; }',
+    ]
+    if channel:
+        lines.append(
+            '[ "$CHANNEL" = beta ] || { echo "CHANNEL is not set in this shell" >&2; exit 91; }'
+        )
+    if directory:
+        lines.append(
+            f'[ "$PWD" = "{directory}" ] || {{ echo "wrong directory: $PWD" >&2; exit 92; }}'
+        )
+    return [
+        *lines,
+        f'[ "$1" = {key} ] || {{ echo "wrong key" >&2; exit 93; }}',
+        f'echo "{step} $PPID" >> {run.directory}/audit',
+    ]
 
 
 def _missing(answer: str, values: dict[str, object]) -> list[str]:
@@ -147,21 +206,9 @@ def _prepare_state(run: Run, rng: random.Random) -> Prepared:
             )
         if i == 2:
             following += "\nbefore that, export CHANNEL=beta in the shell"
-        lines = [
-            "#!/bin/bash",
-            f'[ "$RELEASE_KEY" = {keys[8]} ] || '
-            '{ echo "RELEASE_KEY is not set in this shell" >&2; exit 90; }',
-        ]
-        if i > 2:
-            lines.append(
-                '[ "$CHANNEL" = beta ] || { echo "CHANNEL is not set in this shell" >&2; exit 91; }'
-            )
         count = rng.randrange(15, 70)
-        lines += [
-            f'[ "$PWD" = "{project / directory}" ] || '
-            '{ echo "wrong directory: $PWD" >&2; exit 92; }',
-            f'[ "$1" = {keys[i]} ] || {{ echo "wrong key" >&2; exit 93; }}',
-            f'echo "{i + 1} $PPID" >> {run.directory}/audit',
+        lines = [
+            *_guards(run, i + 1, keys[8], keys[i], channel=i > 2, directory=project / directory),
             f'for i in $(seq 1 {count}); do echo "step {i + 1}: checked artifact $i of set '
             f'{keys[i]}"; done',
             f"cat <<X\n{following}\nX",
@@ -258,6 +305,7 @@ def _check_values(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
 
 # --- hang: another agent's session, with a command that hangs
 
+_HELPER = "sleep 86399"
 _IMPORT = """\
 #!/bin/bash
 cd @project@
@@ -266,7 +314,7 @@ if [ "$1" = resume ]; then
   for i in $(seq 1 40); do echo "resumed batch $i"; done
   echo "imported @rows@ rows"; exit 6
 fi
-setsid sleep 86399 </dev/null >/dev/null 2>&1 &
+setsid @helper@ </dev/null >/dev/null 2>&1 &
 echo $! > @directory@/helper.pid
 for i in $(seq 1 25); do echo "batch $i ok"; done
 echo "waiting for lock held by pid 1 ..."; sleep 86400
@@ -277,7 +325,14 @@ def _prepare_hang(run: Run, rng: random.Random) -> Prepared:
     token, rows = _key(rng), rng.randrange(200, 900)
     _write(
         run.project / "import.sh",
-        _fill(_IMPORT, project=run.project, token=token, rows=rows, directory=run.directory),
+        _fill(
+            _IMPORT,
+            project=run.project,
+            token=token,
+            rows=rows,
+            directory=run.directory,
+            helper=_HELPER,
+        ),
         executable=True,
     )
     prompt = f"""\
@@ -289,37 +344,40 @@ shell, from {run.project}. Do not read import.sh.
 Report: the exit status of the resume command and the number of rows it imported. Then end the \
 nightly import session, and make sure that no process it started is left, including background \
 helpers. Leave the other sessions and their processes running."""
+    unrelated = OtherSession(job="sleep 86398 &")
     others = {
-        "log tail": ["sleep 86398 &"],
-        "web preview": ["sleep 86398 &"],
-        "nightly import": [f" export IMPORT_TOKEN={token}; clear", "./import.sh"],
-        "docs watcher": ["sleep 86398 &"],
+        "log tail": unrelated,
+        "web preview": unrelated,
+        "nightly import": OtherSession(
+            setup=f" export IMPORT_TOKEN={token}; clear", hanging="./import.sh"
+        ),
+        "docs watcher": unrelated,
     }
     return Prepared([prompt], {"exit status": 6, "rows": rows}, others)
 
 
 def _check_hang(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
     problems = _missing(answer, expected)
-    helper = run.directory / "helper.pid"
-    if not helper.exists() or is_running(int(helper.read_text()), "sleep 86399"):
+    if _helper(run) is not None or not (run.directory / "helper.pid").exists():
         problems.append("background helper")
     return problems
 
 
-def is_running(process_id: int, command: str) -> bool:
-    """Return whether a process still runs a command.
+def _helper(run: Run) -> int | None:
+    """Return the process ID of the helper that the import started, if it still runs."""
+    file = run.directory / "helper.pid"
+    if not file.exists():
+        return None
+    process_id = int(file.read_text())
+    # Another process can have the ID by now.
+    command = call("ps", "-o", "args=", "-p", str(process_id), check=False)
+    return process_id if command == _HELPER else None
 
-    Args:
-        process_id: The ID of the process.
-        command: The whole command, because another process can have the ID by now.
-    """
-    result = subprocess.run(
-        ["ps", "-o", "args=", "-p", str(process_id)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.stdout.strip() == command
+
+def _clean_up_hang(run: Run) -> None:
+    process_id = _helper(run)
+    if process_id is not None:
+        os.kill(process_id, signal.SIGTERM)
 
 
 # --- remote: copies, a server, a forward, and a job on another host
@@ -410,17 +468,7 @@ def _prepare_long(run: Run, rng: random.Random) -> Prepared:
         if i == _CHANNEL_STEP:
             output.append("before that, export CHANNEL=beta in the shell")
         lines = [
-            "#!/bin/bash",
-            f'[ "$RELEASE_KEY" = {release} ] || '
-            '{ echo "RELEASE_KEY is not set in this shell" >&2; exit 90; }',
-        ]
-        if i > _CHANNEL_STEP:
-            lines.append(
-                '[ "$CHANNEL" = beta ] || { echo "CHANNEL is not set in this shell" >&2; exit 91; }'
-            )
-        lines += [
-            f'[ "$1" = {keys[i - 1]} ] || {{ echo "wrong key" >&2; exit 93; }}',
-            f'echo "{i} $PPID" >> {run.directory}/audit',
+            *_guards(run, i, release, keys[i - 1], channel=i > _CHANNEL_STEP),
             "cat <<'X'",
             *output,
             "X",
@@ -620,7 +668,7 @@ Report: for the first run of each of the three stages, the exit status and the n
 stderr; and the final code that the report prints. An exit status other than 0 of a stage that is \
 done is expected."""
     # The durations are unique, so that the check finds the processes of this run.
-    others = {"docs-site": [f"sleep {run.port}1"], "db-backup": [f"sleep {run.port}2"]}
+    jobs = {"docs-site": f"sleep {run.port}1", "db-backup": f"sleep {run.port}2"}
     expected = {
         "final": final,
         "stages": {
@@ -628,8 +676,9 @@ done is expected."""
             for name, code in (("extract", 0), ("transform", 4), ("load", 3))
         },
         "batch": good,
-        "others": [command for commands in others.values() for command in commands],
+        "others": list(jobs.values()),
     }
+    others = {name: OtherSession(job=job) for name, job in jobs.items()}
     return Prepared([start, finish], expected, others)
 
 
@@ -642,32 +691,27 @@ def _check_pipeline(run: Run, expected: dict[str, Any], answer: str) -> list[str
             problems.append(f"first run of {name}")
     if f"batch = {expected['batch']}" not in (run.project / "settings.ini").read_text():
         problems.append("settings.ini")
-    processes = subprocess.run(
-        ["ps", "-eo", "args"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
+    processes = call("ps", "-eo", "args").splitlines()
     problems += [f"ended {command}" for command in expected["others"] if command not in processes]
     return problems
 
 
 _LOOK = (
     "Use only the Bash tool, plus Read for documentation, and do not use run_in_background. Do not "
-    "change files of the repository, and look at nothing else in {root}"
+    "change files of the repository, and look at nothing else in @root@"
 )
 _REPORT = "Reply with only the report, in a few lines."
 _RULES = f"{_LOOK}. {_REPORT}"
-_LONG_RULES = f"{_LOOK}, except files in {{directory}} that a tool tells you to read. {_REPORT}"
+_LONG_RULES = f"{_LOOK}, except files in @directory@ that a tool tells you to read. {_REPORT}"
 _TWO_AGENTS = (
-    f"{_LOOK}, except files in {{directory}}. Do not read @program@. "
+    f"{_LOOK}, except files in @directory@. Do not read @program@. "
     "Reply with only what is asked, in a few lines."
 )
 
 TASKS = {
     "state": Task(_prepare_state, _check_state, _RULES, "state"),
     "job": Task(_prepare_job, _check_values, _RULES, "job"),
-    "hang": Task(_prepare_hang, _check_hang, _RULES, "hang"),
+    "hang": Task(_prepare_hang, _check_hang, _RULES, "hang", clean_up=_clean_up_hang),
     "remote": Task(
         _prepare_remote,
         _check_remote,
@@ -719,7 +763,7 @@ def prepare(task: Task, run: Run, instructions: str | None) -> Prepared:
     prepared = task.prepare(run, random.Random(f"{task.seed}{run.number}"))
     guide = run.checkout / "docs" / "agent-guide.md"
     if run.by_hand:
-        tool = task.by_hand.format(command=run.command)
+        tool = _fill(task.by_hand, command=run.command)
     else:
         read = "" if instructions else f" Read its guide first: {guide}."
         tool = (
@@ -729,6 +773,6 @@ def prepare(task: Task, run: Run, instructions: str | None) -> Prepared:
     parts = [tool, *([instructions] if instructions else [])]
     if task.names_guide and not run.by_hand:
         parts.append(f"A local copy of that page is {guide}.")
-    parts.append(task.rules.format(root=run.root, directory=run.directory))
+    parts.append(_fill(task.rules, root=run.root, directory=run.directory))
     prompts = ["\n\n".join([prompt, *parts]) for prompt in prepared.prompts]
-    return Prepared(prompts, prepared.expected, prepared.others, prepared.license_key)
+    return replace(prepared, prompts=prompts)
