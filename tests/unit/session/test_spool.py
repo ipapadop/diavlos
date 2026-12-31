@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import errno
 import os
 import re
 import shlex
@@ -27,7 +28,7 @@ from diavlos.exceptions import (
 from diavlos.private_directory import private_directory_command
 from diavlos.session.spool import (
     _wait_command,
-    drop_commands,
+    drop_command,
     run_spooled,
     unreported_commands,
 )
@@ -332,6 +333,26 @@ async def test_command_that_was_not_sent() -> None:
         )
 
     assert "may still run" not in str(error.value)
+
+
+@pytest.mark.usefixtures("local_session_root")
+async def test_reset_while_sending() -> None:
+    """A custom transport can lose the connection with an `OSError` after it sent the command."""
+
+    class ResetTransport(LocalTransport):
+        async def run(self, command: str | Command) -> str:
+            await super().run(command)
+            msg = "reset"
+            raise TransportError(msg) from ConnectionResetError(errno.ECONNRESET, "reset")
+
+    with pytest.raises(TransportError, match="may still run"):
+        await run_spooled(
+            ResetTransport(),
+            AsyncMock(),
+            session_root=_root(),
+            command="deploy",
+            line_command=_without_end,
+        )
 
 
 async def test_result_without_a_mark(local_session_root) -> None:
@@ -708,7 +729,7 @@ async def test_drop_keeps_a_result(local_session_root: Path) -> None:
     (spool / ended / "rc").write_text("3")
 
     listed = await unreported_commands(LocalTransport(), _root())
-    await drop_commands(LocalTransport(), _root(), [waiting, ended])
+    await LocalTransport().run(drop_command(_root(), [waiting, ended]))
 
     assert listed == [waiting, later]
     assert (spool / waiting / "rc").read_text() == "interrupted"

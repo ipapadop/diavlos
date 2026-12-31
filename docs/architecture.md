@@ -346,12 +346,14 @@ result.
 
 `SpooledSession.interrupt()` frees a shell that a command keeps busy. The rules are:
 
-- **Proof.** The shell takes its lines in order. An empty command that returns after the interrupt
-  therefore proves that the shell is free, and that every earlier command without a result will
-  never report one.
+- **Proof.** The shell takes its lines in order. A command that runs after the interrupt therefore
+  proves that the shell is free, and that every earlier command without a result will never report
+  one.
 - **Dropped commands.** `interrupt()` lists the commands without a result before it sends the
-  interrupt. After the proof, it gives those that still have none a mark in place of the exit code,
-  so that their callers stop waiting. It cancels the jobs that were pending in the same way.
+  interrupt. The command that is the proof gives those that still have none a mark in place of the
+  exit code, so that their callers stop waiting. It runs in the shell of the session, so it also
+  does this if `interrupt()` loses the connection. `interrupt()` then cancels the jobs that were
+  pending.
 - **tmux.** Ctrl+C goes to the terminal, which also drops the lines that wait there.
 - **dtach.** Ctrl+C on the terminal would also end the `tail` that feeds the shell. Diavlos
   therefore sends `SIGINT` to the shell and to its descendants, the shell first. The shell reads a

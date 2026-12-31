@@ -24,6 +24,7 @@ asks for input would otherwise take the next command as its answer.
 
 import asyncio
 import base64
+import errno
 import logging
 import re
 import shlex
@@ -73,6 +74,9 @@ _LONGEST_PAUSE_SECONDS = 0.5
 _LONGEST_POLL_SECONDS = 1.0
 """Longest pause between two calls that don't wait on the host."""
 
+_NOT_STARTED = frozenset({errno.ENOENT, errno.EACCES, errno.E2BIG})
+"""Errors that prove that a local program, such as ssh, never started, so it sent nothing."""
+
 _RECONNECT_SECONDS = 60.0
 """How long a wait goes on while the session host can't be reached.
 
@@ -82,7 +86,7 @@ Much less than `_KEEP_READ_MINUTES`, so that a result whose answer was lost is s
 _KEEP_READ_MINUTES = 10
 """Age at which a result that was read can be removed. Until then, its caller can read it again."""
 
-_LARGE_RESULT = 256 * 1024
+_LARGE_RESULT = 64 * 1024
 """Bytes of output from which a result is removed at once, in a call of its own.
 
 Many large results could fill the file system. The call takes little time next to the output.
@@ -292,9 +296,9 @@ async def run_spooled(
             )
             raise SessionTimeoutError(msg) from None
         except TransportError as exc:
-            # An `OSError` means that the local program, such as ssh, never started.
-            not_sent = hand_over is None or isinstance(exc.__cause__, OSError)
-            if not_sent or exc.exit_code is not None:
+            cause = exc.__cause__
+            not_started = isinstance(cause, OSError) and cause.errno in _NOT_STARTED
+            if hand_over is None or not_started or exc.exit_code is not None:
                 raise
             raise _connection_lost(paths, command, exc) from exc
     try:
@@ -386,32 +390,30 @@ async def unreported_commands(transport: Transport, session_root: PurePosixPath)
     return [name for name in names if is_token(name)]  # The session can make other directories.
 
 
-async def drop_commands(
-    transport: Transport, session_root: PurePosixPath, tokens: Sequence[str]
-) -> None:
-    """End the waits for commands that an interrupt dropped.
+def drop_command(session_root: PurePosixPath, tokens: Sequence[str]) -> str:
+    """Render ending the waits for commands that an interrupt dropped.
 
-    A command that reported in the meantime keeps its result.
+    The shell of the session runs it, after every command that it still runs. What has no result by
+    then never gets one. A command that reported keeps its result.
 
     Args:
-        transport: The transport reaching the session host.
         session_root: The session root, which holds the spool.
         tokens: The names of the spool directories of the commands.
 
-    Raises:
-        TransportError: If the session host can't be reached.
+    Returns:
+        The shell command.
     """
     if not tokens:
-        return
+        return ":"
     script = (
         f"cd {shlex.quote(str(session_root / SPOOL_DIRECTORY))} 2>/dev/null || exit 0\n"
         f"for spool in {shlex.join(tokens)}; do\n"
         '  [ -d "$spool" ] && [ ! -f "$spool/rc" ] || continue\n'
         f'  printf {INTERRUPTED} >"$spool/rc.drop" && '
-        'mv -- "$spool/rc.drop" "$spool/rc"\n'
+        'mv -- "$spool/rc.drop" "$spool/rc" || exit\n'
         "done"
     )
-    await transport.run(posix_command(script))
+    return posix_command(script)
 
 
 def posix_command(script: str) -> str:

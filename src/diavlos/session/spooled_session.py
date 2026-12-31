@@ -14,7 +14,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session.job import Job, JobHost, JobStatus
 from diavlos.session.job_files import JobPaths, launch_line, sessions_command
 from diavlos.session.spool import (
-    drop_commands,
+    drop_command,
     is_token,
     run_spooled,
     send_in_time,
@@ -232,13 +232,14 @@ class SpooledSession(Session):
         ]
         await self._send_interrupt()
         try:
-            # The shell takes this line only once it is free.
-            await self.exec_cmd(":", timeout=timeout)
+            # The shell takes its lines in order, and this one only once it is free. What has not
+            # reported by then never will. The shell itself marks it, so that a lost connection
+            # can't leave the waits for it without an end.
+            drop = drop_command(self.session_root, unreported)
+            (await self.exec_cmd(drop, timeout=timeout)).check()
         except SessionTimeoutError:
             msg = f"The session's shell is still busy {timeout} seconds after the interrupt"
             raise SessionTimeoutError(msg) from None
-        # The shell takes its lines in order, so what has not reported by now never will.
-        await drop_commands(self.transport, self.session_root, unreported)
         await map_bounded(_JOB_WORKERS, _cancel_pending, pending)
         logger.info("Session %r: interrupted its shell", self.handle_id)
 

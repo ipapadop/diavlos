@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from diavlos import Diavlos, Session, SessionFactory
-from diavlos.exceptions import TransportError
+from diavlos.exceptions import SessionExecutionError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.transport import SSHTransport
 from tests.waiting import wait_until
@@ -153,3 +153,37 @@ async def test_result_can_be_read_after_giving_up(
     # The shell takes this command only once the first one has ended.
     result = await session.exec_cmd(f"cat {spool}/out {spool}/rc", timeout=20)
     assert result.stdout == "late\n4"
+
+
+@pytest.mark.parametrize("session", ["tmux"], indirect=True)
+async def test_lost_interrupt_ends_the_wait(
+    session: Session, ssh_transport: SSHTransport, directory: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dropped command is reported although `interrupt()` lost the connection."""
+    begun = f"{directory}/begun"
+    dropped = asyncio.create_task(session.exec_cmd(f"touch {begun}; sleep 60"))
+
+    async def has_begun() -> bool:
+        return await ssh_transport.run(f"test -e {begun} && echo yes || :") == "yes\n"
+
+    await wait_until(has_begun, description="the command to begin")
+    run = session.transport.run
+    lost = False
+
+    async def lossy_run(command: str) -> str:
+        nonlocal lost
+        output = "" if lost else await run(command)
+        if lost or "DIAVLOS_SCRIPT_" in command:  # the call that starts the last command
+            lost = True
+            msg = "lost"
+            raise TransportError(msg)
+        return output
+
+    monkeypatch.setattr(session.transport, "run", lossy_run)
+    with pytest.raises(TransportError, match="may still run"):
+        await session.interrupt()
+    lost = False
+    monkeypatch.setattr(session.transport, "run", run)
+
+    with pytest.raises(SessionExecutionError, match="was interrupted"):
+        await asyncio.wait_for(dropped, 20)

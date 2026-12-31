@@ -409,7 +409,7 @@ method has these effects:
 - A command can wait for an earlier one, because the session has one shell. To limit the wait, pass
   a `timeout`.
 - The output stays on the host for at least 10 minutes after `exec_cmd()` has returned it, unless it
-  is larger than 256 KiB. A later `exec_cmd()` in the session removes it after that time, and
+  is larger than 64 KiB. A later `exec_cmd()` in the session removes it after that time, and
   `terminate()` removes the whole spool.
 
 ### Lost connection during a command
@@ -425,9 +425,9 @@ know what it did.** The error names a directory on the session host with these f
 
 | File | Content |
 |---|---|
-| `started` | Is empty until the command starts |
+| `started` | Is empty until the command starts, and then holds `1` |
 | `out`, `err` | The output so far |
-| `rc` | The exit code. It is absent until the command ends |
+| `rc` | The exit code. It is absent until the command ends. `interrupted` means that `interrupt()` dropped the command, which may have run in part |
 
 To read them, run a command in the same session. The shell runs one command at a time, so the first
 one has then ended:
@@ -436,8 +436,13 @@ one has then ended:
 await session.exec_cmd(f"cat {directory}/rc; echo; cat {directory}/out")
 ```
 
-The files stay for at least 10 minutes after the command has ended. If the directory or `rc` is absent
-within that time, the command did not run. Later, an absent directory proves nothing. This section
+The files stay for at least 10 minutes after the command has ended. Within that time:
+
+- If the directory is absent, or `started` is empty, the command did not run.
+- If `started` holds `1` and `rc` is absent, the command started and did not finish, for example because
+  someone pressed Ctrl+C in the terminal. It may have done a part of its work.
+
+Later, an absent directory proves nothing. This section
 does not apply to Docker sessions.
 
 ### Interrupting a command
@@ -456,7 +461,8 @@ except SessionTimeoutError as error:
 It returns when the shell is free. The shell keeps its directory and variables, and running jobs go
 on. The rest of an interrupted `exec_cmd()` command does not run. If the shell is still busy after
 `timeout` seconds, 10 by default, `interrupt()` raises `SessionTimeoutError`. This happens if the
-command ignores `SIGINT`.
+command ignores `SIGINT`. If it raises `TransportError`, the connection failed, so call it again. A
+command that it dropped can otherwise wait without end.
 
 What happens to the commands depends on the session:
 
