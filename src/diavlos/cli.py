@@ -723,12 +723,21 @@ async def create_auto(file: RegistryFile, args: argparse.Namespace) -> int:
         The exit status.
 
     Raises:
-        ValueError: If the workspace is relative on a remote host or in a container.
+        ValueError: If the workspace is relative on a remote host or in a container, or only one of
+            `--image` and `--need isolation` is given.
     """
+    isolation = Feature.ISOLATION in args.need
+    # The library refuses these too, but names its own arguments.
+    if args.image is not None and not isolation:
+        msg = "--image needs --need isolation"
+        raise ValueError(msg)
+    if isolation and not args.image:
+        msg = "--need isolation needs --image"
+        raise ValueError(msg)
     workspace = args.workspace
     # The library refuses an empty workspace, which would become the current directory here.
     if workspace:
-        if Feature.ISOLATION not in args.need:
+        if not isolation:
             workspace = host_workspace(workspace, args.host)
         elif not workspace.startswith("/"):
             msg = f"The workspace in a container must be an absolute path: {workspace!r}"

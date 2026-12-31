@@ -932,8 +932,11 @@ def test_create_auto(
         (["sub", "--need", "isolation", "--image", "alpine"], "absolute path: 'sub'"),
         ([""], "workspace must not be empty"),
         (["", "--host", "far"], "workspace must not be empty"),
-        (["", "--need", "isolation"], "workspace must not be empty"),
-        (["/w", "--image", "alpine"], "image needs isolation"),
+        (["", "--need", "isolation", "--image", "alpine"], "workspace must not be empty"),
+        (["/w", "--image", "alpine"], "--image needs --need isolation"),
+        (["/w", "--image", ""], "--image needs --need isolation"),
+        (["/w", "--need", "isolation"], "--need isolation needs --image"),
+        (["/w", "--need", "isolation", "--image", ""], "--need isolation needs --image"),
     ],
 )
 def test_create_auto_refuses_arguments(
