@@ -157,8 +157,7 @@ diavlos-cli remove-job "$handle" "$job"
 `wait` fails, and `logs` still prints the output. See [Durable jobs](sessions.md#durable-jobs).
 
 If a tmux or dtach session has ended by itself, `jobs`, `logs`, `wait`, `cancel`, and `remove-job`
-still work until you release the session with `terminate` or `reconcile`. Cancel a job that still
-runs before that. See [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
+still work until you release the session with `terminate` or `reconcile`. Before you do, see [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
 
 ### File copies
 

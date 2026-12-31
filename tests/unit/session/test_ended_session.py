@@ -16,7 +16,7 @@ from diavlos import (
 )
 from diavlos.session import DtachSession, ScreenSession, SpooledSession, TmuxSession
 from diavlos.session.job_files import JobPaths, write_job_command
-from tests.unit.fakes import registry_mock
+from tests.unit.fakes import registry_mock, tmux_data
 
 FINISHED, NEVER_STARTED, UNKNOWN = "a" * 32, "b" * 32, "c" * 32
 
@@ -60,9 +60,7 @@ async def test_jobs_of_an_ended_session(
 
 
 async def test_an_ended_session_starts_no_job() -> None:
-    root = PurePosixPath("/tmp/diavlos-session-h")
-    data = {"handle_id": "h", "session_root": {"path": str(root), "state": "owned"}}
-    host = TmuxSession.record_job_host(data, LocalTransport())
+    host = TmuxSession.record_job_host(tmux_data(), LocalTransport())
 
     assert host is not None
     with pytest.raises(SessionExecutionError, match="Session ended before it took job"):

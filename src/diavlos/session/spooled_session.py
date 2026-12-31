@@ -36,8 +36,8 @@ async def _cancel_pending(job: Job) -> None:
         await job.cancel()
 
 
-class _EndedJobHost(JobHost):
-    """The jobs that a session left in its session root when its shell ended."""
+class _SessionRootJobHost(JobHost):
+    """Jobs whose files are in the session root."""
 
     def __init__(self, transport: Transport, session_root: PurePosixPath) -> None:
         """Give access to the jobs of one session.
@@ -54,6 +54,10 @@ class _EndedJobHost(JobHost):
         """Run a command on the session host; see `JobHost.run()`."""
         return await self._transport.run(command)
 
+
+class _EndedJobHost(_SessionRootJobHost):
+    """The jobs that a session left when its shell ended."""
+
     async def launch(self, paths: JobPaths) -> None:
         """Refuse to start a job, because no shell is left; see `JobHost.launch()`."""
         msg = f"Session ended before it took job {paths.directory.name}"
@@ -64,8 +68,8 @@ class _EndedJobHost(JobHost):
         return False
 
 
-class _ShellJobHost(_EndedJobHost):
-    """The jobs of a session that has a shell: in its session root, started by that shell."""
+class _ShellJobHost(_SessionRootJobHost):
+    """The jobs of a session that has a shell, which starts them."""
 
     def __init__(
         self,

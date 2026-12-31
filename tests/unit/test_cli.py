@@ -1275,7 +1275,7 @@ def test_exec_failure_prints_partial_output(
         ["exec", "h", "true"],
         ["pull", "h", "/a", "b"],
         ["forward", "h", "80"],
-        ["jobs", "docker"],
+        ["jobs", "h"],
     ],
 )
 def test_an_ended_session_is_kept(
@@ -1284,20 +1284,17 @@ def test_an_ended_session_is_kept(
     capsys: pytest.CaptureFixture[str],
     arguments: list[str],
 ) -> None:
-    """Only `terminate` and `reconcile` release it. A Docker session leaves no jobs."""
+    """Only `terminate` and `reconcile` release it, also if it left no jobs."""
     monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
     monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=None))
     _add(file.read(), "h")
-    _add(file.read(), "docker")
 
     assert _run(file, *arguments) == cli.FAILURE
 
-    handle = arguments[1]
     assert capsys.readouterr().err == (
-        f"diavlos-cli: Session {handle!r} no longer runs; "
-        f"release it with: diavlos-cli terminate {handle}\n"
+        "diavlos-cli: Session 'h' no longer runs; release it with: diavlos-cli terminate h\n"
     )
-    assert _handles(file) == ["h", "docker"]
+    assert _handles(file) == ["h"]
 
 
 def test_interrupt_and_capture(

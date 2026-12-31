@@ -276,7 +276,7 @@ async def run_spooled(
 async def _partial_output(
     transport: Transport, paths: SpoolPaths, sentinel: str
 ) -> tuple[str, str]:
-    """Return the end of what an unfinished command has written so far.
+    """Return the end of what a command without a result has written.
 
     Args:
         transport: The transport reaching the destination host.
@@ -284,8 +284,8 @@ async def _partial_output(
         sentinel: The per-command marker separating the two streams.
 
     Returns:
-        The standard output and the standard error; empty if they can't be read, because the
-        timeout is what the caller has to know.
+        The standard output and the standard error; empty if they can't be read, so that the
+        caller still raises its own error.
     """
     read = (
         f"tail -c {PARTIAL_OUTPUT_BYTES} -- {shlex.quote(paths.stdout)} | base64 && "

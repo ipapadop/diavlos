@@ -318,8 +318,8 @@ class Diavlos:
     ) -> ReconcileReport:
         """Sweep every record, releasing the resources of sessions that are gone.
 
-        `get_session()` inspects only the handle it is given, so records whose runtime is
-        gone accumulate. A sweep probes every record and cleans up the ones that no longer
+        `get_session()` never releases a session, so records whose runtime is gone
+        accumulate. A sweep probes every record and cleans up the ones that no longer
         have a runtime.
 
         Probes run concurrently, since each is an independent round trip. The releases that
