@@ -8,9 +8,9 @@ create one with the blockers, the results of the upgrade test, and the open ques
 [#73](https://github.com/ipapadop/diavlos/issues/73) is an example.
 
 **The agent prepares, and the maintainer publishes.** An agent opens the pull request and writes a
-draft release. It does not merge, push a tag, publish the release, or yank a version, and it changes the
-release workflow only with approval. Publication starts the upload to PyPI, and a version there cannot
-be replaced.
+draft release. It does not merge, push a tag, or publish the release, and it changes the release
+workflow only with approval. Publication starts the upload to PyPI, and a version there cannot be
+replaced. Published versions stay on PyPI, so never yank or delete one, and do not suggest it.
 
 ## 1. Check that the release can start
 
@@ -24,8 +24,11 @@ If one of these is not true, report it and stop.
 ## 2. Pick the version
 
 Read `Unreleased` in `CHANGELOG.md`. While Diavlos is at 0.x, new features and changed behavior need a
-new minor version, and only fixes need a new patch version. Name the version and the reason in the
-pull request.
+new minor version, and only fixes need a new patch version.
+
+**Ask the maintainer which version to release**, and give your suggestion with the reason. Ask in each
+release, even if an issue already names a version, because `main` can have changed since then. Do not
+continue before the answer.
 
 ## 3. Change the version
 
@@ -98,8 +101,9 @@ again and uploads the files. Then:
 
 - Install the version from PyPI in an empty environment, and run `diavlos-cli --help`.
 - Install the skill with one command from [Agent skill](agent-skill.md#install-it).
+- Correct each step of this page that was wrong, unclear, or missing in this release.
 - Close the issue for the release, if the maintainer agrees.
 
 If the workflow fails before the upload, report the cause. The maintainer can run its failed jobs again
 if the cause is outside this repository. Never move or delete a tag. If a published version is broken,
-prepare a new patch version. Only the maintainer decides whether to yank one.
+prepare a new patch version, and leave the broken one on PyPI.
