@@ -162,10 +162,12 @@ async def test_a_child_that_keeps_the_output_is_not_waited_for(
     assert tools["dtach"].usable
 
 
-@pytest.mark.skipif(shutil.which("timeout") is None, reason="the replacement only sends SIGTERM")
+@pytest.mark.parametrize("replaced", [False, True])
 async def test_a_tool_that_ignores_sigterm_is_killed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_pid_file: Path
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_pid_file: Path, *, replaced: bool
 ) -> None:
+    if replaced:
+        host_without_timeout(tmp_path, monkeypatch)
     fake_program(tmp_path, "tmux", f"trap '' TERM\nsleep 20 &\necho $! > '{child_pid_file}'\nwait")
     monkeypatch.setattr(tool_check, "TOOL_SECONDS", 1)
     started = time.monotonic()

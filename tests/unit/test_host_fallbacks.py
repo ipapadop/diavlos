@@ -37,6 +37,10 @@ needs_perl = pytest.mark.skipif(
         ("timeout 5 sh -c 'exit 3'", 3),
         ("timeout 5 sh -c 'kill -KILL $$'", 128 + 9),
         ("timeout 5 no-such-program", 127),
+        # As with GNU `timeout`, `SIGKILL` also ends the program that limits the time.
+        ("timeout -sKILL 0.2 sh -c 'trap \"\" TERM; sleep 5; :'", 128 + 9),
+        ("timeout -sINT 0.2 sleep 5", 124),
+        ("timeout -sKILL 5 sh -c 'exit 3'", 3),
     ],
 )
 def test_timeout_fallback(tmp_path: Path, shell: str, command: str, status: int) -> None:

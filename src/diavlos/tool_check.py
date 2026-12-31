@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from diavlos.exceptions import TransportError
-from diavlos.host_fallbacks import has_program, has_timeout, timeout_fallback
+from diavlos.host_fallbacks import has_timeout, timeout_fallback
 from diavlos.runtime.runtime import Runtime
 from diavlos.tools import ToolStatus
 from diavlos.transport import Transport
@@ -26,8 +26,6 @@ _TIMED_OUT_STATUSES = frozenset({124, 137, 143})
 """The statuses of a time limit: of `timeout`, and of a command ended by `SIGKILL` or `SIGTERM`."""
 _NOT_RUN = -1
 """Stands for the status of a snippet that was not run, because nothing can limit its time."""
-_KILL_VARIABLE = "diavlos_kill"
-"""The shell variable with the option that makes the `timeout` of the host send `SIGKILL`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +69,7 @@ async def check_host(
     if not checks and workspace is None:
         return HostCheck({}, None)
     seconds = _tool_seconds(transport.call_time_limit(), len(checks))
-    # Set before `timeout_fallback()` can define a function, which takes no options.
-    parts = [f"{_KILL_VARIABLE}=; {has_program('timeout')} && {_KILL_VARIABLE}=-sKILL"]
-    parts += [_tool_command(runtime, snippet, seconds) for runtime, snippet in checks]
+    parts = [_tool_command(runtime, snippet, seconds) for runtime, snippet in checks]
     if workspace is not None:
         parts.append(_workspace_command(workspace, seconds))
     lines = (await transport.run("\n".join(parts))).splitlines()
@@ -104,9 +100,7 @@ def _bounded(timeout: str, seconds: int, script: str) -> str:
 
     Put `timeout_fallback()` before it in the same shell.
     """
-    # The option is one word, or none, so that no shell has to split it.
-    kill = f"${_KILL_VARIABLE}" if timeout == "timeout" else "-sKILL"
-    return f"{shlex.quote(timeout)} {kill} {seconds} {shlex.join(['sh', '-c', script])}"
+    return shlex.join([timeout, "-sKILL", str(seconds), "sh", "-c", script])
 
 
 def _tool_command(runtime: type[Runtime], snippet: str, seconds: int) -> str:
