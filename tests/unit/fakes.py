@@ -166,4 +166,4 @@ def dtach_feed(fifo: str) -> str:
 
 def dtach_shell(shell: str, directory: str) -> str:
     """Return what runs the shell of a dtach session, given both as quoted words."""
-    return f"( trap : INT; {shell}; : >| {directory}/ended; exec <&-; echo 1<>{directory}/fifo )"
+    return f"( trap : INT; {shell}; : >| {directory}/ended )"

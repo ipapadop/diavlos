@@ -69,7 +69,7 @@ def interruptible(line: str) -> str:
     return f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{_INTERRUPT_RESET}"
 
 
-def _ended_mark(path: str) -> str:
+def ended_mark(path: str) -> str:
     """Return the file that marks that the shell of a session has ended.
 
     Args:
@@ -121,19 +121,19 @@ class DtachStartCommand(Command):
 
         The dtach process can outlive the shell. A job of the shell keeps the terminal open, and the
         `tail` of macOS sees only when it writes that the shell is gone. The subshell around the
-        shell therefore marks its end, and then gives `tail` a line to write. It closes its own end
-        of the pipe first, so that the write fails. It opens the FIFO to read and write, which never
-        waits for a reader. Its trap keeps a Ctrl+C on the terminal from ending it before the mark,
-        and doesn't apply to the shell.
+        shell therefore marks its end. Its trap keeps a Ctrl+C on the terminal from ending it before
+        the mark, and doesn't apply to the shell.
+
+        Nothing wakes that `tail`. On macOS, the terminal closes with the leader of its session,
+        which waits for `tail`. The dtach process would then end while a job still runs, and a
+        release could no longer find the job.
 
         Returns:
             The dtach shell command string.
         """
         lines = f"echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {shlex.quote(self.fifo)}"
-        shell = (
-            f"trap : INT; {shlex.quote(self.shell)}; : >| {shlex.quote(_ended_mark(self.fifo))}; "
-            f"exec <&-; echo 1<>{shlex.quote(self.fifo)}"
-        )
+        mark = shlex.quote(ended_mark(self.fifo))
+        shell = f"trap : INT; {shlex.quote(self.shell)}; : >| {mark}"
         inner_command = f"{{ {lines}; }} | ( {shell} )"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
@@ -505,7 +505,7 @@ class DtachRuntime(Runtime):
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        ended = shlex.quote(_ended_mark(locator))
+        ended = shlex.quote(ended_mark(locator))
         return await cls._inspect(connection, locator, f"[ -e {ended} ]")
 
     @classmethod

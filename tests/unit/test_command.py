@@ -43,8 +43,7 @@ def test_dtach_quotes_values() -> None:
     cmd = DtachStartCommand(socket="/tmp/a b.sock", fifo="/tmp/a b/fifo", shell="/bin/ba sh")
 
     feed = dtach_feed("'/tmp/a b/fifo'")
-    ended, fifo = "'/tmp/a b/ended'", "'/tmp/a b/fifo'"
-    shell = f"( trap : INT; '/bin/ba sh'; : >| {ended}; exec <&-; echo 1<>{fifo} )"
+    shell = "( trap : INT; '/bin/ba sh'; : >| '/tmp/a b/ended' )"
     inner = f"{feed} | {shell}"
     assert cmd.render() == f"dtach -n '/tmp/a b.sock' '/bin/ba sh' -c {shlex.quote(inner)}"
 

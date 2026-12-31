@@ -260,8 +260,10 @@ apply:
   The process can outlive the shell: a job keeps the terminal open. The subshell around the shell
   therefore leaves the file `ended` in the directory. With that file, `probe()` reports the session
   as gone. `needs_kill()` ignores it, so that a release still ends the process and the job.
-  The subshell also wakes the `tail` that feeds the shell, because the `tail` of macOS sees only when
-  it writes that its reader is gone.
+  On macOS, the `tail` that feeds the shell sees only when it writes that its reader is gone. It keeps
+  the process until the release, also without a job. Nothing may wake it, so an ended session gets no
+  more lines: macOS closes the terminal with the leader of its session, and a release could then no
+  longer find the job.
 
 ### Command results in tmux and dtach
 
