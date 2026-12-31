@@ -361,7 +361,7 @@ def test_report_compares_each_model_with_its_own_baseline() -> None:
 def test_the_first_agent_is_killed_with_its_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, is_killed: bool
 ) -> None:
-    monkeypatch.setattr(bench, "KILL_SECONDS", 0)
+    monkeypatch.setattr(bench.agents, "KILL_SECONDS", 0)
     child = "import subprocess; subprocess.run(['sleep', '61234'])" if is_killed else ""
     monkeypatch.setattr(bench, "AGENT", (sys.executable, "-c", child))
     run = _run(tmp_path, "killed")

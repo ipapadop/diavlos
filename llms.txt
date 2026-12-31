@@ -12,7 +12,8 @@ AGENTS.md.
 ## Start here
 
 - [Quick reference for agents](https://github.com/ipapadop/diavlos/blob/main/docs/agent-quick-reference.md): a short text with the most common commands, for the instructions of an agent
-- [Guide for agents](https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md): errors, recovery, and session types, for an agent that needs more than the quick reference
+- [Agent skill](https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md): the common path, with pages for errors, session types, files, ports, and Python
+- [Install the skill](https://github.com/ipapadop/diavlos/blob/main/docs/agent-skill.md): the commands for each agent
 - [AGENTS.md](https://github.com/ipapadop/diavlos/blob/main/AGENTS.md): rules, commands, and checks for changing the code
 - [README](https://github.com/ipapadop/diavlos/blob/main/README.md): overview, installation, and quick start
 

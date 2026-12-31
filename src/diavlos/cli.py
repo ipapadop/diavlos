@@ -75,7 +75,7 @@ from diavlos import (
     TransportError,
 )
 
-AGENT_GUIDE = "https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md"
+AGENT_GUIDE = "https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md"
 REGISTRY_VARIABLE = "DIAVLOS_REGISTRY"
 CONNECT_TIMEOUT_SECONDS = 10
 REMOTE_TIMEOUT_SECONDS = 60

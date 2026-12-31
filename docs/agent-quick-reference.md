@@ -4,8 +4,9 @@
 
 This page holds a short text that teaches an agent the most common commands of `diavlos-cli`. Copy
 the text into the instructions that your agent always loads, such as the `AGENTS.md` of your
-project. The agent then needs no separate request to read the [guide for agents](agent-guide.md),
-which has the details.
+project. The agent then needs no separate request to read the [skill](../skills/diavlos/SKILL.md),
+which has the details. If only some of the work needs sessions, [install the skill](agent-skill.md)
+instead.
 
 ```markdown
 Run durable shell sessions with `diavlos-cli`. Options go before HANDLE, which is the handle of the
@@ -51,12 +52,12 @@ output:
   `s=$(diavlos-cli create auto WORKSPACE); job=$(diavlos-cli start "$s" 'make > build.log 2>&1');
   echo "$s $job"; diavlos-cli wait --timeout 500 --max-lines 20 "$s" "$job"; echo "status $?";
   diavlos-cli exec --timeout 30 "$s" 'grep -n error build.log | head; tail -n 5 build.log';
-  diavlos-cli status "$s" | grep running || diavlos-cli terminate "$s"`
+  diavlos-cli status "$s" | grep finished && diavlos-cli terminate "$s"`
 - Let `wait` take longer than the job needs, and give your shell tool an even longer timeout.
 - Write long output to a file, and print only the lines that you need.
 - A file in the workspace stays after `terminate`.
 
 Commands have an empty input. Keep secrets out of command text, because other users can see it. An
 error of Diavlos itself starts with `diavlos-cli:` on stderr.
-Details: https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md
+Details: https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md
 ```
