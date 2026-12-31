@@ -37,7 +37,7 @@ prompts, its transcripts, and its own tmux server and registry. `results.csv` ha
 
 ### The remote host
 
-The tasks `remote` and `forwards` need an SSH host with the name `buildbox`, which shares no files or
+The tasks `remote`, `forwards`, and `killed` need an SSH host with the name `buildbox`, which shares no files or
 ports with your machine. The container of the integration tests does this:
 
 ```shell
@@ -50,6 +50,7 @@ docker run --detach --init --name buildbox --hostname buildbox --publish 127.0.0
 Add a `Host buildbox` entry for port 2222 of `127.0.0.1` and the user `root` to `~/.ssh/config`, and
 connect once to accept the host key. After the runs, remove the container with
 `docker rm --force buildbox`. If an agent leaves an `ssh` process on your machine, end it yourself.
+Agents see the sessions of other runs on `buildbox`, so use `--parallel 1` for these tasks.
 
 ## Tasks
 
@@ -65,6 +66,9 @@ so run 3 has the same data with each kind of instructions.
 | `long` | Run thirty steps in one shell, some with a very long output that hides an error | 1 |
 | `forwards` | Start three jobs and forwards in both directions. A second agent finds them, finishes, and cleans up. | 2 |
 | `pipeline` | Start three jobs in one shell. A second agent finds them, and corrects and repeats one that failed. | 2 |
+| `killed` | The same as `forwards`, but the first agent has the whole task, and is killed while the jobs run | 2 |
+| `service` | Start a server, find its wrong setting, correct it, and start it again in the same shell | 1 |
+| `matrix` | Run the same tests in four configurations at the same time, and compare the results | 1 |
 
 A run is correct if the last answer has all values, and the files, sessions, and processes that the task
 names are as they should be. The medians of a report are those of the correct runs. The check does not look for processes that an agent left on `buildbox`.
@@ -75,7 +79,7 @@ names are as they should be. The medians of a report are those of the correct ru
 |---|---|
 | `quick-reference` | The text of the [quick reference](../docs/agent-quick-reference.md) |
 | `guide` | The order to read the [guide for agents](../docs/agent-guide.md) |
-| `tmux` | The order to use the plain tools, and three tips that save tokens |
+| `tmux` | The order to use the plain tools, and four tips that save tokens |
 | `tmux-plain` | The same without the tips |
 
 ## What it measures

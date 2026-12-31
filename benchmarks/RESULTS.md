@@ -46,7 +46,7 @@ it costs more. All 90 runs had a correct result, with and without Diavlos.
 
 Each cell has the median, and the range in parentheses. A run with two agents counts as one.
 
-### state
+### state, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -54,7 +54,7 @@ Each cell has the median, and the range in parentheses. A run with two agents co
 | guide | 448f436 | 99,465 (98,310 to 106,950) | +19% | 11 (11 to 11) | 11,850 (11,610 to 17,240) | 1,877 (1,813 to 2,054) | 26 (24 to 29) | 5 of 5 |
 | quick-reference | 4023c07 | 85,923 (84,657 to 86,786) | +3% | 10 (10 to 10) | 8,204 (7,538 to 8,389) | 1,888 (1,868 to 2,027) | 23 (21 to 30) | 5 of 5 |
 
-### job
+### job, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -62,7 +62,7 @@ Each cell has the median, and the range in parentheses. A run with two agents co
 | guide | 448f436 | 55,910 (55,114 to 57,641) | +57% | 6 (6 to 6) | 8,938 (8,849 to 9,663) | 1,178 (1,026 to 1,283) | 131 (131 to 133) | 5 of 5 |
 | quick-reference | 4023c07 | 36,740 (36,310 to 39,368) | +3% | 4 (4 to 4) | 5,549 (5,394 to 6,099) | 893 (848 to 1,284) | 130 (129 to 132) | 5 of 5 |
 
-### hang
+### hang, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -70,7 +70,7 @@ Each cell has the median, and the range in parentheses. A run with two agents co
 | guide | 448f436 | 77,529 (66,165 to 89,370) | +30% | 7 (5 to 8) | 19,485 (14,962 to 21,730) | 1,692 (1,675 to 1,974) | 29 (24 to 34) | 5 of 5 |
 | quick-reference | 4023c07 | 56,569 (52,531 to 66,766) | -5% | 5 (5 to 6) | 12,740 (9,663 to 13,746) | 1,591 (1,425 to 1,974) | 25 (23 to 29) | 5 of 5 |
 
-### remote
+### remote, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -78,21 +78,21 @@ Each cell has the median, and the range in parentheses. A run with two agents co
 | guide | 448f436 | 52,507 (50,779 to 60,554) | +37% | 5 (5 to 6) | 9,842 (9,348 to 10,642) | 1,563 (1,330 to 1,620) | 65 (61 to 71) | 5 of 5 |
 | quick-reference | 4023c07 | 42,074 (40,223 to 50,110) | +10% | 4 (4 to 5) | 6,523 (6,245 to 7,005) | 1,689 (1,411 to 1,846) | 66 (61 to 69) | 5 of 5 |
 
-### long
+### long, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | tmux | - | 254,373 (248,780 to 260,685) |  | 33 (33 to 34) | 9,803 (9,164 to 12,350) | 3,940 (3,726 to 4,475) | 78 (73 to 81) | 5 of 5 |
 | quick-reference | 9c9edc8 | 260,932 (249,755 to 276,833) | +3% | 33 (32 to 33) | 11,539 (9,929 to 13,648) | 4,279 (3,823 to 6,183) | 74 (64 to 92) | 5 of 5 |
 
-### forwards
+### forwards, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | tmux | - | 97,900 (84,070 to 107,449) |  | 8 (7 to 9) | 20,466 (18,947 to 21,197) | 3,831 (3,100 to 4,260) | 58 (48 to 61) | 5 of 5 |
 | quick-reference | fb1f30d | 92,999 (90,778 to 128,842) | -5% | 9 (9 to 13) | 15,501 (14,693 to 18,117) | 3,062 (2,837 to 4,214) | 64 (41 to 65) | 5 of 5 |
 
-### pipeline
+### pipeline, model larger
 
 | Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output | Seconds | Correct |
 |---|---|---:|---:|---:|---:|---:|---:|---:|

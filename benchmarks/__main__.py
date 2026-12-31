@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -30,11 +31,14 @@ Each call of your shell tool makes you read your whole context again, so use few
 
 - Put all steps that do not need a decision from you in one call.
 - Write long output to a file, and print only the lines that you need.
-- End the session in the same call as the last command."""
+- End the session in the same call as the last command.
+- Wait for longer than a job needs, and give your shell tool an even longer timeout."""
 BY_HAND = {"tmux": TMUX_TIPS, "tmux-plain": None}
 INSTRUCTIONS = ("quick-reference", "guide", *BY_HAND)
 AGENT_SECONDS = 1800
 HANGING_SECONDS = 2
+KILL_SECONDS = 3
+JOBS = 3  # that `forwards` and `killed` start
 AGENT = (
     "claude",
     "--print",
@@ -138,14 +142,24 @@ def _clean_up(task: Task, run: Run) -> None:
 
 
 @contextlib.contextmanager
-def _license_server(port: int, key: str | None) -> Generator[None]:
-    """Answer each request on a port of this machine with a key."""
+def _license_server(port: int, key: str | None) -> Generator[threading.Event]:
+    """Answer each request on a port of this machine with a key.
+
+    Yields:
+        An event that is set when all jobs have started, because each one asks for the key first.
+    """
+    all_started = threading.Event()
     if key is None:
-        yield
+        yield all_started
         return
+    requests: list[str] = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.headers.get("User-Agent", "").startswith("Python-urllib"):  # not curl
+                requests.append(self.path)
+            if len(requests) >= JOBS:
+                all_started.set()
             self.send_response(200)
             self.send_header("Content-Length", str(len(key)))
             self.end_headers()
@@ -156,27 +170,61 @@ def _license_server(port: int, key: str | None) -> Generator[None]:
 
     with http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        yield
-        server.shutdown()
+        try:
+            yield all_started
+        finally:
+            server.shutdown()
 
 
-def _run_agent(run: Run, prompt: str, agent: int, options: argparse.Namespace) -> list[str]:
-    """Run an agent, keep its transcript, and return the lines of it."""
+def _kill_tree(process_id: int) -> None:
+    """Kill an agent with the commands that it waits for, but not what it left in the background."""
+    children: dict[int, list[int]] = {}
+    for line in call("ps", "-eo", "pid=,ppid=").splitlines():
+        child, parent = map(int, line.split())
+        children.setdefault(parent, []).append(child)
+    tree = [process_id]
+    for parent in tree:
+        tree += children.get(parent, [])
+    for each in tree:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(each, signal.SIGKILL)
+
+
+def _run_agent(
+    run: Run,
+    prompt: Path,
+    agent: int,
+    options: argparse.Namespace,
+    kill_at: threading.Event | None = None,
+) -> list[str]:
+    """Run an agent, keep its transcript, and return the lines of it.
+
+    Args:
+        run: The run.
+        prompt: The file with the prompt.
+        agent: The number of the agent.
+        options: The arguments of the program.
+        kill_at: Kill the agent a moment after this event.
+    """
     command = [*AGENT, f"--max-budget-usd={options.max_usd}"]
     if options.model:
         command.append(f"--model={options.model}")
     transcript = run.directory / f"agent{agent}.jsonl"
-    with transcript.open("w") as output, contextlib.suppress(subprocess.TimeoutExpired):
-        subprocess.run(
-            command,
-            input=prompt,
-            stdout=output,
-            text=True,
-            cwd=run.directory,
-            env=_environment(run),
-            timeout=AGENT_SECONDS,
-            check=False,
+    deadline = time.monotonic() + AGENT_SECONDS
+    with prompt.open() as text, transcript.open("w") as output:
+        process = subprocess.Popen(
+            command, stdin=text, stdout=output, cwd=run.directory, env=_environment(run)
         )
+        try:
+            while process.poll() is None and time.monotonic() < deadline:
+                if kill_at and kill_at.is_set():
+                    time.sleep(KILL_SECONDS)
+                    break
+                time.sleep(0.1)
+        finally:
+            if process.poll() is None:
+                _kill_tree(process.pid)
+            process.wait()
     return transcript.read_text(errors="replace").splitlines()
 
 
@@ -224,9 +272,18 @@ def run_once(
         if options.dry_run:
             print(f"{name}: prepared in {run.directory}")
             return []
-        with _license_server(run.license_port, prepared.license_key):
-            for agent, prompt in enumerate(prepared.prompts, 1):
-                counts, answer, error = measure.measure(_run_agent(run, prompt, agent, options))
+        with _license_server(run.license_port, prepared.license_key) as all_started:
+            for agent in range(1, len(prepared.prompts) + 1):
+                kill_at = all_started if task.kills_first and agent == 1 else None
+                begin = time.monotonic()
+                lines = _run_agent(
+                    run, run.directory / f"prompt{agent}.txt", agent, options, kill_at
+                )
+                counts, answer, error = measure.measure(lines)
+                counts["seconds"] = counts["seconds"] or round(time.monotonic() - begin)
+                if kill_at:
+                    was_killed = error == measure.NOT_FINISHED and kill_at.is_set()
+                    error = "" if was_killed else "the first agent was not killed"
                 problems = [error] if error else []
                 if agent == len(prepared.prompts) and not error:
                     problems = _check(task, run, prepared, answer)
@@ -235,6 +292,7 @@ def run_once(
                     measure.Row(
                         task_name,
                         instructions,
+                        options.model or "default",
                         version,
                         number,
                         agent,

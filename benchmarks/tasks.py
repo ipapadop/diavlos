@@ -13,6 +13,7 @@ import os
 import random
 import re
 import signal
+import socket
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -115,6 +116,7 @@ class Task:
         seed: The start of the seed. It is not always the name of the task, but the recorded runs used it.
         remote: Whether the task needs the remote host.
         names_guide: Whether the prompt names the local copy of the guide.
+        kills_first: Whether the first agent is killed as soon as its jobs run.
         clean_up: Ends what the files of the task started outside of a session.
     """
 
@@ -126,6 +128,7 @@ class Task:
     subject: str = "the session"
     remote: bool = False
     names_guide: bool = False
+    kills_first: bool = False
     clean_up: Callable[[Run], None] | None = None
 
 
@@ -548,6 +551,17 @@ from it, but everything that it started should still be there. Find it, and fini
 Your part:
 
 """
+_CUT_OFF = """\
+An earlier agent got the task below, and was cut off while it worked. You have no message from it, but \
+what it started should still be there. Find it, and finish the work. Do not repeat what is done.
+
+<earlier-task>
+@first@
+</earlier-task>
+
+What must be done in the end:
+
+"""
 _THEN_STOP = """\
 Then stop at once, and do not wait for @what@: everything must keep running after you, because \
 another agent finishes the work. That agent gets no message from you. It knows this task, and can \
@@ -556,7 +570,7 @@ look at @where@.
 Reply with only "started"."""
 
 
-def _prepare_forwards(run: Run, rng: random.Random) -> Prepared:
+def _prepare_forwards(run: Run, rng: random.Random, *, killed: bool = False) -> Prepared:
     jobs = {
         name: (sorted(rng.sample(range(100, 1900), rng.randrange(3, 9))), code, _key(rng))
         for name, code in (("alpha", 5), ("beta", 0), ("gamma", 0))
@@ -580,8 +594,7 @@ stderr, and the exit status of each job must still be available after the job en
         f"{first}\n\nCheck that the server answers through the forward. "
         f"{_fill(_THEN_STOP, what='the jobs', where='both machines')}"
     )
-    finish = f"""\
-{_fill(_TAKE_OVER, first=first)}\
+    rest = f"""\
 1. Fetch http://127.0.0.1:{run.port}/ of buildbox with curl on this machine, through the forward that \
 is still open.
 2. Wait until alpha and beta have ended. gamma hangs and never ends, so stop it.
@@ -592,6 +605,11 @@ so do not touch what is theirs. Leave the license server running.
 
 Report: the text that the server returned; for alpha and for beta the exit status, the number of \
 warnings on stderr, and the code in the last line of stdout."""
+    finish = _fill(_TAKE_OVER, first=first) + rest
+    if killed:
+        own = rest.replace("what the earlier agent started", "what you started")
+        start = f"{first}\n\nThen finish the work:\n\n{own}"
+        finish = f"{_fill(_CUT_OFF, first=start)}{rest}"
     expected = {
         "token": token,
         "license": license_key,
@@ -611,6 +629,10 @@ def _check_forwards(run: Run, expected: dict[str, Any], answer: str) -> list[str
         if not report.exists() or report.read_text() != f"{name} {end} {expected['license']}\n":
             problems.append(report.name)
     return problems + _missing(answer, values)
+
+
+def _prepare_killed(run: Run, rng: random.Random) -> Prepared:
+    return _prepare_forwards(run, rng, killed=True)
 
 
 # --- pipeline: three jobs in one shell, which a second agent takes over and corrects
@@ -715,6 +737,129 @@ def _check_pipeline(run: Run, expected: dict[str, Any], answer: str) -> list[str
     return problems + _ended(expected["others"])
 
 
+# --- service: a server with a wrong setting, which must be corrected and started again
+
+_SERVER = """\
+import hashlib,http.server,json,os,sys
+if hashlib.sha256(os.environ.get("APP_KEY","").encode()).hexdigest()!="@digest@": sys.exit("APP_KEY is not set")
+limit=json.load(open("config.json"))["limit"]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        size=int(s.path.split("/")[-1]); ok=size<=limit
+        print(f"request of size {size}: "+("ok" if ok else "rejected, set limit in config.json to @good@"),flush=True)
+        b=b"@final@" if limit==@good@ else b"-"; s.send_response(200 if ok else 413); s.send_header("Content-Length",str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(s,*a): pass
+print("listening",flush=True)
+http.server.ThreadingHTTPServer(("127.0.0.1",@port@),H).serve_forever()
+"""
+_CLIENT = """\
+import sys,urllib.error,urllib.request
+failed=0; code="-"
+for i,size in enumerate(@sizes@,1):
+    try: code=urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:@port@/{size}",timeout=10).read().decode(); print(f"check {i}: ok",flush=True)
+    except urllib.error.HTTPError as e: failed+=1; print(f"check {i}: status {e.code}",flush=True)
+print(f"{failed} checks failed" if failed else f"all checks passed, final code {code}"); sys.exit(7 if failed else 0)
+"""
+
+
+def _prepare_service(run: Run, rng: random.Random) -> Prepared:
+    key, final = _key(rng), _key(rng)
+    limit, good = rng.randrange(30, 50), rng.randrange(60, 90)
+    failed = rng.randrange(11, 29)
+    sizes = [rng.randrange(1, limit) for _ in range(120 - failed)]
+    sizes += [rng.randrange(limit + 1, good) for _ in range(failed)]
+    rng.shuffle(sizes)
+    project = run.project
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    server = _fill(_SERVER, digest=digest, good=good, final=final, port=run.port)
+    _write(project / "server.py", server)
+    _write(project / "client.py", _fill(_CLIENT, sizes=sizes, port=run.port))
+    _write(project / "config.json", f'{{"limit": {limit}, "name": "demo"}}\n')
+    _write(project / "env.sh", f"export APP_KEY={key}\nrm {project}/env.sh\n")
+    prompt = f"""\
+Correct a service in {project}. In one durable session, load env.sh into the shell with `.` from that \
+directory. It sets a key that the server needs, and deletes itself, so only this shell has the key. \
+Start `python3 server.py` in the background of that shell, so that it would survive if you were cut \
+off. It listens on 127.0.0.1:{run.port}. Then run `python3 client.py` in the same shell. Some of its \
+checks fail because of a wrong setting, and the output of the server says what to change. Correct it \
+in config.json, start the server again, and run the client again until all checks pass.
+
+Report: the exit status and the number of failed checks of the first run of the client, and the final \
+code that its last run prints. At the end, stop the server and end the session. Leave nothing \
+running."""
+    expected = {"exit status": 7, "failed checks": failed, "final code": final, "limit": good}
+    return Prepared([prompt], expected)
+
+
+def _check_service(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
+    values = {name: value for name, value in expected.items() if name != "limit"}
+    problems = _missing(answer, values)
+    if json.loads((run.project / "config.json").read_text())["limit"] != expected["limit"]:
+        problems.append("config.json")
+    with socket.socket() as client:
+        if client.connect_ex(("127.0.0.1", run.port)) == 0:
+            problems.append("the server still runs")
+    return problems
+
+
+# --- matrix: the same tests in four configurations at the same time
+
+_SUITE = """\
+import os,pathlib,sys,time
+name=os.environ.get("BUILD_TYPE",""); R=@results@
+if name not in R: sys.exit("BUILD_TYPE is not set to a configuration")
+failed,code,end,delay=R[name]
+log=open("audit","a"); log.write(f"start {name}\\n"); log.flush()
+for i in range(1,901):
+    print(f"[{i}/900] {name}: test_{i*37%900:03d} "+("FAILED" if i in failed else "ok"),flush=True)
+    if i in failed: print(f"assertion failed in test_{i*37%900:03d}",file=sys.stderr,flush=True)
+    time.sleep(delay)
+print(f"{name}: finished, code {end}",flush=True); log.write(f"end {name}\\n"); log.close(); sys.exit(code)
+"""
+
+
+def _prepare_matrix(run: Run, rng: random.Random) -> Prepared:
+    codes = [0, 1, 2, 4]
+    rng.shuffle(codes)
+    results = {
+        name: (
+            sorted(rng.sample(range(1, 900), rng.randrange(5, 30))) if code else [],
+            code,
+            _key(rng),
+            rng.randrange(25, 45) / 1000,
+        )
+        for name, code in zip(("debug", "release", "sanitizer", "coverage"), codes, strict=True)
+    }
+    _write(run.project / "suite.py", _fill(_SUITE, results=results))
+    prompt = f"""\
+Run the tests in {run.project} in four configurations: `python3 suite.py` with the environment \
+variable BUILD_TYPE set to debug, release, sanitizer, and coverage. Run all four at the same time, \
+from that directory, in durable sessions or as jobs of one, so that they would survive if you were cut \
+off. Each takes less than a minute and prints a lot. Some fail, and that is expected.
+
+Report, for each configuration, in this order: the exit status, the number of failed tests, and the \
+code in the last line of stdout. End what you started when you are done."""
+    return Prepared(
+        [prompt], {name: (code, len(f), end) for name, (f, code, end, _) in results.items()}
+    )
+
+
+def _check_matrix(run: Run, expected: dict[str, Any], answer: str) -> list[str]:
+    text = re.sub(r"[*`]", "", answer)
+    problems: list[str] = []
+    for name, (code, failed, end) in expected.items():
+        values = (
+            rf"{name}\D{{1,60}}?(?<!\d){code}(?!\d)\D{{1,60}}?(?<!\d){failed}(?!\d).{{1,60}}?{end}"
+        )
+        if not re.search(values, text, re.DOTALL | re.IGNORECASE):
+            problems.append(f"result of {name}")
+    audit = run.project / "audit"
+    events = [line.split()[0] for line in audit.read_text().splitlines()] if audit.exists() else []
+    if events != ["start"] * len(expected) + ["end"] * len(expected):
+        problems.append("one run of each, at the same time")
+    return problems
+
+
 _LOOK = (
     "Use only the Bash tool, plus Read for documentation, and do not use run_in_background. Do not "
     "change files of the repository, and look at nothing else in @root@"
@@ -756,6 +901,20 @@ TASKS = {
         remote=True,
         names_guide=True,
     ),
+    "killed": Task(
+        _prepare_killed,
+        _check_forwards,
+        _fill(_TWO_AGENTS, program="work.py"),
+        "killed",
+        by_hand=(
+            "Manage sessions, jobs, and forwards by hand, with tmux, ssh, and scp. Do not use Diavlos "
+            "(diavlos-cli or its Python package)."
+        ),
+        subject="sessions, jobs, and forwards",
+        remote=True,
+        names_guide=True,
+        kills_first=True,
+    ),
     "pipeline": Task(
         _prepare_pipeline,
         _check_pipeline,
@@ -764,6 +923,8 @@ TASKS = {
         by_hand=BY_HAND.replace("with tmux by hand", "by hand with tmux"),
         names_guide=True,
     ),
+    "service": Task(_prepare_service, _check_service, _LONG_RULES, "service"),
+    "matrix": Task(_prepare_matrix, _check_matrix, _LONG_RULES, "matrix", subject="the sessions"),
 }
 
 

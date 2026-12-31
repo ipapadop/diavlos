@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 BASELINES = ("tmux", "tmux-plain")
+NOT_FINISHED = "the agent did not finish"
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class Row:
     Attributes:
         task: The task.
         instructions: What the prompt taught the agent.
+        model: The model of the agent.
         diavlos: The commit of Diavlos; `-` for an agent that worked by hand.
         run: The number of the run, which seeds its data.
         agent: 1, or 2 for the agent that took over.
@@ -37,6 +39,7 @@ class Row:
 
     task: str
     instructions: str
+    model: str
     diavlos: str
     run: int
     agent: int
@@ -117,7 +120,7 @@ def measure(lines: Iterable[str]) -> tuple[dict[str, int], str, str]:
     }
     error = ""
     if not result:
-        error = "the agent did not finish"
+        error = NOT_FINISHED
     elif result.get("is_error"):
         error = f"the agent failed: {result.get('subtype')}"
     return counts, str(result.get("result", "")), error
@@ -162,16 +165,19 @@ def report(rows: Iterable[Row]) -> str:
         rows: The results.
 
     Returns:
-        A table for each task, with the median and the range of its correct runs.
+        A table for each task and model, with the median and the range of its correct runs.
     """
-    tasks: dict[str, dict[tuple[str, str], dict[int, list[Row]]]] = defaultdict(dict)
+    tasks: dict[tuple[str, str], dict[tuple[str, str], dict[int, list[Row]]]] = defaultdict(dict)
     for row in rows:
-        runs = tasks[row.task].setdefault((row.instructions, row.diavlos), defaultdict(list))
+        groups = tasks[row.task, row.model]
+        runs = groups.setdefault((row.instructions, row.diavlos), defaultdict(list))
         runs[row.run].append(row)
-    return "\n".join(_table(task, groups) for task, groups in tasks.items())
+    return "\n".join(
+        _table(f"{task}, model {model}", groups) for (task, model), groups in tasks.items()
+    )
 
 
-def _table(task: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> str:
+def _table(title: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> str:
     def values(runs: dict[int, list[Row]], value: Callable[[Row], float]) -> list[float]:
         return [sum(map(value, rows)) for rows in runs.values()]
 
@@ -193,7 +199,7 @@ def _table(task: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> st
     }
     base = next((costs[name, "-"] for name in BASELINES if (name, "-") in costs), None)
     lines = [
-        f"### {task}\n",
+        f"### {title}\n",
         "| Instructions | Diavlos | Cost | Compared with tmux | Requests | Context added | Output "
         "| Seconds | Correct |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|",

@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -164,9 +165,9 @@ def test_run_once_measures_and_checks(
 
     rows = bench.run_once("job", "guide", 1, options)
 
-    assert [(row.requests, row.output_tokens, row.diavlos, row.problems) for row in rows] == [
-        (1, 4, "abc1234", problems)
-    ]
+    assert [
+        (row.requests, row.output_tokens, row.model, row.diavlos, row.problems) for row in rows
+    ] == [(1, 4, "default", "abc1234", problems)]
     results = tmp_path / "results.csv"
     measure.append(results, rows)
     measure.append(results, rows)
@@ -211,7 +212,7 @@ def test_measure_ignores_a_line_that_was_cut_off() -> None:
 
 
 def test_report_compares_only_correct_runs() -> None:
-    row = measure.Row("job", "tmux", "-", 1, 1, 4, 3, 0, 0, 1000, 0, 0, 0, 9)
+    row = measure.Row("job", "tmux", "m", "-", 1, 1, 4, 3, 0, 0, 1000, 0, 0, 0, 9)
     ours = dataclasses.replace(row, instructions="guide", diavlos="abc1234", input_tokens=2000)
     failed = dataclasses.replace(row, run=2, input_tokens=10, problems="rows")
 
@@ -314,3 +315,96 @@ def test_an_interrupt_starts_no_more_runs(tmp_path: Path, monkeypatch: pytest.Mo
         bench.main(["run", "job", *arguments, "--out", str(tmp_path / "o")])
 
     assert len(started) < 5
+
+
+def test_report_compares_each_model_with_its_own_baseline() -> None:
+    row = measure.Row("job", "tmux", "a", "-", 1, 1, 4, 3, 0, 0, 1000, 0, 0, 0, 9)
+    rows = [
+        row,
+        dataclasses.replace(row, instructions="guide", diavlos="abc1234", input_tokens=1100),
+        dataclasses.replace(row, model="b", input_tokens=2000),
+    ]
+
+    table = measure.report(rows)
+
+    assert "### job, model a" in table
+    assert "### job, model b" in table
+    assert "+10%" in table
+
+
+@pytest.mark.parametrize("is_killed", [True, False])
+def test_the_first_agent_is_killed_with_its_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, is_killed: bool
+) -> None:
+    monkeypatch.setattr(bench, "KILL_SECONDS", 0)
+    child = "import subprocess; subprocess.run(['sleep', '61234'])" if is_killed else ""
+    monkeypatch.setattr(bench, "AGENT", (sys.executable, "-c", child))
+    run = _run(tmp_path, "killed")
+    run.directory.mkdir()
+    prompt = tmp_path / "prompt"
+    prompt.write_text("text")
+    event = threading.Event()
+    threading.Timer(0.5, event.set).start()
+
+    lines = bench._run_agent(run, prompt, 1, argparse.Namespace(max_usd=1, model=None), event)
+
+    assert lines == []
+    assert "sleep 61234" not in bench.call("ps", "-eo", "args").splitlines()
+
+
+def test_the_license_server_sees_that_all_jobs_started() -> None:
+    port = bench._free_port()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    with bench._license_server(port, "secret") as all_started:
+        for _ in range(bench.JOBS):
+            assert not all_started.is_set()
+            opener.open(f"http://127.0.0.1:{port}/", timeout=5).close()
+        assert all_started.is_set()
+
+
+def test_service_can_be_corrected(tmp_path: Path) -> None:
+    run = dataclasses.replace(_run(tmp_path, "service"), port=bench._free_port())
+    expected = prepare(TASKS["service"], run, None).expected
+    script = """
+        . ./env.sh
+        for step in first second; do
+            python3 server.py > $step.log & server=$!
+            until grep -q listening $step.log; do sleep 0.1; done
+            python3 client.py; echo "status $?"
+            good=$(sed -n 's/.*json to //p' $step.log | head -n 1)
+            [ "$good" ] && sed -i "s/: [0-9]*,/: $good,/" config.json
+            kill $server; wait $server
+        done
+    """
+    environment = bench._environment(run)
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=run.project,
+        env=environment,
+    )
+
+    assert f"{expected['failed checks']} checks failed\nstatus 7" in result.stdout
+    assert f"final code {expected['final code']}\nstatus 0" in result.stdout
+    assert TASKS["service"].check(run, expected, result.stdout) == []
+
+
+def test_matrix_must_run_at_the_same_time(tmp_path: Path) -> None:
+    run = _run(tmp_path, "matrix")
+    expected = prepare(TASKS["matrix"], run, None).expected
+    answer = "\n".join(
+        f"| **{name}** | {code} | {failed} | `{end}` |"
+        for name, (code, failed, end) in expected.items()
+    )
+    starts, ends = ([f"{kind} {name}" for name in expected] for kind in ("start", "end"))
+    problems = []
+    for lines in (starts + ends, [*starts[:1], *ends[:1], *starts[1:], *ends[1:]]):
+        (run.project / "audit").write_text("\n".join(lines))
+        problems.append(TASKS["matrix"].check(run, expected, answer))
+
+    assert problems == [[], ["one run of each, at the same time"]]
+    assert TASKS["matrix"].check(run, expected, "")[0] == "result of debug"
