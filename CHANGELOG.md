@@ -113,7 +113,7 @@ All notable changes to this project are documented in this file. The format is b
 - Creation of a screen session fails if the session does not start. Before, it could succeed without a
   session, because `screen` exits with 0 in that case.
 - Creation of a tmux session fails if the tmux server does not answer within 5 seconds, or hangs for
-  30 seconds while it starts the session. Before, it waited forever, or until the `timeout` of the
+  30 seconds while it starts the session. A short `timeout` of the `SSHTransport` shortens both. Before, it waited forever, or until the `timeout` of the
   `SSHTransport`.
 - The end of a tmux or screen session that hangs fails after a few seconds and keeps the record. Before,
   it could wait forever on the local machine. A screen session that did not answer in time could also

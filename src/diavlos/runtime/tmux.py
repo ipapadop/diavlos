@@ -119,6 +119,9 @@ class TmuxRuntime(Runtime):
     _start_timeout_seconds = 30
     """Limit of a start. It is longer than that of a probe, because a new server first runs the
     configuration of the user."""
+    _answer_seconds = 2
+    """Seconds left for the answer of a start that ran out of time to arrive before the transport
+    gives up."""
     _present_sentinel = "__DIAVLOS_TMUX_PRESENT__"
     _absent_sentinel = "__DIAVLOS_TMUX_ABSENT__"
     # tmux rewrites `.` and `:` to `_`, splits a target at `:` and `.`, resolves a `/`
@@ -373,7 +376,11 @@ class TmuxRuntime(Runtime):
         start = TmuxNewSessionCommand(
             self.session_name, self.workspace, self.executable, owner=handle_id
         )
-        await self.transport.run(self.bounded(start.render(), self._start_timeout_seconds))
+        seconds = self._start_timeout_seconds
+        if (limit := self.transport.call_time_limit()) is not None:
+            # Just less, so that a hung tmux is told apart from a host that does not answer.
+            seconds = max(1, min(seconds, int(limit) - self._answer_seconds))
+        await self.transport.run(self.bounded(start.render(), seconds))
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
         pane_format = "#{pane_pid} TMUX=*,#{pid},#{session_id}"
         pane = self.targeted_command(

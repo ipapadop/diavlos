@@ -269,6 +269,20 @@ async def test_quit_of_a_stopped_session(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
+@pytest.mark.skipif(shutil.which("timeout") is None, reason="timeout missing")
+async def test_quit_that_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    screen = tmp_path / "screen"
+    screen.write_text('#!/bin/sh\n[ "$1" = -ls ] && exit 1\nexec sleep 60\n')
+    screen.chmod(0o755)
+    monkeypatch.setattr(ScreenRuntime, "executable", str(screen))
+    monkeypatch.setattr(ScreenRuntime, "_runtime_timeout_seconds", 1)
+
+    async with asyncio.timeout(20):
+        await ScreenRuntime.kill(
+            ScreenConnection(LocalTransport(), "h", str(tmp_path), "work"), "work"
+        )
+
+
 @pytest.mark.parametrize(("status", "gone"), [(1, True), (124, False), (127, False)])
 async def test_only_a_missing_session_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, *, gone: bool

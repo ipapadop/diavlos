@@ -869,6 +869,29 @@ async def test_hung_tool_with_a_short_limit_of_the_transport(
         await session.terminate()
 
 
+@pytest.mark.skipif(shutil.which("dtach") is None, reason="dtach missing")
+@pytest.mark.usefixtures("short_session_root_parent")
+async def test_hung_start_with_a_short_limit_of_the_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmux = tmp_path / "tmux"
+    tmux.write_text(
+        '#!/bin/sh\n[ "$1" != new-session ] || exec sleep 60\n'
+        '[ "$1" != -V ] || { echo "tmux 3.6"; exit; }\nexit 1\n'
+    )
+    tmux.chmod(0o755)
+    monkeypatch.setattr(TmuxRuntime, "executable", str(tmux))
+    monkeypatch.setattr(ScreenRuntime, "executable", "/nonexistent")
+    diavlos = Diavlos(_LimitedTransport(), SessionFactory())
+
+    session = await diavlos.create_auto_session(workspace=str(tmp_path))
+    try:
+        assert session.session_type == "dtach"
+        assert diavlos.list_sessions(include_incomplete=True) == [session.handle_id]
+    finally:
+        await session.terminate()
+
+
 @pytest.mark.parametrize(
     "error",
     [

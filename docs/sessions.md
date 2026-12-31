@@ -238,6 +238,7 @@ Diavlos tries the next type only if the tool is the problem and nothing is left 
 | The host does not answer | `TransportError`, or `SessionSetupError` if the creation had begun |
 | The connection to the Docker daemon is lost during the creation | `SessionSetupError` with a `cleanup_error`. See [Lost connection to Docker](#lost-connection-to-docker) |
 | The tmux server does not answer the check of the session name within 5 seconds, or within about half of the `timeout` of the transport if that is less | The next type is tried |
+| tmux hangs for 30 seconds while it starts the session, or until 2 seconds before the `timeout` of the transport if that is less | The next type is tried if nothing is left of the attempt |
 | With isolation, the Docker daemon does not answer its check | Docker is not usable, so `NoUsableToolError` if no other type is left |
 
 If `workspace` is in one of the `mounts`, it can be absent until the mount is made. Diavlos then
