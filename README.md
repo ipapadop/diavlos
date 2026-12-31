@@ -52,11 +52,11 @@ write around them:
 Use the plain tools if you need only one command whose shell does not have to stay, or a terminal that
 only you type in.
 
-**Tokens of an agent:** with the [quick reference][agent-quick-reference], the cost is about equal. In our
-tests, the median was between 5% lower and 10% higher than with the plain tools. This includes a larger
-task with forwards in both directions, three jobs, and a second agent that took over from the first.
-There, starting the work cost 28% more, but taking it over and cleaning up cost 18% less. An agent that
-has to look up commands in the longer guide uses more.
+**Tokens of an agent:** with the [quick reference][agent-quick-reference], a simple task costs about as many
+tokens as with the plain tools. A task with several jobs or forwards, which a second agent takes over,
+cost 13% to 35% less in our tests with two models. A long series of short commands cost up to 29% more,
+because each call names the program and the session again. [Results][benchmark-results] has all numbers
+and their limits.
 
 ## How it works
 
@@ -257,6 +257,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 [configuration]: https://github.com/ipapadop/diavlos/blob/main/docs/configuration.md
 [contributing]: https://github.com/ipapadop/diavlos/blob/main/CONTRIBUTING.md
 [custom-backends]: https://github.com/ipapadop/diavlos/blob/main/docs/custom-backends.md
+[benchmark-results]: https://github.com/ipapadop/diavlos/blob/main/benchmarks/RESULTS.md
 [examples]: https://github.com/ipapadop/diavlos/blob/main/examples/README.md
 [forwards]: https://github.com/ipapadop/diavlos/blob/main/docs/forwards.md
 [integration-testing]: https://github.com/ipapadop/diavlos/blob/main/docs/integration-testing.md
