@@ -65,6 +65,7 @@ CONNECT_TIMEOUT_SECONDS = 10
 REMOTE_TIMEOUT_SECONDS = 60
 PROBE_WORKERS = 8
 LOCK_POLL_SECONDS = 0.05
+MIN_PREFIX_LENGTH = 4
 FAILURE = 1
 INTERRUPTED = 130
 BROKEN_PIPE = 141
@@ -249,6 +250,54 @@ def get_record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
         msg = f"No session has the handle {handle_id!r}"
         raise SessionStateError(msg)
     return record
+
+
+def session_name(record: dict[str, Any]) -> str | None:
+    """Return the name that the tmux session, screen session, or container of a record has.
+
+    Args:
+        record: The record of the session.
+
+    Returns:
+        The name; `None` for a dtach session, which has none.
+    """
+    data = record["data"]
+    if record["type"] != SessionType.DOCKER:
+        return data.get("session_name")
+    return data["runtime"]["name"]
+
+
+def resolve_handle(registry: SessionRegistry, reference: str) -> str:
+    """Return the handle of the session that a user named.
+
+    A session is never guessed: all sessions that match by name or by prefix count together, so
+    that `terminate` can't end one of several.
+
+    Args:
+        registry: The registry to search.
+        reference: A handle, the start of one, or the name of a session.
+
+    Returns:
+        The handle; the reference itself if nothing matches, so that the command reports it.
+
+    Raises:
+        SessionStateError: If several sessions match.
+    """
+    handles = registry.list_sessions(include_incomplete=True)
+    if reference in handles:
+        return reference
+    names = {handle_id: session_name(get_record(registry, handle_id)) for handle_id in handles}
+    matches = [
+        handle_id
+        for handle_id, name in names.items()
+        if name == reference
+        or (len(reference) >= MIN_PREFIX_LENGTH and handle_id.startswith(reference))
+    ]
+    if len(matches) > 1:
+        found = ", ".join(f"{handle_id} ({names[handle_id] or '-'})" for handle_id in matches)
+        msg = f"Several sessions match {reference!r}, so use a handle: {found}"
+        raise SessionStateError(msg)
+    return matches[0] if matches else reference
 
 
 def connect_to(registry: SessionRegistry, handle_id: str) -> Diavlos:
@@ -552,6 +601,7 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
         rows.append(
             {
                 "handle_id": handle_id,
+                "name": session_name(record),
                 "type": record["type"],
                 "host": record["data"]["host"],
                 "status": "unreachable" if failed else status.value,
@@ -563,12 +613,15 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    layout = "{:<36}  {:<6}  {:<11}  {:<25}  {:<20}  {}"
-    print(layout.format("HANDLE", "TYPE", "STATUS", "CREATED", "HOST", "LABEL").rstrip())
+    layout = "{:<36}  {:<16}  {:<6}  {:<11}  {:<25}  {:<20}  {}"
+    print(layout.format("HANDLE", "NAME", "TYPE", "STATUS", "CREATED", "HOST", "LABEL"))
     for row in rows:
-        created, label = (printable(row[key] or "-") for key in ("created_at", "label"))
+        name, created, label = (
+            printable(row[key] or "-") for key in ("name", "created_at", "label")
+        )
         host = row["host"] or "local"
-        print(layout.format(row["handle_id"], row["type"], row["status"], created, host, label))
+        values = (row["handle_id"], name, row["type"], row["status"], created, host, label)
+        print(layout.format(*values))
         if row["error"] is not None:
             print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
     return 0
@@ -1741,7 +1794,7 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--json", action="store_true", help="print JSON")
 
     handle = argparse.ArgumentParser(add_help=False)
-    handle.add_argument("handle", help="handle of the session")
+    handle.add_argument("handle", help="handle of the session, its first characters, or its name")
     command = commands.add_parser("inspect", parents=[handle], help="print one record as JSON")
     command.set_defaults(run=inspect)
     command = commands.add_parser("attach", parents=[handle], help="attach the terminal")
@@ -1805,7 +1858,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
     try:
-        status = asyncio.run(args.run(RegistryFile(args.registry), args))
+        file = RegistryFile(args.registry)
+        if hasattr(args, "handle"):
+            args.handle = resolve_handle(file.read(), args.handle)
+        status = asyncio.run(args.run(file, args))
         sys.stdout.flush()  # Not left to the exit, which would report a closed pipe itself.
     except (DiavlosError, OSError, ValueError) as exc:
         if isinstance(exc, BrokenPipeError) and discard_closed_output():

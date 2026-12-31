@@ -8,7 +8,8 @@ project. The agent then needs no separate request to read the [guide for agents]
 which has the details.
 
 ```markdown
-Run durable shell sessions with `diavlos-cli`. Options go before the handle.
+Run durable shell sessions with `diavlos-cli`. Options go before HANDLE, which is the NAME of the
+session, its handle, or the first 4 or more characters of the handle.
 
 - `diavlos-cli create tmux NAME WORKSPACE [--host HOST] [--label TEXT]` prints a handle. The shell
   starts in WORKSPACE, and keeps its directory and exported variables between calls. With `--host`,
@@ -33,11 +34,11 @@ Run durable shell sessions with `diavlos-cli`. Options go before the handle.
 Each call of your shell tool makes you read your whole context again, so use few calls and short
 output:
 
-- Put all steps that do not need a decision from you in one call. Keep the handle and the job ID in
-  variables, and print them once for later calls:
-  `h=$(diavlos-cli create tmux NAME WORKSPACE); job=$(diavlos-cli start "$h" 'make > build.log 2>&1');
-  echo "$h $job"; diavlos-cli wait --timeout 100 "$h" "$job"; echo "status $?";
-  diavlos-cli exec --timeout 30 "$h" 'grep -n error build.log | head; tail -n 5 build.log'`
+- Put all steps that do not need a decision from you in one call. Give the session a short NAME that
+  no other session has. Keep the job ID in a variable, and print it once for later calls:
+  `diavlos-cli create tmux b1 WORKSPACE; job=$(diavlos-cli start b1 'make > build.log 2>&1');
+  echo "$job"; diavlos-cli wait --timeout 100 b1 "$job"; echo "status $?";
+  diavlos-cli exec --timeout 30 b1 'grep -n error build.log | head; tail -n 5 build.log'`
 - Write long output to a file, and print only the lines that you need.
 - Run `terminate` in the same call as the last command. A file in the workspace stays after it.
 

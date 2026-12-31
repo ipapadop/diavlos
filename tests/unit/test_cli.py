@@ -45,6 +45,7 @@ from diavlos import (
     Session,
     SessionExecutionError,
     SessionSetupError,
+    SessionStatus,
     SessionTimeoutError,
     SessionType,
     SSHFSConfig,
@@ -298,6 +299,110 @@ def test_an_unknown_handle_is_an_error(
 ) -> None:
     assert _run(file, command, "nope") == cli.FAILURE
     assert capsys.readouterr().err == "diavlos-cli: No session has the handle 'nope'\n"
+
+
+def _add_named(registry: SessionRegistry, handle_id: str, name: str) -> None:
+    data = tmux_data(handle_id, runtime={"session_name": name, "state": "owned"})
+    registry.set_session(handle_id, {**data, "session_name": name}, SessionType.TMUX)
+
+
+@pytest.mark.parametrize(
+    ("reference", "handle_id"),
+    [
+        ("build", "abcd1"),
+        ("abcd1", "abcd1"),
+        ("abcd2", "abcd2"),
+        ("fade", "fade55"),
+        ("fad", None),  # too short for a prefix
+        ("buil", None),  # a name must be whole
+        ("fade55", "fade55"),  # a whole handle wins over a name
+    ],
+)
+def test_a_session_is_found_by_name_or_prefix(
+    file: cli.RegistryFile,
+    capsys: pytest.CaptureFixture[str],
+    hosts: dict[str | None, PerSessionTransport],
+    reference: str,
+    handle_id: str | None,
+) -> None:
+    hosts[None] = _host()
+    with _locked(file) as registry:
+        _add_named(registry, "abcd1", "build")
+        _add_named(registry, "abcd2", "fade55")
+        _add_named(registry, "fade55", "web")
+
+    status = _run(file, "inspect", reference)
+
+    out, err = capsys.readouterr()
+    if handle_id is None:
+        assert (status, err) == (1, f"diavlos-cli: No session has the handle {reference!r}\n")
+    else:
+        assert json.loads(out)["data"]["handle_id"] == handle_id
+
+
+def test_a_container_and_an_unnamed_session(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts[None] = _host()
+    monkeypatch.setattr(Diavlos, "session_status", AsyncMock(return_value=SessionStatus.ACTIVE))
+    with _locked(file) as registry:
+        docker = {
+            "container_id": "0" * 64,
+            "image": "i",
+            "stop_timeout": 1,
+            "runtime": {"name": "box", "state": "owned"},
+        }
+        root = {"path": "/tmp/diavlos-session-dock1", "state": "planned"}
+        registry.set_session(
+            "dock1",
+            {"handle_id": "dock1", "host": None, **docker, "session_root": root},
+            SessionType.DOCKER,
+        )
+        record = registry.get_session("dock1")
+    assert record is not None
+    assert cli.session_name(record) == "box"
+    assert cli.session_name({"type": SessionType.DTACH, "data": {}}) is None
+
+    assert _run(file, "inspect", "box") == 0
+    assert json.loads(capsys.readouterr().out)["data"]["handle_id"] == "dock1"
+
+
+@pytest.mark.parametrize("reference", ["build", "abcd", "ffff"])
+def test_terminate_refuses_several_matches(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    reference: str,
+) -> None:
+    hosts[None] = _host()
+    with _locked(file) as registry:
+        _add_named(registry, "abcd1", "build")
+        _add_named(registry, "abcd2", "build")
+        _add_named(registry, "ffff1", "web")
+        _add_named(registry, "e", "ffff")  # the name of one, and the prefix of another
+
+    assert _run(file, "terminate", reference) == cli.FAILURE
+
+    error = capsys.readouterr().err
+    assert f"Several sessions match {reference!r}" in error
+    assert ("ffff1 (web), e (ffff)" if reference == "ffff" else "abcd1 (build)") in error
+    assert len(_handles(file)) == 4
+
+
+def test_terminate_takes_a_name(
+    file: cli.RegistryFile, hosts: dict[str | None, PerSessionTransport]
+) -> None:
+    hosts[None] = _host("abcd1")
+    with _locked(file) as registry:
+        _add(registry, "abcd1")
+        _add(registry, "abcd2")
+
+    assert _run(file, "terminate", "diavlos-abcd1") == 0
+
+    assert _handles(file) == ["abcd2"]
 
 
 def test_a_failed_release_names_what_is_left(
@@ -1216,7 +1321,7 @@ def test_list_shows_what_create_stored(
     assert _run(file, "list") == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[1].endswith(r"mine\x1b[2K")
-    assert lines[2].split() == ["b", "tmux", "active", "-", "local", "-"]
+    assert lines[2].split() == ["b", "diavlos-b", "tmux", "active", "-", "local", "-"]
 
 
 def test_exec_and_start_pass_the_scope(file: cli.RegistryFile, session: MagicMock) -> None:

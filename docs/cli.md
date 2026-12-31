@@ -28,7 +28,7 @@ go before `COMMAND`:
 | `create tmux` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files) | Creates a tmux session that starts in `WORKSPACE`, which must exist, and prints its handle |
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
 | `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
-| `list` | | `--json` | Lists the sessions with their status, time of creation, and [label](#labels). `--json` prints JSON |
+| `list` | | `--json` | Lists the sessions with their name, status, time of creation, and [label](#labels). `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
 | `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation. See [Reading session output](sessions.md#reading-session-output) |
@@ -66,6 +66,25 @@ a host does not answer, `diavlos-cli` reports its sessions and keeps their recor
 
 If a program such as `head` closes the output early, `diavlos-cli` stops without an error and exits
 with 141, as other programs do.
+
+### Names and short handles
+
+Each command that takes a `HANDLE` also takes one of these:
+
+- **The name of the session**: the `NAME` of a tmux session, or the name of a container. A dtach
+  session has no name.
+- **The start of the handle**, with at least 4 characters.
+
+```shell
+diavlos-cli create tmux build /srv/project
+diavlos-cli exec build 'make -j8 2>&1 | tail'
+diavlos-cli terminate build
+```
+
+If several sessions match, the command does nothing, and prints their handles. This also applies to
+`terminate`. Sessions on different hosts can have the same name, and a session that no longer runs
+keeps its name until `reconcile` or `terminate` releases it. In a script, use the whole handle, which
+always means the same session.
 
 ### Labels
 
