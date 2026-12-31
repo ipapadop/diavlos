@@ -170,7 +170,7 @@ def summary(rows: Iterable[Row]) -> str:
         costs[row.task, row.model, row.instructions][row.run] += row.cost
     tasks = list(dict.fromkeys(task for task, _, _ in costs))
     models = list(dict.fromkeys(model for _, model, _ in costs))
-    lines = [f"| Task | {' | '.join(f'Model {model}' for model in models)} |"]
+    lines = [f"| Task | {' | '.join(models)} |"]
     lines.append(f"|---|{'---:|' * len(models)}")
     for task in tasks:
         medians = [
