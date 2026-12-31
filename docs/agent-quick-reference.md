@@ -24,12 +24,16 @@ session, its handle, or the first 4 or more characters of the handle.
   stays free. `diavlos-cli wait --timeout SECONDS HANDLE JOB` prints all output of the job and exits
   with its status. If the time elapses, it exits with 1, and you can call it again.
   `diavlos-cli logs HANDLE JOB` prints the output so far. `diavlos-cli cancel HANDLE JOB` ends it.
+  `diavlos-cli jobs HANDLE` lists the jobs with their IDs, also those of an earlier agent.
 - `diavlos-cli push HANDLE LOCAL REMOTE` and `diavlos-cli pull HANDLE REMOTE LOCAL` copy a file or
   directory. Use absolute paths in the session.
 - `diavlos-cli forward HANDLE REMOTE_PORT` prints a local port that reaches the port of the session.
-  `diavlos-cli remove-forward HANDLE LOCAL_PORT` closes it.
-- `diavlos-cli terminate HANDLE` ends the session, its jobs, and its forwards. It does not find a
-  process that was started with `setsid`. End only the sessions that you created.
+  `diavlos-cli reverse-forward HANDLE LOCAL_PORT` prints the address in the session that reaches a
+  port of this machine. `diavlos-cli forwards HANDLE` lists both kinds. To close one early, give its
+  port on this machine to `remove-forward` or `remove-reverse-forward`.
+- `diavlos-cli terminate HANDLE` ends the session, its jobs, and all its forwards. You need not close them
+  first. It does not find a process that was started with `setsid`. End only the sessions that you
+  created.
 
 Each call of your shell tool makes you read your whole context again, so use few calls and short
 output:

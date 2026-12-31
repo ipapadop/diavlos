@@ -50,10 +50,11 @@ write around them:
 Use the plain tools if you need only one command whose shell does not have to stay, or a terminal that
 only you type in.
 
-**Tokens of an agent:** do not expect Diavlos to save tokens. With the quick reference, the median cost
-in our tests was between 5% lower and 10% higher than with the plain tools for one shell, a build job,
-a command that hangs, and work on a remote host. For a larger task it was 19% higher. That task had
-forwards in both directions, three jobs, and a second agent that took over and cleaned up.
+**Tokens of an agent:** with the [quick reference][agent-quick-reference], the cost is about equal. In our
+tests, the median was between 5% lower and 10% higher than with the plain tools. This includes a larger
+task with forwards in both directions, three jobs, and a second agent that took over from the first.
+There, starting the work cost 28% more, but taking it over and cleaning up cost 18% less. An agent that
+has to look up commands in the longer guide uses more.
 
 ## How it works
 
