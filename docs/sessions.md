@@ -367,8 +367,7 @@ avoid this, give the command a `cwd` or `env`, so that it runs in a subshell, wh
 A local dtach session cannot be interrupted if the program that created it ignored `SIGINT`, as a
 program that a script starts with `&` does. The shell inherits that, and cannot change it.
 
-A shell that a dtach session started before this version of Diavlos can be interrupted only after
-its first `exec_cmd()`.
+A dtach session that an earlier version of Diavlos created cannot be interrupted.
 
 In a Docker session, commands do not wait for each other, so `interrupt()` raises
 `SessionExecutionError`. A [custom backend](custom-backends.md) can override it.
@@ -471,11 +470,6 @@ job. Its input is empty.
   replaced a file of the job, for example with a FIFO.
 - If a tmux or dtach session ends without `terminate()`, a job can keep running. See [Jobs of a
   session that ended](#jobs-of-a-session-that-ended).
-- In dtach, a running job keeps the terminal open. If the shell ends meanwhile, for example because
-  of `exit`, the session therefore stays `ACTIVE` until the job ends, and takes no commands. On a
-  macOS host, it then also stays `ACTIVE` until you send it another command, which does not run.
-  While the session is `ACTIVE`, use `get_session()` to read its jobs, and give `exec_cmd()` a
-  `timeout`.
 - If the shell of the session cannot give a job a process group of its own, `cancel()` raises
   `SessionExecutionError`. It signals nothing, because the signal would end the session. This
   applies to a dtach session with dash as its shell.
@@ -503,7 +497,9 @@ It returns an `EndedSession`, which has only `get_job()` and `list_jobs()`. It r
 session still runs, and for a Docker session, whose jobs end with the container.
 
 **Caution:** Cancel a job that still runs before you release such a session. `terminate_session()`
-and `reconcile()` can no longer find its processes, and they delete the files that `cancel()` needs.
+and `reconcile()` delete the files that `cancel()` needs. In tmux, they can no longer find the
+processes of the job, which then keep running. In dtach, they usually still find and end them,
+because a running job keeps the dtach process.
 
 ## Finding a session again
 

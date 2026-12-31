@@ -368,6 +368,24 @@ def fast_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(DtachRuntime, "_stop_poll_seconds", 0.05)
 
 
+async def test_a_release_ends_what_outlives_the_shell(tmp_path: Path) -> None:
+    """The mark of an ended shell ends the session, but not the dtach process."""
+    stand_in = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", "dtach", "-n", f"{tmp_path}/socket"]
+    )
+    try:
+        socket = str(tmp_path / "socket")
+        with patch.object(DtachRuntime, "_process_pattern", return_value=f"[d]tach -n {socket}"):
+            assert await DtachRuntime.probe(LocalTransport(), socket) is RuntimeStatus.PRESENT
+            (tmp_path / "ended").touch()
+
+            assert await DtachRuntime.probe(LocalTransport(), socket) is RuntimeStatus.ABSENT
+            assert await DtachRuntime.needs_kill(LocalTransport(), socket)
+    finally:
+        stand_in.kill()
+        stand_in.wait()
+
+
 @contextmanager
 def _fake_dtach(
     tmp_path: Path, *, ignore_term: bool

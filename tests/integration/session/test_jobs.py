@@ -2,7 +2,6 @@
 """Jobs in real sessions of each type."""
 
 import asyncio
-import contextlib
 import json
 import shutil
 import uuid
@@ -19,6 +18,7 @@ from diavlos import (
     Session,
     SessionFactory,
     SessionRegistry,
+    SessionStatus,
     SessionType,
 )
 from diavlos.exceptions import SessionExecutionError
@@ -248,6 +248,41 @@ async def test_terminate_kills_the_job(
     assert not Path(f"/tmp/diavlos-session-{session.handle_id}").exists()
 
 
+@pytest.mark.parametrize("release", ["terminate", "reconcile"])
+@pytest.mark.local
+@pytest.mark.dtach
+async def test_release_after_the_shell_ended(
+    request: pytest.FixtureRequest, tmp_path: Path, release: str
+) -> None:
+    """The job keeps the dtach process, so a release still finds both."""
+    diavlos, session = await _create(request, "dtach", "local_dtach_transport", tmp_path)
+    seconds = 10**6 + uuid.uuid4().int % 10**6  # names the process of this test
+    job = await session.start_job(f"exec sleep {seconds}")
+
+    async def runs() -> bool:
+        return await job.status() is JobStatus.RUNNING
+
+    await waiting.wait_until(runs, description="the start of the job", timeout=10)
+
+    with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
+        await session.exec_cmd("exit", timeout=30)
+
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+    with pytest.raises(SessionExecutionError, match="Session ended before"):
+        await session.exec_cmd("true", timeout=30)
+    assert await job.status() is JobStatus.RUNNING
+    processes_left = f"pgrep -f -- '[d]tach -n .*{session.handle_id}|[s]leep {seconds}' || :"
+    assert len((await diavlos.transport.run(processes_left)).split()) == 2
+
+    if release == "terminate":
+        await diavlos.terminate_session(session.handle_id)
+    else:
+        assert (await diavlos.reconcile()).released == [session.handle_id]
+
+    assert await diavlos.transport.run(processes_left) == ""
+    assert not Path(session.session_root).exists()
+
+
 @pytest.mark.parametrize(("backend", "transport_fixture"), [*SHELL_BACKENDS, SSH_TMUX])
 async def test_a_pending_job_is_lost_with_the_shell(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
@@ -258,10 +293,6 @@ async def test_a_pending_job_is_lost_with_the_shell(
     assert await diavlos.get_ended_session(session.handle_id) is None
 
     async def ended() -> bool:
-        if backend == "dtach":
-            # The `tail` of macOS sees that the shell is gone only when it passes a line on.
-            with contextlib.suppress(SessionExecutionError):
-                await session.run_cmd(":")
         return await diavlos.get_ended_session(session.handle_id) is not None
 
     await waiting.wait_until(ended, description="the end of the session", timeout=10)

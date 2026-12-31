@@ -90,11 +90,10 @@ async def test_jobs_outlive_the_shell(
     assert (await run("wait", "--timeout", "20", handle, finished))[0] == 0
 
     command = "set -e; echo building; ls /nonexistent"
-    status, output, error = await run("exec", "--timeout", "8", handle, command)
+    status, output, error = await run("exec", "--timeout", "30", handle, command)
     assert (status, output) == (1, "building\n")
     assert "/nonexistent" in error.splitlines()[0]
-    # A job keeps the terminal of dtach open, so there the session ends only with the job.
-    assert ("Session ended before reporting" in error) == (backend == "tmux")
+    assert "Session ended before reporting" in error
 
     assert await run("logs", handle, finished) == (0, "finished-output\n", "")
     assert await run("wait", handle, finished) == (0, "finished-output\n", "")
@@ -107,9 +106,6 @@ async def test_jobs_outlive_the_shell(
     assert json.loads((await run("jobs", "--json", handle))[1])[1]["status"] == "cancelled"
 
     async def vanished() -> bool:
-        if backend == "dtach":
-            # The `tail` of macOS sees that the shell is gone only when it passes a line on.
-            await run("exec", "--timeout", "1", handle, "true")
         return [row["status"] for row in json.loads((await run("list", "--json"))[1])] == [
             "vanished"
         ]

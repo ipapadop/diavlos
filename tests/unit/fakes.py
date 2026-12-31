@@ -162,3 +162,8 @@ async def cancelled_during(owner: Any, method: str, call: Coroutine[Any, Any, ob
 def dtach_feed(fifo: str) -> str:
     """Return what feeds the shell of a dtach session, given its FIFO as a quoted word."""
     return f"{{ echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {fifo}; }}"
+
+
+def dtach_shell(shell: str, directory: str) -> str:
+    """Return what runs the shell of a dtach session, given both as quoted words."""
+    return f"( trap : INT; {shell}; : >| {directory}/ended; exec <&-; echo 1<>{directory}/fifo )"
