@@ -25,6 +25,7 @@ from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus, TmuxNewSessionCommand
 from diavlos.runtime.tmux import TmuxConnection, TmuxRuntime
+from diavlos.session import SessionFactory
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.unit.fakes import registry_mock
@@ -201,11 +202,6 @@ async def test_terminate_records_pending_first(
 
 
 async def test_tmux_session_from_registry() -> None:
-    from diavlos import SessionType, TmuxSession
-    from diavlos.registry import SessionRegistry
-    from diavlos.session import SessionFactory
-    from diavlos.transport import LocalTransport
-
     t = LocalTransport()
     r = SessionRegistry()
     data = {

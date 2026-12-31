@@ -27,7 +27,7 @@ from diavlos.registry.resources import OwnedResource, ResourceState, parse_owned
 from diavlos.registry.schema import validate_handle_id
 from diavlos.transport import Transport
 
-SESSION_ROOT_PARENT = "/tmp"
+SESSION_ROOT_PARENT = "/tmp"  # noqa: S108 - each root below it is private
 """Directory that holds the session roots, unless the caller chooses another one."""
 
 SESSION_ROOT_PREFIX = "diavlos-session-"

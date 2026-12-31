@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Backend runtimes: starting, inspecting, and releasing what a session runs on."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .dtach import DtachRuntime, DtachStartCommand
 from .runtime import Runtime, RuntimeStatus
@@ -27,7 +27,7 @@ __all__: list[str] = [
 
 if not TYPE_CHECKING:
     # Hidden from checkers, for which it would make every name exist.
-    def __getattr__(name: str) -> Any:
+    def __getattr__(name: str) -> object:
         """Import `DockerRuntime` on first use, so importing the package skips the Docker SDK.
 
         Args:
@@ -40,7 +40,7 @@ if not TYPE_CHECKING:
             AttributeError: For any other name.
         """
         if name == "DockerRuntime":
-            from .docker import DockerRuntime  # noqa: PLC0415
+            from .docker import DockerRuntime
 
             return DockerRuntime
         msg = f"module {__name__!r} has no attribute {name!r}"

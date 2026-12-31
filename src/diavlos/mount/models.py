@@ -19,6 +19,8 @@ from diavlos.registry.resources import (
 )
 from diavlos.transport.ssh_transport import validate_host
 
+_MAX_PORT = 65535
+
 
 def _is_absolute(value: object) -> bool:
     """Return whether a value is a string that holds an absolute POSIX path."""
@@ -157,9 +159,9 @@ class SSHFSConfig:
         if (
             isinstance(self.port, bool)
             or not isinstance(self.port, int)  # pyright: ignore[reportUnnecessaryIsInstance]
-            or not 1 <= self.port <= 65535
+            or not 1 <= self.port <= _MAX_PORT
         ):
-            msg = f"port must be between 1 and 65535: {self.port!r}"
+            msg = f"port must be between 1 and {_MAX_PORT}: {self.port!r}"
             raise MountConfigurationError(msg)
         for name, value in (
             ("identity_file", self.identity_file),

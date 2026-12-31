@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import logging
+from collections.abc import Iterator
 from enum import Enum
 from typing import Any, Literal, NotRequired, Optional, TypedDict
 from unittest.mock import MagicMock
@@ -18,7 +19,7 @@ from diavlos.transport import LocalTransport, Transport
 
 
 @pytest.fixture(autouse=True)
-def clean_registry(monkeypatch):
+def clean_registry(monkeypatch) -> Iterator[None]:
     """Fixture to restore the SessionFactory session classes and schemas after each test."""
     monkeypatch.setattr(SessionFactory, "_session_classes", SessionFactory._session_classes.copy())
     schemas = registered_schemas()
@@ -41,11 +42,11 @@ class MockDockerSession(Session):
     runtime_class = MockDockerRuntime
 
     @classmethod
-    async def from_registry_data(cls, data, transport, registry):
+    async def from_registry_data(cls, data, transport, registry) -> Session:
         return cls(transport, handle_id="handle", host=None, registry=registry)
 
     @classmethod
-    async def create(cls, transport, registry, **kwargs):
+    async def create(cls, transport, registry, **kwargs: Any) -> Session:
         return cls(transport, handle_id="handle", host=None, registry=registry)
 
     async def run_cmd(self, cmd) -> str:
@@ -170,7 +171,7 @@ async def test_unregistered_create_terminates() -> None:
 
     class UnregisteredSession(MockDockerSession):
         @classmethod
-        async def create(cls, transport, registry, **kwargs):
+        async def create(cls, transport, registry, **kwargs: Any) -> Session:
             return session
 
     SessionFactory.register(SessionType.DOCKER, UnregisteredSession)
@@ -190,7 +191,7 @@ async def test_failed_termination_log(caplog) -> None:
 
     class UnregisteredSession(MockDockerSession):
         @classmethod
-        async def create(cls, transport, registry, **kwargs):
+        async def create(cls, transport, registry, **kwargs: Any) -> Session:
             return session
 
     SessionFactory.register(SessionType.DOCKER, UnregisteredSession)

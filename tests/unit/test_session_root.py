@@ -4,7 +4,7 @@
 import stat
 import subprocess
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Never
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -446,11 +446,11 @@ def _unrecorded_session(
         runtime_class = runtime  # type: ignore[assignment]
 
         @classmethod
-        async def from_registry_data(cls, data, transport, registry):
+        async def from_registry_data(cls, data, transport, registry) -> Never:
             raise NotImplementedError
 
         @classmethod
-        async def create(cls, transport, registry, *args, **kwargs):
+        async def create(cls, transport, registry, *args: Any, **kwargs: Any) -> Never:
             raise NotImplementedError
 
         async def run_cmd(self, command: str) -> str:

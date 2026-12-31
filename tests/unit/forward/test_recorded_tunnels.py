@@ -29,6 +29,7 @@ from diavlos.forward import (
 )
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
+from diavlos.runtime.docker_network import ContainerNetwork
 from diavlos.transport import LocalTransport
 from tests.unit.forward.fakes import tmux_registry
 
@@ -301,7 +302,7 @@ async def test_other_runtime_directory(tmp_path: Path, monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize(
     "remote_host",
-    ["*", "0.0.0.0", "::", "[::]", "localhost", "224.0.0.1"],  # noqa: S104 -- refused, not bound
+    ["*", "0.0.0.0", "::", "[::]", "localhost", "224.0.0.1"],  # refused, not bound
 )
 async def test_wildcard_is_not_reopened(tmp_path: Path, remote_host: str) -> None:
     """A reverse forward recorded on a wildcard is never reopened."""
@@ -319,7 +320,7 @@ async def test_wildcard_is_not_reopened(tmp_path: Path, remote_host: str) -> Non
     assert runner.commands == []
 
 
-@pytest.mark.parametrize("remote_host", ["*", "0.0.0.0", "::"])  # noqa: S104 -- refused
+@pytest.mark.parametrize("remote_host", ["*", "0.0.0.0", "::"])  # refused
 def test_wildcard_tunnel_is_refused(remote_host: str) -> None:
     """A tunnelled reverse forward cannot be built on a wildcard."""
     with pytest.raises(ForwardConfigurationError, match="remote_host"):
@@ -344,7 +345,7 @@ def test_recorded_addresses_load(tmp_path: Path, remote_host: str) -> None:
 
 def test_local_keeps_caller_address() -> None:
     """A local session owns no tunnel, so its address is the caller's and is never bound."""
-    spec = ReverseForwardSpec(local_port=1883, local_host="0.0.0.0")  # noqa: S104 -- never bound
+    spec = ReverseForwardSpec(local_port=1883, local_host="0.0.0.0")  # never bound
     forward = ResolvedReverseForward(spec, 1883)
 
     assert ResolvedReverseForward.from_dict(forward.to_dict()) == forward
@@ -378,10 +379,7 @@ async def test_control_directory_is_accepted(
 
 async def test_unusable_gateway_is_setup_error() -> None:
     """A gateway no reverse forward can listen on is a setup error."""
-    from diavlos.exceptions import ForwardSetupError
-    from diavlos.runtime.docker_network import ContainerNetwork
-
-    attrs = {"NetworkSettings": {"Networks": {"default": {"Gateway": "0.0.0.0"}}}}  # noqa: S104
+    attrs = {"NetworkSettings": {"Networks": {"default": {"Gateway": "0.0.0.0"}}}}
 
     client = MagicMock()
     client.containers.get.return_value = MagicMock(attrs=attrs)

@@ -248,10 +248,10 @@ async def test_gateway_listener() -> None:
 @pytest.mark.parametrize(
     "listeners",
     [
-        ["0.0.0.0", "[::]"],  # noqa: S104 -- ss output under `GatewayPorts yes`
+        ["0.0.0.0", "[::]"],  # ss output under `GatewayPorts yes`
         ["*"],
         ["127.0.0.1", "[::1]"],
-        [GATEWAY, "0.0.0.0"],  # noqa: S104 -- ss output
+        [GATEWAY, "0.0.0.0"],  # ss output
     ],
 )
 async def test_listener_off_gateway(

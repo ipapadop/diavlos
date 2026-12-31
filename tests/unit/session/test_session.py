@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Never, cast
+from typing import Any, Never, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,7 +34,7 @@ class MockSession(Session):
         *,
         handle_id: str = "test-handle",
         registry: SessionRegistry | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         super().__init__(
             transport or MagicMock(spec=Transport),
@@ -48,11 +48,11 @@ class MockSession(Session):
         return {}
 
     @classmethod
-    async def from_registry_data(cls, *args, **kwargs) -> None:
+    async def from_registry_data(cls, *args: Any, **kwargs: Any) -> None:
         pass
 
     @classmethod
-    async def create(cls, *args, **kwargs) -> None:
+    async def create(cls, *args: Any, **kwargs: Any) -> None:
         pass
 
     async def run_cmd(self, command) -> str:
@@ -274,11 +274,11 @@ class MockSyncSession(Session):
         self.fail_on: str | set[str] | None = None
 
     @classmethod
-    async def from_registry_data(cls, *args, **kwargs) -> None:
+    async def from_registry_data(cls, *args: Any, **kwargs: Any) -> None:
         pass
 
     @classmethod
-    async def create(cls, *args, **kwargs) -> None:
+    async def create(cls, *args: Any, **kwargs: Any) -> None:
         pass
 
     async def exec_cmd(self, command, *, timeout=None) -> CommandResult:
@@ -293,7 +293,7 @@ class MockSyncSession(Session):
     async def terminate(self) -> None:
         pass
 
-    async def run_cmd(self, *args) -> str:
+    async def run_cmd(self, *args: Any) -> str:
         return "/home/mock"
 
     async def sync_local_to_remote(self, src, dest) -> None:

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The base class of all sessions."""
+
 import logging
 import os
 import uuid

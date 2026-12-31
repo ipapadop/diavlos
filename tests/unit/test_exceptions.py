@@ -134,7 +134,7 @@ _FAILURES = [CleanupFailure("mount", "sshfs", "/target", OSError("busy"))]
 )
 @pytest.mark.parametrize(
     "duplicate",
-    [copy.copy, lambda error: pickle.loads(pickle.dumps(error))],  # noqa: S301 - made here
+    [copy.copy, lambda error: pickle.loads(pickle.dumps(error))],
     ids=["copy", "pickle"],
 )
 def test_errors_can_be_copied(error: Exception, fields: set[str], duplicate: Any) -> None:
@@ -151,7 +151,7 @@ def test_timeout_error_keeps_output() -> None:
     """The output survives a pickle and a copy, and stays out of the message."""
     error = SessionTimeoutError("too slow", stdout="secret", stderr="warning")
 
-    pickled = pickle.loads(pickle.dumps(error))  # noqa: S301 - made here
+    pickled = pickle.loads(pickle.dumps(error))
     for again in (pickled, copy.copy(error)):
         assert (str(again), again.stdout, again.stderr) == ("too slow", "secret", "warning")
     assert "secret" not in repr(error)

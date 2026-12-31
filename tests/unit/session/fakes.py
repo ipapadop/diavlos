@@ -47,7 +47,7 @@ class RecordingMountManager:
 
     release_error: Exception | None = None
 
-    def __init__(self, _transport, registry: Any, handle_id: str, **_) -> None:
+    def __init__(self, _transport, registry: Any, handle_id: str, **_: Any) -> None:
         self.registry = registry
         self.handle_id = handle_id
         self.events = registry.events

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""The names of session types."""
+
 import re
 from enum import StrEnum
 

@@ -5,6 +5,7 @@ import logging
 from typing import Any, get_overloads
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import docker
 import pytest
 
 from diavlos import MountSpec, ResourceState, SessionType, SSHFSConfig
@@ -135,8 +136,6 @@ async def test_get_session_container_missing(
         mock_docker_client_class: Mock for the DockerClient class.
         mock_registry_class: Mock for the SessionRegistry class.
     """
-    import docker
-
     registry = SessionRegistry()
     registry.set_session(
         "handle-1",
@@ -212,8 +211,6 @@ async def test_get_dtach_session() -> None:
     ):
         session = await diavlos.get_session("dtach-1")
 
-    from diavlos import DtachSession
-
     assert isinstance(session, DtachSession)
     assert session.handle_id == "dtach-1"
     assert session.host == "user@host"
@@ -248,11 +245,6 @@ async def test_get_session_unknown_type(mock_registry_class: MagicMock) -> None:
 
 
 async def test_get_session_malformed_data() -> None:
-
-    from diavlos.diavlos import Diavlos
-    from diavlos.session import SessionFactory
-    from diavlos.transport import LocalTransport
-
     mock_registry = registry_mock()
     # Data missing 'type' or 'data'
     mock_registry.get_session.return_value = {"broken": "data"}
@@ -274,10 +266,6 @@ def test_diavlos_di_initialization() -> None:
 
 
 def test_diavlos_default_registry() -> None:
-    from diavlos.diavlos import Diavlos
-    from diavlos.session import SessionFactory
-    from diavlos.transport import LocalTransport
-
     transport = LocalTransport()
     factory = SessionFactory()
     diavlos = Diavlos(transport=transport, factory=factory)
@@ -964,4 +952,4 @@ def test_create_session_overloads(session_class: type[Session]) -> None:
         }
 
     expected = keywords(inspect.signature(session_class.create))
-    assert keywords(overload) == {**expected, "user_data": (Any, False)}
+    assert keywords(overload) == {**expected, "user_data": (object, False)}

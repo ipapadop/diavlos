@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""A session in a Docker container."""
+
 import logging
 import os
 import shlex
@@ -69,7 +71,7 @@ SHELL_LAUNCHER = "if command -v bash >/dev/null 2>&1; then exec bash; fi; exec s
 """Script `interactive_shell()` runs with `/bin/sh -c`: bash if the image has it, else sh."""
 
 
-JOBS_ROOT_PREFIX = "/tmp/diavlos-jobs-"
+JOBS_ROOT_PREFIX = "/tmp/diavlos-jobs-"  # noqa: S108 - in the container
 """Prefix the handle is appended to, for the directory in the container that holds its jobs."""
 
 

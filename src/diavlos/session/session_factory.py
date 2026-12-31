@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Creation, rebuilding, and cleanup of sessions by their type."""
+
 import importlib
 import logging
 from collections.abc import Callable

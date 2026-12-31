@@ -170,7 +170,7 @@ def test_forward_sends_concurrently(monkeypatch, capsys, failure: str | None) ->
                 failure == "termination" and "terminat" in message.lower()
             ):
                 raise BrokenPipeError
-            print(message)
+            print(message)  # noqa: T201 - stands in for `print`
 
         monkeypatch.setattr(example_forward, "print", print_status, raising=False)
     monkeypatch.setattr(

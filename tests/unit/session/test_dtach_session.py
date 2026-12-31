@@ -30,12 +30,12 @@ from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spool
 
 
 @pytest.fixture
-def mock_registry():
+def mock_registry() -> MagicMock:
     return registry_mock()
 
 
 @pytest.fixture
-def mock_transport():
+def mock_transport() -> MagicMock:
     return MagicMock(spec=Transport)
 
 

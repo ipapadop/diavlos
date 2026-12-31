@@ -371,7 +371,11 @@ class DockerRuntime(Runtime):
         await type(self).release(self.transport, self.registry, handle_id, data, client=self.client)
 
     @classmethod
-    async def connect(cls, data: dict[str, Any], transport: Transport) -> docker.DockerClient:
+    async def connect(
+        cls,
+        data: dict[str, Any],
+        transport: Transport,
+    ) -> docker.DockerClient:
         """Open a Docker client for the host recorded with the session.
 
         Args:

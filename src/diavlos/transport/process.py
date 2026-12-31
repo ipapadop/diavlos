@@ -17,7 +17,7 @@ from diavlos.local_processes import process_ids
 HANGUP_SECONDS = 1.0
 
 
-async def run_process(  # noqa: PLR0913
+async def run_process(
     args: Sequence[str] | str,
     *,
     capture_output: bool = False,
