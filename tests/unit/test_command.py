@@ -7,7 +7,7 @@ from diavlos import CommandResult
 from diavlos.command import PARTIAL_OUTPUT_BYTES, partial_text, validate_command_scope
 from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime import DtachStartCommand, TmuxNewSessionCommand
-from tests.unit.fakes import dtach_feed, dtach_shell
+from tests.unit.fakes import dtach_feed
 
 
 def test_tmux_tags_session() -> None:
@@ -23,7 +23,7 @@ def test_tmux_tags_session() -> None:
 def test_dtach_command_render() -> None:
     """Test the rendering of the dtach start command."""
     cmd = DtachStartCommand(socket="/tmp/sock", fifo="/tmp/fifo", shell="/bin/bash")
-    inner = f"{dtach_feed('/tmp/fifo')} | {dtach_shell('/bin/bash', '/tmp')}"
+    inner = f"{dtach_feed('/tmp/fifo')} | /bin/bash"
     assert cmd.render() == f"dtach -n /tmp/sock /bin/bash -c {shlex.quote(inner)}"
 
 
@@ -40,11 +40,10 @@ def test_tmux_quotes_values() -> None:
 
 def test_dtach_quotes_values() -> None:
     """A socket, FIFO, or shell path with metacharacters stays one argument."""
-    cmd = DtachStartCommand(socket="/tmp/a b.sock", fifo="/tmp/a b/fifo", shell="/bin/ba sh")
+    cmd = DtachStartCommand(socket="/tmp/a b.sock", fifo="/tmp/a b.fifo", shell="/bin/ba sh")
 
-    feed = dtach_feed("'/tmp/a b/fifo'")
-    shell = "( trap : INT; '/bin/ba sh'; : >| '/tmp/a b/ended' )"
-    inner = f"{feed} | {shell}"
+    feed = dtach_feed("'/tmp/a b.fifo'")
+    inner = f"{feed} | '/bin/ba sh'"
     assert cmd.render() == f"dtach -n '/tmp/a b.sock' '/bin/ba sh' -c {shlex.quote(inner)}"
 
 

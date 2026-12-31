@@ -559,7 +559,9 @@ async def test_capture_output_unreadable_log() -> None:
 
 
 def test_start_command_tees_log() -> None:
-    command = DtachStartCommand("/tmp/s.sock", "/tmp/fifo", "/bin/sh", "/tmp/s.log")
+    command = DtachStartCommand(
+        "/tmp/s.sock", "/tmp/fifo", "/bin/sh", "/tmp/s.log", ended="/tmp/ended"
+    )
     inner = f"{dtach_feed('/tmp/fifo')} | {dtach_shell('/bin/sh', '/tmp')} 2>&1 | tee -a /tmp/s.log"
 
     assert command.render() == f"dtach -n /tmp/s.sock /bin/sh -c {shlex.quote(inner)}"

@@ -69,16 +69,8 @@ def interruptible(line: str) -> str:
     return f"{INTERRUPT_TRAP}\n diavlos_running=1\n{line}\n{_INTERRUPT_RESET}"
 
 
-def ended_mark(path: str) -> str:
-    """Return the file that marks that the shell of a session has ended.
-
-    Args:
-        path: The socket or the FIFO of the session.
-
-    Returns:
-        The path of the mark, in the same directory.
-    """
-    return str(PurePosixPath(path).with_name("ended"))
+_ENDED_MARK = "ended"
+"""The name of the file, beside the socket, that marks that the shell of the session has ended."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +80,13 @@ class DtachPaths:
     Attributes:
         socket: The dtach socket.
         fifo: The FIFO the session's shell reads commands from.
+        ended: The file that marks that the shell has ended, which exists only then.
         log: The file the session appends its output to, or `None` if it keeps no log.
     """
 
     socket: str
     fifo: str
+    ended: str
     log: str | None = None
 
 
@@ -108,6 +102,8 @@ class DtachStartCommand(Command):
             the output to an attached terminal, but the shell's stdout and stderr are then a pipe,
             not a tty.
         executable: The dtach program, taken from `DtachRuntime` when not given.
+        ended: The file to make when the shell ends, or `None` for none. The shell then runs in a
+            subshell that outlives it.
     """
 
     socket: str
@@ -115,26 +111,23 @@ class DtachStartCommand(Command):
     shell: str = "/bin/bash"
     log: str | None = None
     executable: str = field(default_factory=lambda: DtachRuntime.executable)
+    ended: str | None = None
 
     def render(self) -> str:
         """Render the dtach command, with the FIFO piped into the shell.
 
-        The dtach process can outlive the shell. A job of the shell keeps the terminal open, and the
-        `tail` of macOS sees only when it writes that the shell is gone. The subshell around the
-        shell therefore marks its end. Its trap keeps a Ctrl+C on the terminal from ending it before
-        the mark, and doesn't apply to the shell.
-
-        Nothing wakes that `tail`. On macOS, the terminal closes with the leader of its session,
-        which waits for `tail`. The dtach process would then end while a job still runs, and a
-        release could no longer find the job.
+        The dtach process can outlive the shell, so the subshell around the shell marks its end. The
+        trap keeps a Ctrl+C on the terminal from ending the subshell before the mark, and doesn't
+        apply to the shell.
 
         Returns:
             The dtach shell command string.
         """
         lines = f"echo {shlex.quote(INTERRUPT_TRAP)}; exec tail -f {shlex.quote(self.fifo)}"
-        mark = shlex.quote(ended_mark(self.fifo))
-        shell = f"trap : INT; {shlex.quote(self.shell)}; : >| {mark}"
-        inner_command = f"{{ {lines}; }} | ( {shell} )"
+        shell = shlex.quote(self.shell)
+        if self.ended is not None:
+            shell = f"( trap : INT; {shell}; : >| {shlex.quote(self.ended)} )"
+        inner_command = f"{{ {lines}; }} | {shell}"
         if self.log is not None:
             inner_command = f"{inner_command} 2>&1 | tee -a {shlex.quote(self.log)}"
         return shlex.join([self.executable, "-n", self.socket, self.shell, "-c", inner_command])
@@ -255,7 +248,7 @@ class DtachRuntime(Runtime):
 
     @classmethod
     def session_paths(cls, root: PurePosixPath, *, keep_log: bool) -> DtachPaths:
-        """Return the socket, FIFO, and log of the session with this root.
+        """Return the files of the session with this root.
 
         Args:
             root: The session root.
@@ -266,7 +259,8 @@ class DtachRuntime(Runtime):
         """
         directory = cls.session_directory(root)
         log = str(directory / "log") if keep_log else None
-        return DtachPaths(str(directory / "socket"), str(directory / "fifo"), log)
+        ended = str(directory / _ENDED_MARK)
+        return DtachPaths(str(directory / "socket"), str(directory / "fifo"), ended, log)
 
     def plan(self, handle_id: str) -> dict[str, Any]:
         """Return the provisional record for a new dtach session.
@@ -314,7 +308,9 @@ class DtachRuntime(Runtime):
             setup_command = f"{setup_command} && : > {shlex.quote(paths.log)}"
         await self.transport.run(setup_command)
         await self.transport.run(
-            DtachStartCommand(paths.socket, paths.fifo, self.shell, paths.log, self.executable)
+            DtachStartCommand(
+                paths.socket, paths.fifo, self.shell, paths.log, self.executable, paths.ended
+            )
         )
         return paths.socket
 
@@ -417,12 +413,11 @@ class DtachRuntime(Runtime):
         for leader in await cls._find_process_sessions(data, transport):
             script = (
                 f"{timeout_fallback(cls.timeout_executable)}{cls._define_children()}\n"
-                f'for shell in $(dtach_children "$(echo $(dtach_children {leader}) | tr " " ,)"); '
-                "do\n"
+                f"for shell in $(dtach_children $(dtach_children {leader})); do\n"
                 f"  {{ {catches}; }} || continue\n"
                 "  found=$shell next=$shell\n"
                 '  while [ -n "$next" ]; do\n'
-                '    next=$(dtach_children "$(echo $next | tr " " ,)")\n'
+                "    next=$(dtach_children $next)\n"
                 '    found="$found $next"\n'
                 "  done\n"
                 '  for pid in $found; do kill -s INT "$pid" 2>/dev/null; done\n'
@@ -435,7 +430,7 @@ class DtachRuntime(Runtime):
     def _define_children(cls) -> str:
         """Render defining `dtach_children`, which prints the children of some processes.
 
-        Its argument is their IDs, separated by commas. Put `timeout_fallback` before it in the same
+        Its arguments are their IDs. Put `timeout_fallback` before it in the same
         shell.
         """
         pgrep = cls._bounded(cls.pgrep_executable)
@@ -443,7 +438,7 @@ class DtachRuntime(Runtime):
         # Linux, `-a` prints command lines.
         return (
             f"dtach_all=; ! {IS_MACOS} || dtach_all=-a; "
-            f'dtach_children() {{ {pgrep} $dtach_all -P "$1"; }}; '
+            f'dtach_children() {{ {pgrep} $dtach_all -P "$(echo $* | tr " " ,)"; }}; '
         )
 
     @classmethod
@@ -505,8 +500,8 @@ class DtachRuntime(Runtime):
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        ended = shlex.quote(ended_mark(locator))
-        return await cls._inspect(connection, locator, f"[ -e {ended} ]")
+        ended = shlex.quote(str(PurePosixPath(locator).with_name(_ENDED_MARK)))
+        return await cls._inspect(connection, locator, f"[ ! -e {ended} ]")
 
     @classmethod
     async def needs_kill(cls, connection: Transport, locator: str) -> bool:
@@ -519,29 +514,33 @@ class DtachRuntime(Runtime):
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        return await cls._inspect(connection, locator, "false") is RuntimeStatus.PRESENT
+        return await cls._inspect(connection, locator) is RuntimeStatus.PRESENT
 
     @classmethod
-    async def _inspect(cls, connection: Transport, locator: str, ended: str) -> RuntimeStatus:
-        """Look for the dtach process, unless a condition already shows that the session ended.
+    async def _inspect(
+        cls, connection: Transport, locator: str, condition: str | None = None
+    ) -> RuntimeStatus:
+        """Look for the dtach process, if a condition holds.
 
         Args:
             connection: The transport reaching the destination host.
             locator: The path to the dtach socket.
-            ended: The shell condition.
+            condition: A shell condition that fails with 1, or `None`.
 
         Returns:
-            `RuntimeStatus.PRESENT` if the condition fails and the process runs;
+            `RuntimeStatus.PRESENT` if the condition holds and the process runs;
             `RuntimeStatus.ABSENT` otherwise.
 
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
+        present_command = cls._present_command(locator)
+        if condition is not None:
+            present_command = f"{condition} && {present_command}"
         present = shlex.quote(f"{cls._present_sentinel}\\n")
         absent = shlex.quote(f"{cls._absent_sentinel}\\n")
         command = (
-            f"if {ended}; then printf {absent}; "
-            f"elif {cls._present_command(locator)}; then printf {present}; else dtach_status=$?; "
+            f"if {present_command}; then printf {present}; else dtach_status=$?; "
             f'if [ "$dtach_status" -eq 1 ]; then printf {absent}; '
             'else exit "$dtach_status"; fi; fi'
         )
@@ -573,7 +572,7 @@ class DtachRuntime(Runtime):
         directory = cls.session_directory(root)
         quoted_directory = shlex.quote(str(directory))
         files = " ".join(
-            shlex.quote(str(directory / name)) for name in ("socket", "fifo", "log", "ended")
+            shlex.quote(str(directory / name)) for name in ("socket", "fifo", "log", _ENDED_MARK)
         )
         return owned_root_command(
             root,

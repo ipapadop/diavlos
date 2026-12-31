@@ -258,11 +258,7 @@ async def test_release_after_the_shell_ended(
     diavlos, session = await _create(request, "dtach", "local_dtach_transport", tmp_path)
     seconds = 10**6 + uuid.uuid4().int % 10**6  # names the process of this test
     job = await session.start_job(f"exec sleep {seconds}")
-
-    async def runs() -> bool:
-        return await job.status() is JobStatus.RUNNING
-
-    await waiting.wait_until(runs, description="the start of the job", timeout=10)
+    await waiting.wait_for_status(job, JobStatus.RUNNING)
 
     with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
         await session.exec_cmd("exit", timeout=30)
