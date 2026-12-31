@@ -621,6 +621,9 @@ async def for_each(
 ) -> list[_T]:
     """Call a function for each item, several at once.
 
+    If a call fails, the others still finish before the error is raised, because the caller can then
+    close what they use.
+
     Args:
         function: The function.
         items: The items.
@@ -635,7 +638,11 @@ async def for_each(
         async with limit:
             return await function(item)
 
-    return await asyncio.gather(*map(limited, items))
+    tasks = [asyncio.create_task(limited(item)) for item in items]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def probe(registry: SessionRegistry) -> dict[str, SessionStatus | Exception]:

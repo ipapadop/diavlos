@@ -1254,6 +1254,23 @@ def test_status_of_all_sessions(
     assert printed["new"].endswith("status: incomplete\n")
 
 
+async def test_for_each_finishes_every_call_before_it_fails() -> None:
+    """The caller closes the session after an error, so no call may still use it."""
+    finished: list[int] = []
+
+    async def call(item: int) -> None:
+        if item == 0:
+            msg = "first"
+            raise ValueError(msg)
+        await asyncio.sleep(0.01)
+        finished.append(item)
+
+    with pytest.raises(ValueError, match="first"):
+        await cli.for_each(call, range(3))
+
+    assert finished == [1, 2]
+
+
 def test_status_of_a_session_that_ended(
     file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
