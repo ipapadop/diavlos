@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 from functools import cached_property
 
 from diavlos.command import Command
+from diavlos.exceptions import TransportError
 
 MOST_WAITS = 4
 """Calls of one transport that wait on the host at once.
@@ -100,6 +101,19 @@ class Transport(ABC):
             The limit in seconds, or `None` if there is none.
         """
         return None
+
+    def may_recover(self, failure: TransportError) -> bool:
+        """Return whether a call of `run()` that failed could succeed if it is made again soon.
+
+        A transport that can tell more about its failures overrides this method.
+
+        Args:
+            failure: The failure.
+
+        Returns:
+            `False` if the command itself failed; `True` if the connection may have.
+        """
+        return failure.exit_code is None
 
     async def close(self) -> None:  # noqa: B027 - most transports hold nothing
         """Release what the transport keeps open between calls.

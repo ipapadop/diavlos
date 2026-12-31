@@ -63,6 +63,14 @@ def connection_options(config: SSHFSConfig) -> list[str]:
     return options
 
 
+async def check_interrupted(waiting: asyncio.Task[CommandResult]) -> None:
+    """Check that the call for an interrupted command ends, and doesn't report success."""
+    # Some shells still run the end of the line, which reports that the command failed.
+    (outcome,) = await asyncio.wait_for(asyncio.gather(waiting, return_exceptions=True), 10)
+    dropped = isinstance(outcome, SessionExecutionError) and "interrupted" in str(outcome)
+    assert dropped or (isinstance(outcome, CommandResult) and not outcome.ok), outcome
+
+
 async def check_interrupt(
     session: Session, workspace: str, *, unwinds: bool = True, stops_lists: bool = True
 ) -> None:
@@ -103,10 +111,7 @@ async def check_interrupt(
 
     await wait_until(has_begun, description="the command to begin")
     await session.interrupt()
-    # Some shells still run the end of the line, which reports that the command failed.
-    (outcome,) = await asyncio.wait_for(asyncio.gather(waiting, return_exceptions=True), 10)
-    dropped = isinstance(outcome, SessionExecutionError) and "interrupted" in str(outcome)
-    assert dropped or (isinstance(outcome, CommandResult) and not outcome.ok)
+    await check_interrupted(waiting)
 
     await session.interrupt()  # An idle shell survives it.
     await session.exec_cmd(f"touch {finish}", timeout=10)

@@ -3,6 +3,7 @@
 # Errors and recovery
 
 - [Errors](#errors)
+- [Get the result after a lost connection](#get-the-result-after-a-lost-connection)
 - [Stop a command that hangs](#stop-a-command-that-hangs)
 - [Find your sessions again](#find-your-sessions-again)
 
@@ -20,6 +21,7 @@ so check stderr to tell the two apart:
 | 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
+| 1 | `diavlos-cli: Could not get the result of the command, which may still run ...` | The host was unreachable for a minute, until the timeout, or when the command started | [Get the result](#get-the-result-after-a-lost-connection). Do not run the command again first |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
 | 1 | `diavlos-cli: exec does not forward standard input ...` | You sent data to the input of `exec`, so the command did not run | Put the pipe inside the line, or send the data with `push` |
@@ -29,11 +31,25 @@ so check stderr to tell the two apart:
 After a timeout in tmux, screen, or dtach, the next command waits until the first one ends. In
 Docker, both run at the same time.
 
+## Get the result after a lost connection
+
+The error names a directory on the session host, here in place of `DIR`. When the host answers again,
+read the exit code and the output from it:
+
+```shell
+diavlos-cli exec --timeout 120 HANDLE 'cat DIR/rc; echo; cat DIR/out DIR/err'
+```
+
+The first line is the exit code. Do this soon, because the files do not stay forever. For how long, and
+what it means if they do not exist, see [Lost connection during a
+command](https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md#lost-connection-during-a-command).
+
 ## Stop a command that hangs
 
 The status `active` does not show that the shell is free. In tmux and dtach, `diavlos-cli interrupt
 HANDLE` stops the command, as Ctrl+C does. The session and its jobs go on, but the rest of the
-command line does not run. If it exits with 1, the command ignored the interrupt, so end the session.
+command line does not run. If it exits with 1 because the connection failed, run it again. Otherwise,
+the command ignored the interrupt, so end the session.
 
 In screen, `interrupt` fails, so end the session and create one with `--need interrupt`. In Docker,
 commands do not block each other, and `interrupt` fails.

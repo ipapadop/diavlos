@@ -328,20 +328,32 @@ Each call to the host costs round trips, so `exec_cmd()` makes few of them:
   `Transport.wait_slots` limits these calls for each shared connection of a process: sshd allows 10
   sessions on a connection by default, and each waiting call uses one. A call whose caller is gone
   ends at its next look, because it can no longer write.
+- **One call reads the result.** Its answer can be lost with the connection, so it only marks the
+  directory of the command as read, and the caller can repeat it. A later read removes the
+  directories that were marked some time ago. A removal in a call of its own would make each command
+  slower by the time of a call, so only a large result is removed in that way.
 - **One call starts the command.** tmux takes a line at once, so the call that writes the spool also
   types the line. A time limit keeps a tmux that hangs from holding the resource lock. A dtach FIFO
   can block, so its line is sent on its own, outside the resource lock.
+
+A call that fails without an exit code may have lost only its answer. Such a read is repeated. The call
+that starts the command is not, because the command could then run twice. `Transport.may_recover()`
+stops the repetition after a rejected login, because more attempts could lock the caller out. If the
+wait gives up, the error names the directory of the command, so that the caller can still find the
+result.
 
 ### Interrupts in tmux and dtach
 
 `SpooledSession.interrupt()` frees a shell that a command keeps busy. The rules are:
 
-- **Proof.** The shell takes its lines in order. An empty command that returns after the interrupt
-  therefore proves that the shell is free, and that every earlier command without a result will
-  never report one.
+- **Proof.** The shell takes its lines in order. A command that runs after the interrupt therefore
+  proves that the shell is free, and that every earlier command without a result will never report
+  one.
 - **Dropped commands.** `interrupt()` lists the commands without a result before it sends the
-  interrupt. After the proof, it gives those that still have none a mark in place of the exit code,
-  so that their callers stop waiting. It cancels the jobs that were pending in the same way.
+  interrupt. The command that is the proof gives those that still have none a mark in place of the
+  exit code, so that their callers stop waiting. It runs in the shell of the session, so it also
+  does this if `interrupt()` loses the connection. `interrupt()` then cancels the jobs that were
+  pending.
 - **tmux.** Ctrl+C goes to the terminal, which also drops the lines that wait there.
 - **dtach.** Ctrl+C on the terminal would also end the `tail` that feeds the shell. Diavlos
   therefore sends `SIGINT` to the shell and to its descendants, the shell first. The shell reads a

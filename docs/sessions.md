@@ -408,7 +408,42 @@ method has these effects:
   If your program reads input of its own, use `batch_mode=True`.
 - A command can wait for an earlier one, because the session has one shell. To limit the wait, pass
   a `timeout`.
-- `terminate()` removes the spool.
+- The output stays on the host for at least 10 minutes after `exec_cmd()` has returned it, unless it
+  is larger than 64 KiB. A later `exec_cmd()` in the session removes it after that time, and
+  `terminate()` removes the whole spool.
+
+### Lost connection during a command
+
+If the connection to the session host fails while `exec_cmd()` waits, it tries again. The command goes
+on in the meantime, and `exec_cmd()` returns its result once the host is back. It gives up when the
+host has been unreachable for a minute, when `timeout` elapses, or when `ssh` reports that the login
+or the host key was rejected.
+
+If `exec_cmd()` gives up, or loses the connection while it starts the command, it raises a
+`TransportError` which says that the command may still run. **Do not run the command again before you
+know what it did.** The error names a directory on the session host with these files:
+
+| File | Content |
+|---|---|
+| `started` | Is empty until the command starts, and then holds `1` |
+| `out`, `err` | The output so far |
+| `rc` | The exit code. It is absent until the command ends. `interrupted` means that `interrupt()` dropped the command, which may have run in part |
+
+To read them, run a command in the same session. The shell runs one command at a time, so the first
+one has then ended:
+
+```python
+await session.exec_cmd(f"cat {directory}/rc; echo; cat {directory}/out")
+```
+
+The files stay for at least 10 minutes after the command has ended. Within that time:
+
+- If the directory is absent, or `started` is empty, the command did not run.
+- If `started` holds `1` and `rc` is absent, the command started and did not finish, for example because
+  someone pressed Ctrl+C in the terminal. It may have done a part of its work.
+
+Later, an absent directory proves nothing. This section
+does not apply to Docker sessions.
 
 ### Interrupting a command
 
@@ -426,7 +461,8 @@ except SessionTimeoutError as error:
 It returns when the shell is free. The shell keeps its directory and variables, and running jobs go
 on. The rest of an interrupted `exec_cmd()` command does not run. If the shell is still busy after
 `timeout` seconds, 10 by default, `interrupt()` raises `SessionTimeoutError`. This happens if the
-command ignores `SIGINT`.
+command ignores `SIGINT`. If it raises `TransportError`, the connection failed, so call it again. A
+command that it dropped can otherwise wait without end.
 
 What happens to the commands depends on the session:
 
@@ -625,7 +661,8 @@ Diavlos never logs command text, but the text can appear in these places:
 - **Process arguments in Docker.** Other users can list the process of the command itself. The
   Docker host lists it too.
 - **The spool.** On tmux and dtach, `exec_cmd()` writes the command to a script in the private spool
-  of the session.
+  of the session. The script is removed when the result is read, but the
+  [output stays](#running-commands) for a while.
 - **The files of a job.** `start_job()` writes the command and `env` to private files, which stay
   until you remove the job or end the session.
 - **tmux scrollback and shell history.** tmux shows a `run_cmd()` line in the scrollback that

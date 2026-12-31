@@ -153,6 +153,9 @@ of that job.
 If you write a transport that limits the time of each command, return that limit from
 `call_time_limit()`. `exec_cmd()` then waits on the host for less than that time.
 
+If a call fails with a `TransportError` without an `exit_code`, `exec_cmd()` reads the result again for up
+to a minute. If the transport can tell that another attempt would fail too, override `may_recover()`.
+
 A backend that extends `Session` directly has no jobs, and `start_job()` raises
 `SessionExecutionError`. To support them, override `_job_host()` and return a
 `diavlos.session.JobHost`. It names the directory of the jobs and runs commands where that directory

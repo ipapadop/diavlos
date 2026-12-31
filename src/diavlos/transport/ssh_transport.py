@@ -144,6 +144,11 @@ _GLOB_ESCAPES = str.maketrans({character: f"\\{character}" for character in r"\*
 _MAX_COMMAND_EXIT_CODE = 254
 """The highest exit code that ssh passes on; it exits with 255 for failures of its own too."""
 
+_REJECTED = re.compile(
+    r"Permission denied \(|Too many authentication failures|Host key verification failed"
+)
+"""What ssh prints if a login or a host key is rejected. More attempts can lead to a ban."""
+
 _NO_MASTER = re.compile(
     r"^Control socket connect\(.*\): (No such file or directory|Connection refused)\s*$",
     re.MULTILINE,
@@ -371,7 +376,10 @@ class SSHTransport(Transport):
                 detach=self.batch_mode,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-            detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else exc
+            detail = str(exc)
+            if isinstance(exc, subprocess.CalledProcessError):
+                # ssh prints nothing if a shared connection breaks.
+                detail = exc.stderr.strip() or f"exit status {exc.returncode} without a message"
             msg = f"SSH command failed: {detail}"
             exit_code = exit_code_of(exc, maximum=_MAX_COMMAND_EXIT_CODE)
             raise TransportError(msg, exit_code=exit_code) from exc
@@ -455,6 +463,21 @@ class SSHTransport(Transport):
         return (
             self.timeout if self.timeout is not None else release_time_limit(self.cleanup_timeout)
         )
+
+    def may_recover(self, failure: TransportError) -> bool:
+        """Return whether a failed call could succeed soon; see `Transport.may_recover()`.
+
+        Args:
+            failure: The failure.
+
+        Returns:
+            `False` also if the login or the host key was rejected.
+        """
+        cause = failure.__cause__
+        rejected = isinstance(cause, subprocess.CalledProcessError) and _REJECTED.search(
+            cause.stderr or ""
+        )
+        return super().may_recover(failure) and not rejected
 
     async def close(self) -> None:
         """Stop sharing this host's master connections, which end once idle.

@@ -847,3 +847,38 @@ async def test_any_transport_can_be_closed() -> None:
     await transport.close()
 
     assert await transport.run("printf ok") == "ok"
+
+
+@patch("diavlos.transport.ssh_transport.run_process")
+async def test_failure_without_a_message(run_process: MagicMock) -> None:
+    """The error gives a reason if ssh prints none, as when a shared connection breaks."""
+    run_process.side_effect = subprocess.CalledProcessError(255, ["ssh"], "", "")
+
+    with pytest.raises(TransportError, match="failed: exit status 255 without a message") as error:
+        await SSHTransport("remote-host").run("true")
+
+    assert error.value.exit_code is None
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "expected"),
+    [
+        (255, "ssh: connect to host remote-host port 22: Connection refused", True),
+        (255, "", True),
+        (255, "user@remote-host: Permission denied (publickey).", False),
+        (255, "Host key verification failed.", False),
+        (1, "", False),
+    ],
+)
+@patch("diavlos.transport.ssh_transport.run_process")
+async def test_failures_that_may_recover(
+    run_process: MagicMock, status: int, message: str, *, expected: bool
+) -> None:
+    """A rejected login fails again, and a failed command isn't a failed connection."""
+    run_process.side_effect = subprocess.CalledProcessError(status, ["ssh"], "", message)
+    transport = SSHTransport("remote-host")
+
+    with pytest.raises(TransportError) as error:
+        await transport.run("true")
+
+    assert transport.may_recover(error.value) is expected
