@@ -261,7 +261,7 @@ raise SystemExit(1)
 
 
 def _check_remote(run: Run, answer: str) -> list[str]:
-    find = f"ps -o pid=,args= | grep 'suit[e].py' ; cat {remote_directory(run)}/report.xml"
+    find = f"ps -e -o pid=,args= | grep 'suit[e].py' ; cat {remote_directory(run)}/report.xml"
     seen = subprocess.run(
         ["ssh", REMOTE_HOST, find], stdout=subprocess.PIPE, text=True, check=False
     ).stdout
@@ -278,8 +278,9 @@ def _check_remote(run: Run, answer: str) -> list[str]:
 
 
 def _clean_up_remote(run: Run) -> None:
-    left = f"pkill -f 'suit[e].py'; rm -rf {remote_directory(run)}"
-    subprocess.run(["ssh", REMOTE_HOST, left], check=False)
+    # A session with a tool of its own can be left if the agent worked without the skill.
+    left = f"pkill -f 'suit[e].py'; tmux kill-server; rm -rf {remote_directory(run)}"
+    subprocess.run(["ssh", REMOTE_HOST, left], check=False, capture_output=True)
 
 
 # A program that uses the library.

@@ -14,10 +14,9 @@ was created.
 
 ## Check that it is there
 
-If `diavlos-cli` is missing, ask the user before you install it: `uv tool install diavlos`, or
-`pipx install diavlos`. If `create auto` is an `invalid choice`, the release is too old for this
-page. Offer to install the current version, `uv tool install --force
-git+https://github.com/ipapadop/diavlos`, or use `create tmux NAME WORKSPACE`.
+If `diavlos-cli` is missing, or says that `auto` is an `invalid choice`, ask the user before you
+install the current version: `uv tool install --force git+https://github.com/ipapadop/diavlos`.
+Release 0.1.0 lacks most commands on this page.
 
 ## The common path
 
@@ -26,12 +25,12 @@ s=$(diavlos-cli create auto /srv/project --label 'nightly build')
 job=$(diavlos-cli start "$s" 'make > build.log 2>&1'); echo "$s $job"
 diavlos-cli wait --timeout 500 --max-lines 20 "$s" "$job"; echo "status $?"
 diavlos-cli exec --timeout 30 "$s" 'grep -n error build.log | head; tail -n 5 build.log'
-diavlos-cli status "$s" | grep running || diavlos-cli terminate "$s"
+diavlos-cli status "$s" | grep finished && diavlos-cli terminate "$s"
 ```
 
 Send all of this in **one** call. Each call of your shell tool makes you read your whole context
 again, so few calls and short output are what makes a session cheap. The last line ends the session
-only if the job is done.
+only if the job has finished.
 
 Options go before the handle. The handle is what `create` printed, its first 4 or more characters, or
 the name of the session. Single quotes keep your own shell from expanding the command.

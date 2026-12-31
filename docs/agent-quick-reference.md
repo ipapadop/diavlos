@@ -52,7 +52,7 @@ output:
   `s=$(diavlos-cli create auto WORKSPACE); job=$(diavlos-cli start "$s" 'make > build.log 2>&1');
   echo "$s $job"; diavlos-cli wait --timeout 500 --max-lines 20 "$s" "$job"; echo "status $?";
   diavlos-cli exec --timeout 30 "$s" 'grep -n error build.log | head; tail -n 5 build.log';
-  diavlos-cli status "$s" | grep running || diavlos-cli terminate "$s"`
+  diavlos-cli status "$s" | grep finished && diavlos-cli terminate "$s"`
 - Let `wait` take longer than the job needs, and give your shell tool an even longer timeout.
 - Write long output to a file, and print only the lines that you need.
 - A file in the workspace stays after `terminate`.

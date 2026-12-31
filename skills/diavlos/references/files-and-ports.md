@@ -24,7 +24,7 @@ that you do not trust, that code can make `pull` copy another file of the sessio
 ```shell
 job=$(diavlos-cli start HANDLE 'python3 -m http.server 8000 --bind 127.0.0.1')
 port=$(diavlos-cli forward HANDLE 8000)
-curl --max-time 10 --retry 5 --retry-connrefused "http://127.0.0.1:$port/"
+curl --max-time 10 --retry 5 --retry-all-errors "http://127.0.0.1:$port/"
 ```
 
 - `forward` prints the local port. Start the server as a job, so that it does not block the shell.

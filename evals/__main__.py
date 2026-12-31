@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -11,7 +12,7 @@ import sys
 import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT = (*agents.AGENT, "--tools=Bash,Read,Write,Edit,Skill")
 WORK_SECONDS = 900
 TRIGGER_TURNS = 5
+OUT_OF_TURNS = "the agent failed: error_max_turns"
+USE = re.compile(r"diavlos-cli|(import|from) diavlos")
 
 
 @dataclass(frozen=True)
@@ -34,7 +37,7 @@ class Outcome:
         cost: The cost in US dollars.
         calls: The number of tool calls.
         skill: Whether the agent loaded the skill.
-        diavlos: Whether a later call names Diavlos.
+        diavlos: Whether a later call runs `diavlos-cli` or imports the library.
         error: Why the agent did not end by itself, or empty.
     """
 
@@ -60,7 +63,7 @@ def _read(lines: list[str]) -> Outcome:
         cost=result.get("total_cost_usd", 0.0),
         calls=len(uses),
         skill=any(use["name"] == "Skill" and "diavlos" in str(use["input"]) for use in uses),
-        diavlos=any(use["name"] != "Skill" and "diavlos" in str(use["input"]) for use in uses),
+        diavlos=any(use["name"] != "Skill" and USE.search(str(use["input"])) for use in uses),
         error=measure.failure(result),
     )
 
@@ -168,7 +171,10 @@ def try_request(entry: dict[str, Any], number: int, options: argparse.Namespace)
             "--allowedTools=Read,Skill,Bash(ls:*),Bash(cat:*),Bash(head:*)",
             skill=True,
         )
-    print(f"{'loads  ' if outcome.skill else 'ignores'} {number}: {text[:80]}", flush=True)
+    if outcome.error == OUT_OF_TURNS:  # It is known by then whether the agent loads the skill.
+        outcome = replace(outcome, error="")
+    did = outcome.error or ("loads" if outcome.skill else "ignores")
+    print(f"{did} {number}: {text[:80]}", flush=True)
     return outcome
 
 
@@ -233,7 +239,7 @@ def _run_triggers(options: argparse.Namespace) -> tuple[bool, float]:
     wrong = Counter(
         entry["request"]
         for (entry, _, loads), outcome in zip(tries, outcomes, strict=True)
-        if outcome.skill != loads
+        if outcome.error or outcome.skill != loads
     )
     print(f"\n{len(tries) - wrong.total()} of {len(tries)} requests were handled right")
     for text, count in wrong.items():
@@ -257,7 +263,7 @@ def main() -> None:
         parser.error("the evaluation needs Claude Code")
     if any(CASES[name].remote for name in names) and not agents.reaches_remote_host():
         parser.error(f"SSH does not reach a host with the name {REMOTE_HOST}")
-    options.out = (options.out or Path(tempfile.mkdtemp(prefix="diavlos-evals-"))).resolve()
+    options.out = (options.out or Path(tempfile.mkdtemp(prefix="skill-evals-"))).resolve()
     results = [_run_cases(names, options)] if names else []
     if "triggers" in options.what:
         results.append(_run_triggers(options))

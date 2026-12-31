@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """The evaluation costs money, so these tests check what it needs without an agent."""
 
+import argparse
 import json
 from pathlib import Path
+
+import pytest
 
 import evals.__main__ as evals
 
@@ -53,3 +56,26 @@ def test_report_counts_the_correct_runs() -> None:
     table = evals.report([{**row, "problems": []}, {**row, "problems": ["wrong"], "calls": 5}])
 
     assert "| `hang` | yes | 1/2 | 2/2 | 4.0 | $0.10 |" in table
+
+
+def test_a_path_is_not_a_use_of_diavlos() -> None:
+    """An agent also names Diavlos when it reads the skill, or works in a checkout."""
+    calls = [_use("Bash", command="cd /src/diavlos && nohup make &")]
+
+    assert not evals._read(_lines(*calls)).diavlos
+
+
+def test_an_agent_that_failed_did_not_ignore_the_skill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A login that has expired would otherwise pass for every request of `ignore`."""
+    events = {"type": "result", "is_error": True, "total_cost_usd": 0}
+    options = argparse.Namespace(model=None, max_usd=1)
+    entry = {"request": "Explain nohup", "files": {}}
+    errors = []
+    for subtype in ("error_during_execution", "error_max_turns"):
+        lines = _lines({**events, "subtype": subtype})
+        monkeypatch.setattr(evals.agents, "run_agent", lambda *_, lines=lines, **__: lines)
+        errors.append(evals.try_request(entry, 1, options).error)
+
+    assert errors == ["the agent failed: error_during_execution", ""]
