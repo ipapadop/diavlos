@@ -457,12 +457,14 @@ def sessions_command(parent: PurePosixPath) -> str:
     """
     return posix_command(
         f"for job_dir in {shlex.quote(str(parent))}/*; do\n"
-        '  [ -e "$job_dir" ] || continue\n'
-        f'  if {_JOB_IS_ABSENT}; then echo unknown "${{job_dir##*/}}"; continue; fi\n'
+        "  job_id=${job_dir##*/}\n"
+        # Another user can make the directory again, with a name that reads as a line of its own.
+        '  case $job_id in ""|*[!0123456789abcdef]*) continue ;; esac\n'
+        f'  if {_JOB_IS_ABSENT}; then echo "unknown $job_id"; continue; fi\n'
         '  [ -s "$job_dir/pid" ] || continue\n'
         f"  ( set -f\n{_READ_PROCESS}"
         '  case "${job_boot:+$job_pid,$job_session,$job_start}" in\n'
-        '    ""|,*|*,,*|*,|*[!0-9,]*) echo unknown "${job_dir##*/}"; exit 0 ;;\n'
+        '    ""|,*|*,,*|*,|*[!0-9,]*) echo "unknown $job_id"; exit 0 ;;\n'
         "  esac\n"
         f"{_MATCH_PROCESS}"
         '  [ "$job_state" != alive ] || echo session "$job_session" ) || exit 1\n'

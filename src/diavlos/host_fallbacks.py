@@ -137,8 +137,9 @@ for my $id (@ids) {
   my %starts = map { $_->[0] => start($_->[0]) } @members;
   my $same = grep { defined && $_ <= $seen } values %starts;
   for (keys %starts) { last if $same; $same = marked($_, $mark) && sid($_) == $id; }
-  # The kernel tells the start of another user's process only to root.
-  !$same && grep { !defined $starts{$_} && sid($_) == $id } keys %starts
+  # The kernel tells the start of another user's process only to root. With a mark, a release has
+  # no proof yet that a process is left, so such a one must not make it fail.
+  !$same && $mark eq "" && grep { !defined $starts{$_} && sid($_) == $id } keys %starts
     and die "diavlos: can't tell whether session $id is the recorded one\n";
   print $same ? "same" : "other", " $id\n";
 }
@@ -381,8 +382,8 @@ def still_running_command(
         with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
-        The shell command, which prints nothing after another boot. It fails if only processes of
-        other users could tell whether a session is the same one.
+        The shell command, which prints nothing after another boot. Without a mark, it fails if only
+        processes of other users could tell whether a session is the same one.
     """
     seen = (shlex.quote(boot_id), str(seen_at), shlex.quote(mark))
     program = _perl(_PROCESSES + _STILL_RUNNING, *seen, session_ids)

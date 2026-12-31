@@ -585,14 +585,14 @@ class Runtime(ABC):
         """Remember the terminal of a runtime that was started with `with_session_variable()`.
 
         Args:
-            shells: The shell command that prints the process ID of the first shell.
+            shells: The shell command that prints the process ID of each shell.
             handle_id: The handle of the session.
 
         Raises:
             TransportError: If the host can't be reached.
         """
         mark = shlex.quote(f"{SESSION_VARIABLE}={handle_id}")
-        lookup = f"terminal_id=$( {shells} ) && echo $terminal_id {mark}"
+        lookup = f"terminal_ids=$( {shells} ) && echo $terminal_ids {mark}"
         self._terminal = await Terminal.see(self.transport, lookup, self.pgrep_executable)
 
     @classmethod

@@ -194,11 +194,11 @@ class ProcessSessions(NamedTuple):
 
 
 class Terminal(NamedTuple):
-    """The POSIX session of a runtime's shell, and what marks the processes in it.
+    """The POSIX sessions of a runtime's shells, and what marks the processes in them.
 
     Attributes:
-        seen: The POSIX session, as it was seen after the runtime started.
-        mark: An environment variable that every process in it inherits, as `NAME=value`. No other
+        seen: The POSIX sessions, at least one, as they were seen after the runtime started.
+        mark: An environment variable that every process in them inherits, as `NAME=value`. No other
             session of the same boot has it. A value that begins with `*,` gives only the end.
     """
 
@@ -221,7 +221,7 @@ class Terminal(NamedTuple):
         """
         seen = ProcessSessions.from_record(raw)
         mark = cast("Mapping[str, object]", raw).get("mark")
-        if len(seen.ids) == 1 and isinstance(mark, str) and _MARK.fullmatch(mark):
+        if seen.ids and isinstance(mark, str) and _MARK.fullmatch(mark):
             return cls(seen, mark)
         msg = "Invalid persisted terminal"
         raise SessionSetupError(msg)
@@ -232,7 +232,7 @@ class Terminal(NamedTuple):
 
         Args:
             transport: The transport reaching the host of the runtime.
-            lookup: The shell command that prints the ID of the POSIX session and the mark.
+            lookup: The shell command that prints the IDs of the POSIX sessions, then the mark.
             pgrep: The `pgrep` program.
 
         Returns:
@@ -248,12 +248,15 @@ class Terminal(NamedTuple):
             'printf "%s\\n" "$terminal_found" "$terminal_seen"; fi 2>/dev/null || :'
         )
         try:
-            terminal_id, mark, boot_id, seen_at = output.split()
-            seen = ProcessSessions((int(terminal_id),), boot_id, int(seen_at))
+            *ids, mark, boot_id, seen_at = output.split()
+            seen = ProcessSessions(tuple(map(int, ids)), boot_id, int(seen_at))
         except ValueError:
-            logger.debug("Can't tell the terminal of a new session")
-            return None
-        return cls(seen, mark)
+            seen = ProcessSessions()
+            mark = ""
+        if seen.ids:
+            return cls(seen, mark)
+        logger.debug("Can't tell the terminal of a new session")
+        return None
 
     @property
     def pattern(self) -> str:

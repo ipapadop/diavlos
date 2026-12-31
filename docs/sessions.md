@@ -694,7 +694,8 @@ Without proof, Diavlos leaves the processes running and logs a warning. This occ
 
 If the session is from an earlier version, or its host had no `pgrep` when it was created, only a job
 that runs leads to the processes. Diavlos then gives no warning about other processes. The same
-applies to the processes in a tmux pane or screen window other than the first.
+applies to the processes in a tmux pane other than the first, and in a screen window that was opened
+later.
 
 ### Leave the processes running
 

@@ -374,7 +374,8 @@ async def test_dead_process_is_not_left() -> None:
 
 
 @pytest.mark.parametrize(
-    ("lookup", "pgrep"), [("true", "pgrep"), ("false", "pgrep"), ("echo 5 a", "no-such-pgrep")]
+    ("lookup", "pgrep"),
+    [("true", "pgrep"), ("echo A=b", "pgrep"), ("false", "pgrep"), ("echo 5 a", "no-such-pgrep")],
 )
 async def test_unknown_terminal(lookup: str, pgrep: str) -> None:
     """A session is created all the same if its shell has ended, or the host has no `pgrep`."""
@@ -382,17 +383,17 @@ async def test_unknown_terminal(lookup: str, pgrep: str) -> None:
 
 
 async def test_seen_terminal() -> None:
-    terminal = await Terminal.see(LocalTransport(), "echo 5 'TMUX=*,a,1'", "pgrep")
+    terminal = await Terminal.see(LocalTransport(), "echo 5 6 'TMUX=*,a,1'", "pgrep")
 
     assert terminal is not None
-    assert (terminal.seen.ids, terminal.mark) == ((5,), "TMUX=*,a,1")
+    assert (terminal.seen.ids, terminal.mark) == ((5, 6), "TMUX=*,a,1")
     assert terminal.seen.boot_id
     assert terminal.seen.seen_at > 0
 
 
 @pytest.mark.parametrize(
     "change",
-    [{"mark": "A=.*"}, {"mark": "A=b|C"}, {"mark": "A="}, {"mark": None}, {"ids": [5, 6]}],
+    [{"mark": "A=.*"}, {"mark": "A=b|C"}, {"mark": "A="}, {"mark": None}, {"ids": []}],
 )
 def test_malformed_terminal_is_refused(change: dict[str, Any]) -> None:
     """Its text goes into the pattern that decides what is killed."""
