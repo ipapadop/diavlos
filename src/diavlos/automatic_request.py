@@ -18,7 +18,7 @@ class AutomaticRequest:
 
     Attributes:
         workspace: The directory the session starts in. It is on the host, or in the container if
-            `needs` has `Feature.ISOLATION`.
+            `needs` has `Feature.ISOLATION`. A relative path on the host starts with `./`.
         needs: The features that the session must have.
         image: The container image, or `None`. Given only with `Feature.ISOLATION`.
         mounts: The caller directories the session mounts.

@@ -24,6 +24,8 @@ _EXIT_MARKER = "__DIAVLOS_EXIT__"
 _WORKSPACE_MARKER = "__DIAVLOS_WORKSPACE__"
 _TIMED_OUT_STATUSES = frozenset({124, 137, 143})
 """The statuses of a time limit: of `timeout`, and of a command ended by `SIGKILL` or `SIGTERM`."""
+_NOT_RUN = -1
+"""Stands for the status of a snippet that was not run, because nothing can limit its time."""
 _KILL_VARIABLE = "diavlos_kill"
 """The shell variable with the option that makes the `timeout` of the host send `SIGKILL`."""
 
@@ -52,7 +54,8 @@ async def check_host(
     Args:
         transport: The transport reaching the host.
         runtimes: The runtimes to check.
-        workspace: A directory on the host to check too, or `None`.
+        workspace: A directory on the host to check too, or `None`. A relative path must start with
+            `./`, because `cd` can enter another directory for it otherwise.
 
     Returns:
         The status of each tool and of the workspace.
@@ -113,16 +116,15 @@ def _tool_command(runtime: type[Runtime], snippet: str, seconds: int) -> str:
     `sed`, which ends at the exit marker, and the errors of `timeout` are dropped.
     """
     timeout = runtime.timeout_executable
-    missing = shlex.quote(f"missing {timeout}")
     return (
         f"printf '%s\\n' {shlex.quote(f'{_TOOL_MARKER} {runtime.session_type}')}\n"
         f"{timeout_fallback(timeout)}"
         f"{{ if {has_timeout(timeout)}; "
-        f"then {_bounded(timeout, seconds, snippet)} </dev/null 2>/dev/null; "
-        f"else printf '%s\\n' {missing}; fi; "
+        f"then {_bounded(timeout, seconds, snippet)} </dev/null 2>/dev/null; tool_status=$?; "
+        f"else tool_status={_NOT_RUN}; fi; "
         # The output of the tool can end without a newline. The `sed` of BusyBox and macOS reads
         # one line ahead, so an empty line follows the marker.
-        f"printf '\\n%s %s\\n\\n' {_EXIT_MARKER} \"$?\"; }} | sed '/^{_EXIT_MARKER}/q'"
+        f"printf '\\n%s %s\\n\\n' {_EXIT_MARKER} \"$tool_status\"; }} | sed '/^{_EXIT_MARKER}/q'"
     )
 
 
@@ -132,9 +134,7 @@ def _workspace_command(workspace: str, seconds: int) -> str:
     Entering a mount whose server is gone blocks, so the check has a time limit if the host can set
     one.
     """
-    # `cd -- -` enters the previous directory, not the one named `-`.
-    path = "./-" if workspace == "-" else workspace
-    enter = f"cd -- {shlex.quote(path)}"
+    enter = f"cd -- {shlex.quote(workspace)}"
     timeout = Runtime.timeout_executable
     return (
         f"{timeout_fallback(timeout)}"
@@ -163,11 +163,12 @@ def _tool_status(runtime: type[Runtime], output: str, status: int, seconds: int)
     """Return the status of one tool from the output and exit status of its snippet."""
     if status == 0:
         return runtime.read_check(output)
-    reason = (
-        f"did not answer within {seconds} seconds"
-        if status in _TIMED_OUT_STATUSES
-        else f"the check failed with status {status}"
-    )
+    if status == _NOT_RUN:
+        reason = f"needs {runtime.timeout_executable}"
+    elif status in _TIMED_OUT_STATUSES:
+        reason = f"did not answer within {seconds} seconds"
+    else:
+        reason = f"the check failed with status {status}"
     return ToolStatus(
         runtime.session_type, usable=False, version=None, features=runtime.features, reason=reason
     )

@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, call
@@ -35,6 +37,7 @@ from diavlos import (
     SSHTransport,
     ToolStatus,
     TransportError,
+    session_root,
 )
 from diavlos.runtime import DockerRuntime, Runtime
 from diavlos.runtime.tmux import TmuxRuntime
@@ -195,14 +198,22 @@ async def test_session_names(host: _Host, session_type: str) -> None:
 
 
 @pytest.mark.parametrize("session_type", SHELL_TYPES)
-async def test_workspace_named_dash(host: _Host, session_type: str) -> None:
-    """`cd -- -` enters the previous directory, not the one named `-`."""
+@pytest.mark.parametrize("workspace", ["-", "sub", "../sub"])
+async def test_relative_workspace(host: _Host, session_type: str, workspace: str) -> None:
+    """`cd` enters the previous directory for `-`, and looks for `sub` in `CDPATH`."""
     host.unusable = {name: "not installed" for name in SHELL_TYPES if name != session_type}
 
-    await host.auto("-")
+    await host.auto(workspace)
 
-    assert host.check.await_args.kwargs == {"workspace": "./-"}
-    assert host.options()["workspace"] == "./-"
+    assert host.check.await_args.kwargs == {"workspace": f"./{workspace}"}
+    assert host.options()["workspace"] == f"./{workspace}"
+
+
+async def test_isolated_workspace_is_unchanged(host: _Host) -> None:
+    """It is a path in the container, which no shell of the host enters."""
+    await host.auto("work", **ISOLATED)
+
+    assert host.options()["options"].working_dir == "work"
 
 
 async def test_isolation(host: _Host) -> None:
@@ -594,6 +605,93 @@ async def test_real_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         await session.terminate()
 
     assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@pytest.fixture
+def cdpath(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Export a `CDPATH` whose directory holds `both` and `elsewhere`, and enter another one.
+
+    Returns:
+        The current directory, which holds only `both`.
+    """
+    current = tmp_path / "current"
+    for directory in (current / "both", tmp_path / "other/both", tmp_path / "other/elsewhere"):
+        directory.mkdir(parents=True)
+    monkeypatch.chdir(current)
+    monkeypatch.setenv("CDPATH", str(tmp_path / "other"))
+    return current
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux missing")
+@pytest.mark.usefixtures("local_session_root")
+async def test_relative_workspace_ignores_cdpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cdpath: Path
+) -> None:
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    session = await diavlos.create_auto_session(workspace="both")
+    try:
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{cdpath / 'both'}\n"
+    finally:
+        await session.terminate()
+
+
+@pytest.mark.usefixtures("cdpath")
+@pytest.mark.parametrize("workspace", ["elsewhere", "-"])
+async def test_directory_that_only_cd_finds_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace: str
+) -> None:
+    monkeypatch.setenv("OLDPWD", str(tmp_path))
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    with pytest.raises(SessionSetupError, match=f"'\\./{workspace}' is not a directory"):
+        await diavlos.create_auto_session(workspace=workspace)
+
+    assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@pytest.fixture
+def short_session_root_parent(monkeypatch: pytest.MonkeyPatch) -> Generator[Path]:
+    """Make session roots in a new directory, whose path is short enough for a screen socket."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        monkeypatch.setattr(session_root, "SESSION_ROOT_PARENT", directory)
+        yield Path(directory)
+
+
+@pytest.mark.skipif(
+    None in map(shutil.which, ("screen", "timeout")), reason="screen or its timeout missing"
+)
+async def test_real_next_tool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    short_session_root_parent: Path,
+) -> None:
+    """A tool that passes the check but starts no session leaves nothing, and the next one works."""
+    tmux = tmp_path / "tmux"
+    tmux.write_text('#!/bin/sh\n[ "$1" = -V ] && echo "tmux 3.6"\n')
+    tmux.chmod(0o755)
+    monkeypatch.setattr(TmuxRuntime, "executable", str(tmux))
+    recorded: set[str] = set()
+    registry = SessionRegistry(on_change=lambda data: recorded.update(data["sessions"]))
+    diavlos = Diavlos(LocalTransport(), SessionFactory(), registry)
+
+    try:
+        session = await diavlos.create_auto_session(workspace=str(tmp_path))
+
+        assert session.session_type == "screen"
+        assert "with tmux: SessionSetupError at the runtime step" in caplog.text
+        assert len(recorded) == 2
+        assert diavlos.list_sessions(include_incomplete=True) == [session.handle_id]
+        roots = [path.name for path in short_session_root_parent.iterdir()]
+        assert roots == [f"{session_root.SESSION_ROOT_PREFIX}{session.handle_id}"]
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{tmp_path}\n"
+    finally:
+        for handle_id in diavlos.list_sessions(include_incomplete=True):
+            await diavlos.terminate_session(handle_id)
+
+    assert list(short_session_root_parent.iterdir()) == []
 
 
 async def test_missing_workspace_on_a_real_host(tmp_path: Path) -> None:

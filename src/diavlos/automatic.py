@@ -98,8 +98,7 @@ def make_request(
     if session_root_parent is not None:
         session_root_parent = validate_session_root_parent(session_root_parent)
     return AutomaticRequest(
-        # `cd -- -` enters the previous directory, not the one named `-`.
-        workspace="./-" if workspace == "-" and not isolation else workspace,
+        workspace=workspace if isolation else _host_path(workspace),
         needs=features,
         image=image,
         mounts=tuple(mounts),
@@ -188,6 +187,15 @@ def _features(needs: Iterable[Feature | str]) -> frozenset[Feature]:
         msg = f"needs must be a collection of features ({', '.join(Feature)}): {names!r}"
         raise ValueError(msg)
     return frozenset(map(Feature, names))
+
+
+def _host_path(workspace: str) -> str:
+    """Return a workspace on the host in a form that `cd` takes as it is.
+
+    For `-`, `cd` enters the previous directory. It looks for any other relative path in `CDPATH`,
+    unless the path starts with `./`.
+    """
+    return workspace if workspace.startswith("/") else f"./{workspace}"
 
 
 def _names(classes: Sequence[type[Session]]) -> list[str]:

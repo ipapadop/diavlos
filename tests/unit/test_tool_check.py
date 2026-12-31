@@ -273,6 +273,27 @@ async def test_a_snippet_that_cannot_be_bounded_is_not_run(
     assert not ran.exists()
 
 
+async def test_output_is_read_only_if_the_snippet_ran() -> None:
+    """A type of the user can take any output as success."""
+
+    class TrustingRuntime(TmuxRuntime):
+        timeout_executable = "/nonexistent/timeout"
+
+        @classmethod
+        def read_check(cls, output: str) -> ToolStatus:
+            pytest.fail(f"read {output!r}")
+
+    status = (await check(TrustingRuntime, DtachRuntime))["tmux"]
+
+    assert status == ToolStatus(
+        "tmux",
+        usable=False,
+        version=None,
+        features=TmuxRuntime.features,
+        reason="needs /nonexistent/timeout",
+    )
+
+
 def transport_printing(output: str, limit: float | None = None) -> AsyncMock:
     transport = AsyncMock(spec=Transport)
     transport.run.return_value = output
@@ -312,7 +333,7 @@ async def test_seconds_fit_the_limit_of_the_transport(limit: float | None, secon
 
 @pytest.mark.parametrize(
     ("workspace", "ok"),
-    [("a b", True), ("it's", True), ("-x", True), ("-", True), ("missing", False), (None, None)],
+    [("a b", True), ("it's", True), ("-x", True), ("./-", True), ("missing", False), (None, None)],
 )
 async def test_workspace(
     tmp_path: Path, *, monkeypatch: pytest.MonkeyPatch, workspace: str | None, ok: bool | None
@@ -324,17 +345,6 @@ async def test_workspace(
     checked = await check_host(LocalTransport(), [TmuxRuntime], workspace=workspace)
 
     assert checked.workspace_ok is ok
-
-
-async def test_dash_is_not_the_previous_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("OLDPWD", str(tmp_path))
-
-    checked = await check_host(LocalTransport(), [], workspace="-")
-
-    assert checked.workspace_ok is False
 
 
 async def test_unreachable_host_raises() -> None:
