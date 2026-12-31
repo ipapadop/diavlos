@@ -56,7 +56,7 @@ diavlos-cli = "diavlos.cli:main"
 Homepage = "https://github.com/ipapadop/diavlos"
 Repository = "https://github.com/ipapadop/diavlos.git"
 Issues = "https://github.com/ipapadop/diavlos/issues"
-"Guide for agents" = "https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md"
+"Guide for agents" = "https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md"
 
 [project.optional-dependencies]
 docker-ssh = [
@@ -139,8 +139,8 @@ extend-select = ["I"]
 "src/diavlos/manifest.py" = ["TRY004"]  # every schema error is a ValueError
 "src/diavlos/cli.py" = ["T201"]  # a command-line program prints
 "examples/**" = ["ARG002", "ARG003", "INP001", "S108", "T201"]  # scripts, and a custom backend
-# The benchmark runs local programs, and holds the small programs that an agent runs.
-"benchmarks/**" = ["E501", "ISC004", "PLR2004", "S311", "S603", "S607", "T201"]
+# These run local programs, and hold the small programs that an agent runs.
+"{benchmarks,evals}/**" = ["E501", "ISC004", "PLR2004", "S311", "S603", "S607", "T201"]
 # Tests run local programs, use private members, and take many fixtures. A test checks local files
 # and processes between awaits, where blocking harms nothing (ASYNC2xx). A relative import keeps
 # pytest from loading `tests/integration/conftest.py` twice (TID252).

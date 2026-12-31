@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "diavlos",
+  "version": "0.1.0",
+  "description": "Run long, remote, and stateful shell work in durable tmux, screen, dtach, or Docker sessions with diavlos-cli",
+  "author": {
+    "name": "Yiannis Papadopoulos"
+  },
+  "repository": "https://github.com/ipapadop/diavlos",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agent-skills",
+    "tmux",
+    "screen",
+    "dtach",
+    "docker",
+    "ssh",
+    "remote-execution",
+    "long-running-jobs"
+  ]
+}

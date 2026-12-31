@@ -5,7 +5,7 @@
 This file gives the instructions for coding agents that work on this repository. Diavlos is a Python
 package that manages durable shell-like sessions in Docker, tmux, and dtach, locally or over SSH.
 [`README.md`](README.md) is the overview for users. If you only use Diavlos and do not change it,
-read the [guide for agents](docs/agent-guide.md) instead.
+read the [skill](skills/diavlos/SKILL.md) instead.
 
 ## Read before you change code
 
@@ -25,6 +25,7 @@ component:
 | `diavlos-cli` | [Command line](docs/cli.md) |
 | Base classes that a custom backend extends | [Custom backends](docs/custom-backends.md) |
 | Anything that affects trust or exposure | [Security policy](SECURITY.md) |
+| The skill for agents, or its manifests | [Agent skill](docs/agent-skill.md) |
 | Integration tests | [Integration testing](docs/integration-testing.md) |
 
 ## Design rules
@@ -71,6 +72,7 @@ These rules protect the resources of users. The architecture page gives the reas
 | Run the integration tests | See [Integration testing](docs/integration-testing.md) |
 | Build the release artifacts | `uv build --no-sources` |
 | Run an example | See [Examples](examples/README.md) |
+| Evaluate the skill | See [Evaluation of the skill](evals/README.md). It costs money, so ask first. |
 | Measure the tokens of an agent | See [Token benchmark](benchmarks/README.md). It costs money, so ask first. |
 
 ## Coding standards
@@ -153,6 +155,8 @@ These rules protect the resources of users. The architecture page gives the reas
 
 - Give each fact one home. `README.md` holds the overview and the quick start, the pages in `docs/`
   hold the detail, and `docs/architecture.md` holds the design rules and the code map.
+- When you change a command, an option, or an error message, update the [skill](skills/diavlos/SKILL.md)
+  and the [quick reference](docs/agent-quick-reference.md) too.
 - When you change behavior, update the page of the component. When you add, move, or remove a
   module, update the code map.
 - Add user-visible changes to `CHANGELOG.md` under `Unreleased`.

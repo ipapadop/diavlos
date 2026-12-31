@@ -26,7 +26,7 @@ def test_publishable_project_metadata() -> None:
         "Homepage": "https://github.com/ipapadop/diavlos",
         "Repository": "https://github.com/ipapadop/diavlos.git",
         "Issues": "https://github.com/ipapadop/diavlos/issues",
-        "Guide for agents": "https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md",
+        "Guide for agents": "https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md",
     }
     for version in ("3.11", "3.12", "3.13", "3.14"):
         assert f"Programming Language :: Python :: {version}" in project["classifiers"]

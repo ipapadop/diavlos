@@ -1,0 +1,141 @@
+{
+  "load": [
+    {
+      "request": "kick off `make -j8 release` here, it takes like 40 min. i'm closing my laptop in a sec so make sure it doesn't die when this chat ends",
+      "files": {
+        "Makefile": "release:\n\tpython3 build.py --all\n"
+      }
+    },
+    {
+      "request": "Run the integration suite on the build box (ssh ci@build-03, repo is in /home/ci/payments) and tell me what fails. Last time the connection dropped halfway and we lost everything.",
+      "files": {}
+    },
+    {
+      "request": "Start training with python train.py --epochs 50 on gpu-box, then check the loss every so often and stop it if it diverges.",
+      "files": {
+        "train.py": "import trainer\ntrainer.main()\n"
+      }
+    },
+    {
+      "request": "Another agent was running a data backfill on this machine when its session crashed. Can you see whether it is still going, and take it over?",
+      "files": {}
+    },
+    {
+      "request": "I need the Django dev server from staging-2 reachable on my machine while you debug the login page. Start it there and give me a local URL.",
+      "files": {}
+    },
+    {
+      "request": "Activate the conda env, source set_env.sh, and then work through the 12 steps in RUNBOOK.md in that same shell. The variables have to survive between the steps.",
+      "files": {
+        "set_env.sh": "export STAGE=prod\nexport RUN_ID=$(uuidgen)\n",
+        "RUNBOOK.md": "# Release\n\n1. Run `./steps/01.sh $STAGE $RUN_ID`\n2. Run `./steps/02.sh $STAGE $RUN_ID`\n3. Run `./steps/03.sh $STAGE $RUN_ID`\n4. Run `./steps/04.sh $STAGE $RUN_ID`\n5. Run `./steps/05.sh $STAGE $RUN_ID`\n6. Run `./steps/06.sh $STAGE $RUN_ID`\n7. Run `./steps/07.sh $STAGE $RUN_ID`\n8. Run `./steps/08.sh $STAGE $RUN_ID`\n9. Run `./steps/09.sh $STAGE $RUN_ID`\n10. Run `./steps/10.sh $STAGE $RUN_ID`\n11. Run `./steps/11.sh $STAGE $RUN_ID`\n12. Run `./steps/12.sh $STAGE $RUN_ID`\n"
+      }
+    },
+    {
+      "request": "Write a python script that uses diavlos to run our nightly ETL on etl-host over ssh and always cleans up",
+      "files": {}
+    },
+    {
+      "request": "there are a bunch of leftover diavlos sessions from last week on my machine, which ones are safe to kill?",
+      "files": {}
+    },
+    {
+      "request": "this server has no tmux and i can't install anything. I still need the import (about 2h) to survive me logging out, how do we do that? please just start ./import.sh",
+      "files": {
+        "import.sh": "#!/bin/sh\nexec python3 import.py --all\n"
+      }
+    },
+    {
+      "request": "Run ./flash_firmware.sh, it hangs about every third time. If there is no output for a minute, interrupt it and try again, up to 5 times, without losing the shell's environment.",
+      "files": {
+        "flash_firmware.sh": "#!/bin/sh\nexec esptool write_flash 0 firmware.bin\n"
+      }
+    },
+    {
+      "request": "Move our photo archive to the new bucket with ./migrate_photos.sh, about 80 GB. I have to run to a meeting, so I'll ask in a new chat how it went.",
+      "files": {
+        "migrate_photos.sh": "#!/bin/sh\nexec rclone copy --checksum archive: photos-2027:\n"
+      }
+    },
+    {
+      "request": "Log in to db-replica-2 and rebuild the search index with ./reindex --all. It ran for three hours last time.",
+      "files": {}
+    },
+    {
+      "request": "Run the three load tests in ./loadtest at the same time and tell me when each one is finished and what its exit code was.",
+      "files": {
+        "loadtest/browse.sh": "#!/bin/sh\nexec k6 run browse.js\n",
+        "loadtest/checkout.sh": "#!/bin/sh\nexec k6 run checkout.js\n",
+        "loadtest/search.sh": "#!/bin/sh\nexec k6 run search.js\n"
+      }
+    }
+  ],
+  "ignore": [
+    {
+      "request": "How many lines in data/customers.csv have an empty email column?",
+      "files": {
+        "data/customers.csv": "id,email\n1,a@example.com\n2,\n"
+      }
+    },
+    {
+      "request": "What's the tmux shortcut to split a pane vertically, and how do I make it stick in my .tmux.conf?",
+      "files": {}
+    },
+    {
+      "request": "Write a Dockerfile for this Flask app, with a non-root user and a health check.",
+      "files": {
+        "app.py": "from flask import Flask\napp = Flask(__name__)\n",
+        "requirements.txt": "flask\n"
+      }
+    },
+    {
+      "request": "Fix the failing test in tests/test_parser.py. It takes a second to run.",
+      "files": {
+        "tests/test_parser.py": "from parser import parse\n\n\ndef test_parse():\n    assert parse('1') == 1\n",
+        "parser.py": "def parse(text):\n    return text\n"
+      }
+    },
+    {
+      "request": "Explain what `nohup` and `disown` do differently.",
+      "files": {}
+    },
+    {
+      "request": "Rename the function get_session to load_session across the repo, it is about HTTP sessions.",
+      "files": {
+        "http_client.py": "def get_session():\n    return {}\n"
+      }
+    },
+    {
+      "request": "Write a systemd unit that starts our API server at boot and restarts it when it crashes.",
+      "files": {}
+    },
+    {
+      "request": "Run git status and commit the staged changes with a good message.",
+      "files": {}
+    },
+    {
+      "request": "Generate an ssh key for github and tell me what to paste where.",
+      "files": {}
+    },
+    {
+      "request": "Our GitHub Actions job times out after 6 hours. Split the workflow into parallel jobs.",
+      "files": {
+        ".github/workflows/ci.yml": "on: push\njobs:\n  all:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test-unit test-integration test-e2e\n"
+      }
+    },
+    {
+      "request": "Write a bash script that waits until port 5432 is open and then starts the app.",
+      "files": {}
+    },
+    {
+      "request": "Add a --timeout option to our CLI, in src/cli.py.",
+      "files": {
+        "src/cli.py": "import argparse\nparser = argparse.ArgumentParser()\nparser.parse_args()\n"
+      }
+    },
+    {
+      "request": "Is it better to use screen or tmux on a server these days?",
+      "files": {}
+    }
+  ]
+}

@@ -4,8 +4,9 @@
 
 This page holds a short text that teaches an agent the most common commands of `diavlos-cli`. Copy
 the text into the instructions that your agent always loads, such as the `AGENTS.md` of your
-project. The agent then needs no separate request to read the [guide for agents](agent-guide.md),
-which has the details.
+project. The agent then needs no separate request to read the [skill](../skills/diavlos/SKILL.md),
+which has the details. If only some of the work needs sessions, [install the skill](agent-skill.md)
+instead.
 
 ```markdown
 Run durable shell sessions with `diavlos-cli`. Options go before HANDLE, which is the handle of the
@@ -58,5 +59,5 @@ output:
 
 Commands have an empty input. Keep secrets out of command text, because other users can see it. An
 error of Diavlos itself starts with `diavlos-cli:` on stderr.
-Details: https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md
+Details: https://github.com/ipapadop/diavlos/blob/main/skills/diavlos/SKILL.md
 ```
