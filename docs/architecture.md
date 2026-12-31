@@ -208,9 +208,9 @@ could wait forever for a host that stopped answering.
 ### Processes that outlive a runtime
 
 A release also kills the processes that outlive the runtime, unless the caller passes
-`terminate(kill_children=False)`. Only the running runtime leads to these processes. Therefore, the
-record names their POSIX session IDs in `process_sessions` before the runtime is released, so that
-a retry can finish the work.
+`terminate(kill_children=False)`. The running runtime leads to these processes. The record names
+their POSIX session IDs in `process_sessions` before the runtime is released, so that a retry can
+finish the work.
 
 The record also holds the boot of the host and the time at which the IDs were seen. These values
 distinguish the recorded processes from later processes with the same ID. The field has two special
@@ -218,6 +218,21 @@ values:
 
 - An empty record means that a retry must still look for the processes.
 - `None` means that the processes are kept.
+
+The shell of a session can end by itself, and then no runtime leads to its processes. A release then
+uses two other sources:
+
+- **The jobs.** The `pid` file of a job names its process and its POSIX session. If the process, its
+  start time, and the boot match, the job proves that the POSIX session is the recorded one.
+- **The terminal.** After the runtime starts, the record gets a `terminal` field with the POSIX
+  session of the first shell, or of each window that screen opens at the start. The host can give the same ID to a later login, and a process that is
+  left can be younger than the record, so the ID and the time prove nothing. The field therefore also
+  names a variable that every process of the session inherits. For tmux it is `TMUX`, which names the
+  tmux server and the session number, because tmux before 3.2 cannot set another one at creation.
+
+A release asks all sources, because a shell can end while another window of its runtime still runs.
+It kills a process only with such proof. The field is absent if the host cannot give the
+information, and such a session can still be created.
 
 See [Ending a session](sessions.md#ending-a-session).
 
@@ -634,7 +649,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `runtime.py` | `Runtime`, the base class: plan, acquire, probe, kill, and release from the record, and killing the processes that outlive a runtime. `stages_mounts` and `publishes_ports` state whether a backend has a mount namespace and a network of its own. |
-| `process_sessions.py` | `ProcessSessions`, the recorded POSIX session IDs of processes that can outlive a runtime. |
+| `process_sessions.py` | `ProcessSessions`, the recorded POSIX session IDs of processes that can outlive a runtime, and `Terminal`, the recorded POSIX session of its shell. |
 | `tmux.py` | The tmux runtime. |
 | `dtach.py` | The dtach runtime. |
 | `docker.py` | The Docker runtime. |

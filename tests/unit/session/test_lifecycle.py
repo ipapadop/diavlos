@@ -589,7 +589,9 @@ async def test_creation_log(
 ) -> None:
     """A creation is logged with its type handle and locator."""
     caplog.set_level(logging.INFO, "diavlos")
-    runtime = DtachRuntime(MagicMock(spec=Transport), SessionRegistry(), workspace="/w")
+    transport = MagicMock(spec=Transport)
+    transport.run.return_value = ""
+    runtime = DtachRuntime(transport, SessionRegistry(), workspace="/w")
 
     handle_id = await create_session(runtime)
 

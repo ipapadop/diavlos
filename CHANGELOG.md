@@ -98,6 +98,13 @@ All notable changes to this project are documented in this file. The format is b
 
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
   session whose shell has ended.
+- `terminate_session()` and `reconcile()` now kill the processes, also the jobs, that a session left
+  after its shell ended. Before, a tmux session left them running, and nothing could find them any
+  more. See [Processes that outlive the terminal](docs/sessions.md#processes-that-outlive-the-terminal)
+  for the limits. A process in a dtach or screen session now has the variable `DIAVLOS_SESSION`, which
+  holds the handle.
+- `terminate()` kills the jobs and the other processes that outlive the terminal of a screen session.
+  Before, it left them running.
 - A dtach session whose shell has ended counts as `vanished` at once, also while a job runs or on a
   macOS host. `exec_cmd()` then fails soon. Before, it waited until its timeout, or without end. A
   dtach session that an earlier version created keeps the old behavior, and `interrupt()` cannot stop

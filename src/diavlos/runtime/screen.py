@@ -24,6 +24,7 @@ from diavlos.session_root import SCREEN_DIRECTORY, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
+from .process_sessions import with_session_variable
 from .runtime import Runtime, RuntimeStatus
 
 STOP_TIMEOUT_SECONDS = 2
@@ -127,6 +128,7 @@ class ScreenStartCommand(Command):
         workspace: The working directory the shell starts in.
         shell: The shell to run.
         executable: The screen program.
+        owner: The handle that the environment of the session names, or `None` for none.
     """
 
     screen_dir: str
@@ -134,6 +136,7 @@ class ScreenStartCommand(Command):
     workspace: str
     shell: str = "/bin/bash"
     executable: str = "screen"
+    owner: str | None = None
 
     def render(self) -> str:
         """Render the start command.
@@ -148,6 +151,7 @@ class ScreenStartCommand(Command):
             self.shell,
             executable=self.executable,
         )
+        start = with_session_variable(start, self.owner)
         return f"cd -- {shlex.quote(self.workspace)} 2>/dev/null || cd; {start}"
 
 
@@ -333,8 +337,11 @@ class ScreenRuntime(Runtime):
                 self.workspace,
                 shell=self.shell,
                 executable=self.executable,
+                owner=handle_id,
             )
         )
+        windows = self._windows_command(screen_dir)
+        await self._see_terminal(windows, handle_id)
         return self.session_name
 
     @classmethod
@@ -454,18 +461,30 @@ class ScreenRuntime(Runtime):
             f"diavlos: {cls.pgrep_executable} is needed to kill child processes; "
             "use kill_children=False to leave them running"
         )
+        windows = cls._windows_command(connection.screen_dir)
+        output = await transport.run(
+            f"if {available}; then {windows}; else printf '%s\n' {missing} >&2; exit 1; fi"
+        )
+        return [int(pid) for pid in output.split()]
+
+    @classmethod
+    def _windows_command(cls, screen_dir: str) -> str:
+        """Render the command that prints the process ID of the shell in each window.
+
+        Args:
+            screen_dir: The private SCREENDIR of the session.
+
+        Returns:
+            The shell command, which prints nothing if no window or shell is left.
+        """
         bounded = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
-        command = (
-            f"if {available}; then "
-            f"screen_pid=; for screen_socket in {shlex.quote(connection.screen_dir)}/*.sock; do "
+        return (
+            f"screen_pid=; for screen_socket in {shlex.quote(screen_dir)}/*; do "
             '[ -e "$screen_socket" ] || continue; '
             "screen_socket=${screen_socket##*/}; screen_pid=${screen_socket%%.*}; break; done; "
             '[ -n "$screen_pid" ] || exit 0; '
-            f'{bounded} {shlex.quote(cls.pgrep_executable)} -P "$screen_pid"; '
-            f"else printf '%s\n' {missing} >&2; exit 1; fi"
+            f'{bounded} {shlex.quote(cls.pgrep_executable)} -P "$screen_pid" || [ "$?" -eq 1 ]'
         )
-        output = await transport.run(command)
-        return [int(pid) for pid in output.split()]
 
     @classmethod
     def _wait_absent_command(cls, connection: ScreenConnection, locator: str) -> str:
