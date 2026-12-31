@@ -715,6 +715,15 @@ See [Command line](cli.md).
 | `mounts.py` | Mounts declared at creation and added later. |
 | `README.md` | How to run each example, and what it needs. |
 
+### Token benchmark: `benchmarks/`
+
+| Path | Purpose |
+|---|---|
+| `__main__.py` | Runs agents on the tasks, or compares the results of a file. |
+| `tasks.py` | The prompts, the files, and the check of each task. |
+| `measure.py` | Counts the tokens of an agent, and writes the comparison. |
+| `results.csv`, `RESULTS.md` | The recorded results. `tests/unit/test_benchmarks.py` keeps them the same. |
+
 ### GitHub files: `.github/`
 
 | Path | Purpose |
