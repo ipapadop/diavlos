@@ -110,6 +110,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - A screen session whose `workspace` cannot be entered is no longer created in the home directory.
   Creation fails.
+- Creation of a screen session fails if the session does not start. Before, it could succeed without a
+  session, because `screen` exits with 0 in that case.
 - A screen session name longer than 34 bytes is refused. Before, creation succeeded with a session
   that took no commands, and could leave its processes running.
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a

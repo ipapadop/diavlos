@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
+import tempfile
 from collections.abc import Generator
 from pathlib import Path
 
@@ -41,6 +42,14 @@ def local_session_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
     monkeypatch.setattr(session_root, "SESSION_ROOT_PARENT", str(tmp_path))
     return tmp_path / session_root.SESSION_ROOT_PREFIX
+
+
+@pytest.fixture
+def short_session_root_parent(monkeypatch: pytest.MonkeyPatch) -> Generator[Path]:
+    """Make session roots in a new directory, whose path is short enough for a screen socket."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        monkeypatch.setattr(session_root, "SESSION_ROOT_PARENT", directory)
+        yield Path(directory)
 
 
 @pytest.fixture

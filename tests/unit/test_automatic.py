@@ -7,8 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
-from collections.abc import Generator
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock, call
@@ -40,6 +38,7 @@ from diavlos import (
     session_root,
 )
 from diavlos.runtime import DockerRuntime, Runtime
+from diavlos.runtime.screen import ScreenRuntime
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import TmuxSession
 from diavlos.tool_check import HostCheck, check_host
@@ -656,14 +655,6 @@ async def test_directory_that_only_cd_finds_is_missing(
     assert diavlos.list_sessions(include_incomplete=True) == []
 
 
-@pytest.fixture
-def short_session_root_parent(monkeypatch: pytest.MonkeyPatch) -> Generator[Path]:
-    """Make session roots in a new directory, whose path is short enough for a screen socket."""
-    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-        monkeypatch.setattr(session_root, "SESSION_ROOT_PARENT", directory)
-        yield Path(directory)
-
-
 @pytest.mark.skipif(
     None in map(shutil.which, ("screen", "timeout")), reason="screen or its timeout missing"
 )
@@ -697,6 +688,32 @@ async def test_real_next_tool(
             await diavlos.terminate_session(handle_id)
 
     assert list(short_session_root_parent.iterdir()) == []
+
+
+@pytest.mark.skipif(shutil.which("dtach") is None, reason="dtach missing")
+async def test_next_tool_after_a_silent_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_session_root_parent: Path
+) -> None:
+    """`screen -dm` exits with 0 even if the process that it leaves behind fails."""
+    screen = tmp_path / "screen"
+    screen.write_text(
+        '#!/bin/sh\n[ "$1" = --version ] && echo "Screen version 4.09.01"\n'
+        '[ "$1" != -ls ] || exit 1\nexit 0\n'
+    )
+    screen.chmod(0o755)
+    monkeypatch.setattr(TmuxRuntime, "executable", "/nonexistent")
+    monkeypatch.setattr(ScreenRuntime, "executable", str(screen))
+    monkeypatch.setattr(ScreenRuntime, "_start_polls", 1, raising=False)
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    session = await diavlos.create_auto_session(workspace=str(tmp_path))
+    try:
+        assert session.session_type == "dtach"
+        assert diavlos.list_sessions(include_incomplete=True) == [session.handle_id]
+        roots = [path.name for path in short_session_root_parent.iterdir()]
+        assert roots == [f"{session_root.SESSION_ROOT_PREFIX}{session.handle_id}"]
+    finally:
+        await session.terminate()
 
 
 async def test_missing_workspace_on_a_real_host(tmp_path: Path) -> None:

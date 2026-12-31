@@ -71,6 +71,9 @@ macOS session host](requirements.md#supported-platforms).
 
 The `workspace` must be a directory that the shell can enter, or creation fails.
 
+`screen` reports success before the session runs. Creation therefore waits until the session answers,
+and raises `SessionSetupError` if it does not within about 5 seconds.
+
 The session name must meet these rules, or creation raises `SessionSetupError`:
 
 - It is not empty.

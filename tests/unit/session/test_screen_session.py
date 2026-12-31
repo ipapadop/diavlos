@@ -1,12 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for the GNU Screen session backend."""
 
+import asyncio
 import os
+import shutil
+import subprocess
+import uuid
+from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from diavlos import ScreenSession, SessionSetupError
+from diavlos import Diavlos, LocalTransport, ScreenSession, SessionFactory, SessionSetupError
+from diavlos.command import Command
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenConnection,
@@ -19,6 +26,12 @@ from diavlos.runtime.screen import (
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 from tests.unit.fakes import registry_mock
+from tests.waiting import wait_until
+
+needs_screen = pytest.mark.skipif(
+    None in map(shutil.which, ("screen", "timeout", "pgrep")),
+    reason="screen, its timeout, or pgrep missing",
+)
 
 
 @pytest.fixture
@@ -166,6 +179,110 @@ def test_start_fails_without_the_workspace() -> None:
 
     assert command.startswith("cd -- '/a b' && DIAVLOS_SESSION=h SCREENDIR=/r/screen screen ")
     assert "|| cd" not in command
+
+
+@pytest.fixture
+def replace_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Return a function that sets what `screen -dm` does. Other commands run the real screen."""
+
+    def replace(start: str) -> None:
+        program = tmp_path / "screen"
+        program.write_text(
+            f"#!/bin/sh\nreal={shutil.which('screen')}\n"
+            f'case " $* " in *" -dm "*)\n{start}\nexit 0 ;;\nesac\nexec "$real" "$@"\n'
+        )
+        program.chmod(0o755)
+        monkeypatch.setattr(ScreenRuntime, "executable", str(program))
+
+    return replace
+
+
+def _late(seconds: float) -> str:
+    return f'(sleep {seconds}; exec "$real" "$@") >/dev/null 2>&1 &'
+
+
+def _screen_runs(session_name: str) -> bool:
+    found = subprocess.run(["pgrep", "-f", f"SCREEN -S {session_name} "], check=False)
+    return found.returncode == 0
+
+
+@needs_screen
+async def test_start_that_fails_silently(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    short_session_root_parent: Path,
+    replace_start: Callable[[str], None],
+) -> None:
+    """`screen -dm` exits with 0 before the detached process has a socket."""
+    replace_start(":")
+    monkeypatch.setattr(ScreenRuntime, "_start_polls", 2, raising=False)
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    with pytest.raises(SessionSetupError, match="did not start") as caught:
+        await diavlos.create_session("screen", session_name="s", workspace=str(tmp_path))
+
+    assert (caught.value.failed_step, caught.value.cleanup_error) == ("runtime", None)
+    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert list(short_session_root_parent.iterdir()) == []
+
+
+@needs_screen
+@pytest.mark.usefixtures("short_session_root_parent")
+async def test_start_that_takes_a_moment(
+    tmp_path: Path, replace_start: Callable[[str], None]
+) -> None:
+    replace_start(_late(0.5))
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+
+    session = await diavlos.create_session("screen", session_name="s", workspace=str(tmp_path))
+    try:
+        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{tmp_path}\n"
+    finally:
+        await session.terminate()
+
+
+class _SlowTransport(LocalTransport):
+    """Lets the late session appear just before the directory of its socket is removed."""
+
+    def __init__(self, parent: Path) -> None:
+        self.parent = parent
+
+    async def run(self, command: str | Command) -> str:
+        if "rmdir" in self._resolve(command) and list(self.parent.glob("*/screen")):
+            await wait_until(
+                lambda: bool(list(self.parent.glob("*/screen/*.*"))), description="the socket"
+            )
+        return await super().run(command)
+
+
+@needs_screen
+@pytest.mark.parametrize("during_rollback", [True, False])
+async def test_start_that_is_too_late(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    short_session_root_parent: Path,
+    replace_start: Callable[[str], None],
+    *,
+    during_rollback: bool,
+) -> None:
+    """The rollback ends a session that appears during it, and one that comes later can't start."""
+    replace_start(_late(0.7))
+    monkeypatch.setattr(ScreenRuntime, "_start_polls", 0, raising=False)
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    transport = _SlowTransport(short_session_root_parent) if during_rollback else LocalTransport()
+    diavlos = Diavlos(transport, SessionFactory())
+
+    try:
+        with pytest.raises(SessionSetupError, match="did not start") as caught:
+            await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+        await asyncio.sleep(1)
+
+        assert caught.value.cleanup_error is None
+        assert not _screen_runs(name)
+        assert list(short_session_root_parent.iterdir()) == []
+        assert diavlos.list_sessions(include_incomplete=True) == []
+    finally:
+        subprocess.run(["pkill", "-f", f"SCREEN -S {name} "], check=False)
 
 
 def test_runtime_plan_records_owned_session_name(mock_transport: MagicMock) -> None:
