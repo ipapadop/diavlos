@@ -15,6 +15,7 @@ from diavlos.runtime.dtach import (
     STOP_TIMEOUT_SECONDS,
     DtachPaths,
     DtachRuntime,
+    ended_mark,
     interruptible,
 )
 from diavlos.session.lifecycle import create_session
@@ -343,6 +344,9 @@ class DtachSession(SpooledSession):
         closed before the write, which then fails if the session doesn't read. A write into a full
         FIFO waits for the shell, and fails once that is gone.
 
+        A session whose shell has ended gets no line. On macOS, `tail` can still read it, and would
+        end the dtach process, which a release needs to find a job that still runs.
+
         Args:
             line: The shell line to send.
 
@@ -351,9 +355,10 @@ class DtachSession(SpooledSession):
         """
         fifo = shlex.quote(self.fifo_path)
         return (
+            f"if [ -e {shlex.quote(ended_mark(self.fifo_path))} ]; then printf {_NO_READER}; else "
             f"exec 3<>{fifo} && exec 4>>{fifo} 3>&- && {{ write_polls=0; "
             # In a subshell, because SIGPIPE ends the shell that writes.
             f"until (printf '%s\\n' {shlex.quote(line)} >&4) 2>/dev/null; do "
             f'if [ "$write_polls" -ge {READER_POLLS} ]; then printf {_NO_READER}; break; fi; '
-            "sleep 0.1; write_polls=$((write_polls + 1)); done; }"
+            "sleep 0.1; write_polls=$((write_polls + 1)); done; }; fi"
         )

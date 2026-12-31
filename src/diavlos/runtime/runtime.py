@@ -341,11 +341,27 @@ class Runtime(ABC):
         """
 
     @classmethod
+    async def needs_kill(cls, connection: Any, locator: str) -> bool:
+        """Return whether a release has to stop the runtime.
+
+        Override this method if something of the runtime can still run when `probe` no longer finds
+        it, because a release must end that too.
+
+        Args:
+            connection: The connection from `connect`.
+            locator: The locator naming the runtime.
+
+        Returns:
+            `True` if `kill` has to run.
+        """
+        return await cls.probe(connection, locator) is RuntimeStatus.PRESENT
+
+    @classmethod
     @abstractmethod
     async def kill(cls, connection: Any, locator: str, *, stop_timeout: int | None = None) -> None:
-        """Stop one runtime that was observed to be present.
+        """Stop one runtime for which `needs_kill` returned `True`.
 
-        The call returns only once the runtime that `probe` matches is gone, so release can
+        The call returns only once nothing that `needs_kill` finds is left, so release can
         then remove what the runtime used. It raises if it can't confirm that.
 
         Args:
@@ -421,7 +437,7 @@ class Runtime(ABC):
         if runtime.needs_release:
             stop_timeout = recorded_stop_timeout(data)
             async with cls.connection(data, transport) as connection:
-                if await cls.probe(connection, runtime.locator) is RuntimeStatus.PRESENT:
+                if await cls.needs_kill(connection, runtime.locator):
                     logger.debug(
                         "Stopping %s %r of session %r", cls.label, runtime.locator, handle_id
                     )

@@ -25,7 +25,7 @@ from diavlos.runtime.dtach import DtachPaths, DtachRuntime
 from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
-from tests.unit.fakes import SHELLS, active_record, dtach_feed, registry_mock
+from tests.unit.fakes import SHELLS, active_record, dtach_feed, dtach_shell, registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
@@ -559,8 +559,8 @@ async def test_capture_output_unreadable_log() -> None:
 
 
 def test_start_command_tees_log() -> None:
-    command = DtachStartCommand("/tmp/s.sock", "/tmp/s.fifo", "/bin/sh", "/tmp/s.log")
-    inner = f"{dtach_feed('/tmp/s.fifo')} | /bin/sh 2>&1 | tee -a /tmp/s.log"
+    command = DtachStartCommand("/tmp/s.sock", "/tmp/fifo", "/bin/sh", "/tmp/s.log")
+    inner = f"{dtach_feed('/tmp/fifo')} | {dtach_shell('/bin/sh', '/tmp')} 2>&1 | tee -a /tmp/s.log"
 
     assert command.render() == f"dtach -n /tmp/s.sock /bin/sh -c {shlex.quote(inner)}"
 

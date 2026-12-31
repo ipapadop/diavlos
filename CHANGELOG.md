@@ -96,6 +96,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
   session whose shell has ended.
+- A dtach session whose shell has ended counts as `vanished` at once, also while a job runs or on a
+  macOS host. `exec_cmd()` then fails soon. Before, it waited until its timeout, or without end. A
+  dtach session that an earlier version created keeps the old behavior, and `interrupt()` cannot stop
+  its commands.
 - A host that does not answer, or a slow image pull, no longer blocks `diavlos-cli` commands on
   other sessions. Before, every command waited for it.
 - `exec_cmd()`, `run_cmd()`, and `start_job()` in a tmux session no longer run text that a user has

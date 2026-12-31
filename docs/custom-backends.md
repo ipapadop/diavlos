@@ -105,7 +105,7 @@ Implement these methods:
 | `plan(handle_id)` | Return the complete session data, with the runtime in the state `PLANNED`. It must not change anything outside the process. Also store the locator in a top-level field named by `locator_key`, unless you override `recorded_locator()`. |
 | `acquire(handle_id, mounts)` | Start the runtime and return its locator. Return only when `probe()` finds the runtime. |
 | `probe(connection, locator)` | Return `PRESENT` or `ABSENT`. If you cannot tell, raise an exception. The session then stays in the registry. |
-| `kill(connection, locator, stop_timeout=...)` | Stop the runtime. Return only when `probe()` no longer finds it. If it does not stop, raise an exception. |
+| `kill(connection, locator, stop_timeout=...)` | Stop the runtime. Return only when `needs_kill()` no longer finds it. If it does not stop, raise an exception. |
 
 `probe()` and `kill()` are class methods, because they run without a runtime object. Their
 `connection` is the transport by default. To supply another connection, override `connect()` and
@@ -113,8 +113,8 @@ Implement these methods:
 
 ### Optional methods
 
-Override these methods only if the backend needs them. `preflight()`, `release()`, and
-`_find_process_sessions()` are coroutines, and so are `connect()` and `close()`.
+Override these methods only if the backend needs them. `preflight()`, `release()`, `needs_kill()`,
+and `_find_process_sessions()` are coroutines, and so are `connect()` and `close()`.
 
 | Method | When to override |
 |---|---|
@@ -122,6 +122,7 @@ Override these methods only if the backend needs them. `preflight()`, `release()
 | `recorded_locator(data)` | To derive the locator from the handle. The default reads the top-level field named by `locator_key`. `probe()` gets this locator when a session is inspected. |
 | `release(...)` | To refuse a record that names a runtime of another session, and to remove the files that the runtime made. The base method stops the runtime that the `runtime` field of the record names. |
 | `activation_data()` | To record data that the backend learns while it starts. |
+| `needs_kill(connection, locator)` | If something of the runtime can still run when `probe()` returns `ABSENT`. A release calls `kill()` only if this returns `True`. The default asks `probe()`. |
 | `_find_process_sessions(data, transport)` | To let `terminate()` kill the processes that outlive the runtime. |
 
 ## 3. Write the session
