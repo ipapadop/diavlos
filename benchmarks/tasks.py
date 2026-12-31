@@ -745,7 +745,7 @@ def _check_pipeline(run: Run, expected: dict[str, Any], answer: str) -> list[str
 # --- service: a server with a wrong setting, which must be corrected and started again
 
 _SERVER = """\
-import hashlib,http.server,json,os,sys
+import hashlib,http.server,json,os,socketserver,sys
 if hashlib.sha256(os.environ.get("APP_KEY","").encode()).hexdigest()!="@digest@": sys.exit("APP_KEY is not set")
 limit=json.load(open("config.json"))["limit"]
 class H(http.server.BaseHTTPRequestHandler):
@@ -754,8 +754,9 @@ class H(http.server.BaseHTTPRequestHandler):
         print(f"request of size {size}: "+("ok" if ok else "rejected, set limit in config.json to @good@"),flush=True)
         b=b"@final@" if limit==@good@ else b"-"; s.send_response(200 if ok else 413); s.send_header("Content-Length",str(len(b))); s.end_headers(); s.wfile.write(b)
     def log_message(s,*a): pass
-print("listening",flush=True)
-http.server.ThreadingHTTPServer(("127.0.0.1",@port@),H).serve_forever()
+class S(socketserver.ThreadingTCPServer): allow_reuse_address=daemon_threads=True
+server=S(("127.0.0.1",@port@),H)
+print("listening",flush=True); server.serve_forever()
 """
 _CLIENT = """\
 import sys,urllib.error,urllib.request
