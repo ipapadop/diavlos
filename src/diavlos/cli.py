@@ -854,7 +854,7 @@ def command_line(name: str, words: list[str]) -> str:
     return words[0] if len(words) == 1 else shlex.join(words)
 
 
-def write_output(
+async def write_output(
     stdout: str, stderr: str, limit: int, save: Callable[[str, str], Path] | None = None
 ) -> None:
     """Print the output of a command, without the middle of a stream that has too many lines.
@@ -869,19 +869,19 @@ def write_output(
             file. `None` if the output can be read again. If it fails, all lines are printed.
     """
     for name, text, stream in (("stdout", stdout, sys.stdout), ("stderr", stderr, sys.stderr)):
-        lines = text.split("\n")
-        count = len(lines) - (not lines[-1])  # The text after the last newline can be empty.
+        count = text.count("\n") + (not text.endswith("\n") and bool(text))
         if limit < 0 or count <= limit:
             stream.write(text)
             continue
         where = "without --max-lines, all are printed"
         if save is not None:
             try:
-                where = f"all are in {save(name, text)}"
+                where = f"all are in {await asyncio.to_thread(save, name, text)}"
             except OSError as exc:
                 logger.warning("Could not save the output: %s", type(exc).__name__)
                 stream.write(text)
                 continue
+        lines = text.split("\n")
         head = limit // 4
         end = count - (limit - head)
         stream.write("".join(f"{line}\n" for line in lines[:head]))
@@ -913,11 +913,11 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
                 command, cwd=args.cwd, env=environment(args), timeout=limit.remaining()
             )
         except SessionTimeoutError as exc:
-            write_output(exc.stdout, exc.stderr, args.max_lines, save)
+            await write_output(exc.stdout, exc.stderr, args.max_lines, save)
             if exc.stderr and not exc.stderr.endswith("\n"):
                 sys.stderr.write("\n")  # so that the error starts a line
             raise
-    write_output(result.stdout, result.stderr, args.max_lines, save)
+    await write_output(result.stdout, result.stderr, args.max_lines, save)
     return result.exit_code
 
 
@@ -1078,7 +1078,7 @@ async def logs(file: RegistryFile, args: argparse.Namespace) -> int:
             async for chunk in job.stream(follow=False):
                 parts[chunk.stream].append(chunk.text)
         finally:  # An error in between doesn't hide what was read.
-            write_output("".join(parts["stdout"]), "".join(parts["stderr"]), args.max_lines)
+            await write_output("".join(parts["stdout"]), "".join(parts["stderr"]), args.max_lines)
     return 0
 
 
@@ -1097,7 +1097,7 @@ async def wait(file: RegistryFile, args: argparse.Namespace) -> int:
     with await limit.apply(open_session(file, args.handle), outcome) as session:
         job = await limit.apply(get_job(session, args.job), outcome)
         result = await job.wait(limit.remaining())
-    write_output(result.stdout, result.stderr, args.max_lines)
+    await write_output(result.stdout, result.stderr, args.max_lines)
     return result.exit_code
 
 
@@ -1400,7 +1400,7 @@ async def terminate(file: RegistryFile, args: argparse.Namespace) -> int:
         await connect_to(registry, args.handle).terminate_session(
             args.handle, kill_children=not args.keep_children
         )
-        file.remove_output(args.handle)
+        await asyncio.to_thread(file.remove_output, args.handle)
     return 0
 
 
@@ -1446,7 +1446,7 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
                 status = await diavlos.session_status(handle_id)
                 if status in releasable:
                     await diavlos.terminate_session(handle_id)
-                    file.remove_output(handle_id)
+                    await asyncio.to_thread(file.remove_output, handle_id)
         except SessionBusyError:
             print(f"{handle_id}: in use by another command, kept")
         except (DiavlosError, OSError) as exc:

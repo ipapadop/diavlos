@@ -1004,12 +1004,29 @@ def _numbered(count: int, end: str = "\n") -> str:
         ("a\rb\x0cc\u2028d\n", 1, "a\rb\x0cc\u2028d\n"),
     ],
 )
-def test_write_output_leaves_out_the_middle(
+async def test_write_output_leaves_out_the_middle(
     capsys: pytest.CaptureFixture[str], text: str, limit: int, printed: str
 ) -> None:
-    cli.write_output(text, text, limit)
+    await cli.write_output(text, text, limit)
 
     assert capsys.readouterr() == (printed.format("without --max-lines, all are printed"),) * 2
+
+
+async def test_a_slow_save_does_not_block_the_event_loop(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    release = threading.Event()
+
+    def save(_name: str, _text: str) -> Path:
+        assert release.wait(10)  # The event loop must run to end this.
+        return Path("kept")
+
+    printing = asyncio.create_task(cli.write_output(_numbered(3), "", 1, save))
+    await asyncio.sleep(0.05)
+    release.set()
+    await printing
+
+    assert capsys.readouterr().out == "[diavlos-cli: 2 lines left out; all are in kept]\n3\n"
 
 
 def test_exec_keeps_the_whole_of_a_long_output(
