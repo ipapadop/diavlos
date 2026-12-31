@@ -196,17 +196,26 @@ class SessionExecutionError(DiavlosError):
 
     Attributes:
         exit_code: The nonzero exit code of the command, or `None` if the error isn't about one.
+        stdout: The end of what an `exec_cmd()` command had written to its standard output when the
+            session ended, or an empty string. The message never holds it.
+        stderr: The same for its standard error.
     """
 
-    def __init__(self, message: str, *, exit_code: int | None = None) -> None:
-        """Initialize the error with the exit code of a failed command, if there is one.
+    def __init__(
+        self, message: str, *, exit_code: int | None = None, stdout: str = "", stderr: str = ""
+    ) -> None:
+        """Initialize the error with what is known about a failed command.
 
         Args:
             message: The description of the failure.
             exit_code: The nonzero exit code of the command, or `None` if the error isn't about one.
+            stdout: The end of the standard output of a command that the session ended with.
+            stderr: The end of its standard error.
         """
         super().__init__(message)
         self.exit_code = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 class SessionTimeoutError(DiavlosError):

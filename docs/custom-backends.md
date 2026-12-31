@@ -151,7 +151,9 @@ If you write a transport that limits the time of each command, return that limit
 A backend that extends `Session` directly has no jobs, and `start_job()` raises
 `SessionExecutionError`. To support them, override `_job_host()` and return a
 `diavlos.session.JobHost`. It names the directory of the jobs and runs commands where that directory
-is. It also starts a job from its files, and tells whether a pending job can still start.
+is. It also starts a job from its files, and tells whether a pending job can still start. If the
+files outlive the runtime, also override `record_job_host()`, so that `get_ended_session()` finds
+them. `SpooledSession` does both.
 
 If the backend cannot support a method, raise `SessionExecutionError` with a message that says so.
 The example does this for `capture_output()` and `interactive_shell()`.

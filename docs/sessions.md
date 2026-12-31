@@ -296,7 +296,8 @@ In a tmux session, Diavlos types its line into the first pane of the session:
 
 If the session did not take the command in that time, the message of the exception says so. The
 command may then never run. If the session has ended, `exec_cmd()`, `run_cmd()`, and `start_job()`
-raise `SessionExecutionError`.
+raise `SessionExecutionError`. If a command of `exec_cmd()` ended it, `stdout` and `stderr` of the
+exception hold the end of what that command had written.
 
 The timeout also covers a host that stops answering. Diavlos gives each call to the host at least
 five seconds, so that a slow connection is not mistaken for a silent one. On a silent host, the
@@ -308,7 +309,7 @@ exception can therefore come up to five seconds after the timeout.
 |---|---|---|
 | Where `exec_cmd()` runs the command | In the shell of the session, or in a subshell of it if you give `cwd` or `env` | In an independent `/bin/sh -c` in the container |
 | A `cd` or an export in the command | Stays in effect for the next command, unless the command ran in a subshell | Does not carry over |
-| A command that ends in `exit` | Ends the session, as if you typed it, unless the command ran in a subshell | Does not end the session |
+| A command that runs `exit`, or fails after `set -e` | Ends the session, as if you typed it, unless the command ran in a subshell | Does not end the session |
 | A command that starts while another one runs | Waits until the current foreground command of the shell ends | Does not wait |
 
 tmux and dtach have no channel that returns the result of a command. `exec_cmd()` therefore writes
@@ -468,18 +469,46 @@ job. Its input is empty.
   days. If the files are gone, the job keeps running, but its methods raise `SessionExecutionError`,
   and `get_job()` and `list_jobs()` do not find it. The same applies if a program in the session
   replaced a file of the job, for example with a FIFO.
-- If a tmux or dtach session ends without `terminate()`, a job can keep running, but no session is
-  left to read it.
+- If a tmux or dtach session ends without `terminate()`, a job can keep running. See [Jobs of a
+  session that ended](#jobs-of-a-session-that-ended).
+- In dtach, a running job keeps the terminal open. If the shell ends meanwhile, for example because
+  of `exit`, the session therefore stays `ACTIVE` until the job ends, and takes no commands. On a
+  macOS host, it then also stays `ACTIVE` until you send it another command, which does not run.
+  While the session is `ACTIVE`, use `get_session()` to read its jobs, and give `exec_cmd()` a
+  `timeout`.
 - If the shell of the session cannot give a job a process group of its own, `cancel()` raises
   `SessionExecutionError`. It signals nothing, because the signal would end the session. This
   applies to a dtach session with dash as its shell.
 - The command is in a file and, on tmux and dtach, in process arguments. See
   [Secrets in commands](#secrets-in-commands).
 
+### Jobs of a session that ended
+
+The shell of a tmux or dtach session can end before you call `terminate()`, for example because of
+`exit` in a command or a crash of tmux. The files of its jobs stay on the host, and a job can still
+run. `get_ended_session()` finds them:
+
+```python
+ended = await diavlos.get_ended_session(handle_id)
+if ended is not None:
+    for job in await ended.list_jobs():
+        if await job.status() is JobStatus.RUNNING:
+            await job.cancel()
+        async for part in job.stream():
+            print(part.text, end="")
+    await diavlos.terminate_session(handle_id)  # Deletes the files of the jobs.
+```
+
+It returns an `EndedSession`, which has only `get_job()` and `list_jobs()`. It returns `None` if the
+session still runs, and for a Docker session, whose jobs end with the container.
+
+**Caution:** Cancel a job that still runs before you release such a session. `terminate_session()`
+and `reconcile()` can no longer find its processes, and they delete the files that `cancel()` needs.
+
 ## Finding a session again
 
-`get_session()` rebuilds a session from its record. If the session no longer runs, it returns
-`None`:
+`get_session()` rebuilds a session from its record. If the session no longer runs, it returns `None`
+and releases nothing:
 
 ```python
 found = await diavlos.get_session(session.handle_id)

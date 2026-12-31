@@ -797,6 +797,19 @@ class Session(ABC):
         return await cls.runtime_class.status(data, transport)
 
     @classmethod
+    def record_job_host(cls, data: dict[str, Any], transport: Transport) -> JobHost | None:  # noqa: ARG003
+        """Return access to the jobs of a session whose runtime is gone.
+
+        Args:
+            data: The session data from the registry record.
+            transport: The transport reaching the session host.
+
+        Returns:
+            The access, or `None` if the jobs of this backend go with its runtime.
+        """
+        return None
+
+    @classmethod
     async def cleanup_record(
         cls,
         handle_id: str,

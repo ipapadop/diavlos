@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
+import copy
 import inspect
 import logging
 from typing import Any, get_overloads
@@ -158,7 +159,8 @@ async def test_get_session_container_missing(
     session = await diavlos.get_session("handle-1")
 
     assert session is None
-    assert registry.get_session("handle-1") is None
+    assert registry.get_session("handle-1") is not None
+    assert await diavlos.get_ended_session("handle-1") is None  # Its jobs went with the container.
 
 
 @patch("diavlos.diavlos.SessionRegistry")
@@ -306,11 +308,34 @@ async def test_get_present_runtime() -> None:
     assert session.handle_id == "h"
 
 
-async def test_get_cleans_vanished_runtime() -> None:
+async def test_get_keeps_vanished_runtime() -> None:
+    """The files of its jobs are still on the host, and a job can still run."""
+    transport = ScriptedTransport(tmux_present=False)
+    diavlos = _diavlos(transport, runtime={"session_name": "diavlos-h", "state": "owned"})
+    record = copy.deepcopy(diavlos.registry.get_session("h"))
+
+    assert await diavlos.get_session("h") is None
+    ended = await diavlos.get_ended_session("h")
+
+    assert ended is not None
+    assert ended.handle_id == "h"
+    assert diavlos.registry.get_session("h") == record
+    assert not any("rm -" in command for command in transport.commands)
+
+
+async def test_only_a_vanished_session_has_ended() -> None:
+    assert await _diavlos(ScriptedTransport()).get_ended_session("h") is None
+    assert await _diavlos(ScriptedTransport()).get_ended_session("missing") is None
+    incomplete = _diavlos(ScriptedTransport(tmux_present=False), SessionRecordState.CREATING)
+    assert await incomplete.get_ended_session("h") is None
+
+
+async def test_terminate_releases_vanished_runtime() -> None:
     transport = ScriptedTransport(tmux_present=False)
     diavlos = _diavlos(transport, runtime={"session_name": "diavlos-h", "state": "owned"})
 
-    assert await diavlos.get_session("h") is None
+    await diavlos.terminate_session("h")
+
     assert diavlos.list_sessions(include_incomplete=True) == []
     assert not any("kill-session" in command for command in transport.commands)
 
@@ -503,7 +528,7 @@ async def test_vanished_with_rejected_config() -> None:
         mount_config={**SSHFSConfig("caller").to_dict(), "identity_file": "/k ey"},
     )
 
-    assert await diavlos.get_session("h") is None
+    await diavlos.terminate_session("h")
 
     assert diavlos.registry.get_session("h") is None
     assert any("-u -- /dst" in command for command in transport.commands)
@@ -789,19 +814,6 @@ async def test_unsafe_key_is_refused() -> None:
 def _records(caplog: pytest.LogCaptureFixture, name: str) -> list[tuple[int, str]]:
     """Return the level and message of each record of one logger."""
     return [(level, message) for logger, level, message in caplog.record_tuples if logger == name]
-
-
-async def test_get_vanished_log(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """`get_session` logs that it releases a vanished session."""
-    caplog.set_level(logging.INFO, "diavlos")
-
-    assert await _diavlos(ScriptedTransport(tmux_present=False)).get_session("h") is None
-
-    assert _records(caplog, "diavlos.diavlos") == [
-        (logging.INFO, "Session 'h' is vanished; trying to release it")
-    ]
 
 
 async def test_reconcile_log(

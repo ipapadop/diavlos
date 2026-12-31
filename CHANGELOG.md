@@ -43,6 +43,12 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
 
+- `Diavlos.get_ended_session()`, which finds the jobs of a tmux or dtach session whose shell has ended.
+  `diavlos-cli jobs`, `logs`, `wait`, `cancel`, and `remove-job` work on such a session too. See
+  [Jobs of a session that ended](docs/sessions.md#jobs-of-a-session-that-ended).
+- `SessionExecutionError.stdout` and `stderr`, which hold the end of what an `exec_cmd()` command had
+  written when it ended its session. `diavlos-cli exec` prints it.
+
 ### Security
 
 - A copy of a directory to a session followed symlinks out of that directory, so the author of a
@@ -56,6 +62,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- `get_session()` no longer releases a session whose runtime is gone. It returns `None`, as before, but
+  keeps the record. If your application relied on the release, call `terminate_session()` or
+  `reconcile()`.
 - A Docker daemon that runs containers in a virtual machine, on any system, is recognized by its
   kernel. Creation with SSHFS mounts, and a forward that is added later, then fail with a clear error.
 - A host without `timeout` can have SSHFS mounts if it has `/usr/bin/perl`.
@@ -79,6 +88,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
+  session whose shell has ended.
 - A host that does not answer, or a slow image pull, no longer blocks `diavlos-cli` commands on
   other sessions. Before, every command waited for it.
 - `exec_cmd()`, `run_cmd()`, and `start_job()` in a tmux session no longer run text that a user has

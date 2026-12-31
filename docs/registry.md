@@ -161,12 +161,12 @@ match await diavlos.session_status(handle_id):
         ...  # no such handle
 ```
 
-`get_session()` gives less detail, and it can release resources:
+`get_session()` gives less detail:
 
 | Status | Result of `get_session()` |
 | --- | --- |
 | `ACTIVE` | Rebuilds the session and returns it. |
-| `VANISHED` | Releases the remaining resources of the session, deletes its record, and returns `None`. |
+| `VANISHED` | Returns `None`, and keeps the record and the resources. See [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended). |
 | `INCOMPLETE` | Raises `SessionStateError`. See [Interrupted sessions](#interrupted-sessions). |
 | `UNUSABLE` | Returns `None`. |
 | `UNKNOWN` | Returns `None`. |
@@ -175,10 +175,9 @@ For a session on another host, `session_status()` and `get_session()` both raise
 
 ## Reconciliation
 
-`get_session()` looks only at the handle that you give it, so records whose runtime is gone
-accumulate unnoticed. `reconcile()` sweeps the whole registry. It probes the runtimes concurrently
-and releases the resources of each session whose runtime is gone or whose record cannot be read.
-Then it reports what it found:
+`get_session()` never releases a session, so records whose runtime is gone accumulate. `reconcile()`
+sweeps the whole registry. It probes the runtimes concurrently and releases the resources of each
+session whose runtime is gone or whose record cannot be read. Then it reports what it found:
 
 ```python
 report = await diavlos.reconcile()

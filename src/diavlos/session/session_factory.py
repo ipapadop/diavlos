@@ -14,6 +14,7 @@ from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session_type import SessionType, session_type_name
 from diavlos.transport import Transport
 
+from .ended_session import EndedSession
 from .session import Session
 
 _S = TypeVar("_S", bound=Session)
@@ -110,6 +111,27 @@ class SessionFactory:
         """
         session_class = await cls._get_session_class(record["type"])
         return await session_class.record_runtime_status(record["data"], transport)
+
+    @classmethod
+    async def ended_session(
+        cls, record: dict[str, Any], transport: Transport
+    ) -> EndedSession | None:
+        """Return what is left of a session whose runtime is gone.
+
+        Args:
+            record: The registry record.
+            transport: The transport reaching the session host.
+
+        Returns:
+            The ended session, or `None` if its backend leaves no jobs.
+
+        Raises:
+            ValueError: If the record's session type has no registered class.
+            SessionSetupError: If the record doesn't name a valid session root.
+        """
+        session_class = await cls._get_session_class(record["type"])
+        job_host = session_class.record_job_host(record["data"], transport)
+        return None if job_host is None else EndedSession(record["data"]["handle_id"], job_host)
 
     @classmethod
     async def cleanup(

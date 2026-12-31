@@ -241,8 +241,8 @@ async def test_release_only_the_record(host: FakeTmuxHost) -> None:
     diavlos = Diavlos(host, SessionFactory(), registry)
 
     assert await diavlos.get_session("mine") is None
+    assert registry.get_session("mine") is not None
 
-    _record(registry, "mine")
     await diavlos.reconcile()
 
     assert registry.get_session("mine") is None
