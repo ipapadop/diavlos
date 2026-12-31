@@ -769,6 +769,12 @@ See [Command line](cli.md).
 | `evals/triggers.json` | Requests that must load the skill, and requests that must not. |
 | `evals/__main__.py` | Runs the agents and reports the results. |
 
+### Release: `scripts/`
+
+| Path | Purpose |
+|---|---|
+| `prepare_release.py` | Changes the version everywhere, and closes the changelog section. See [Releasing](releasing.md). |
+
 ### GitHub files: `.github/`
 
 | Path | Purpose |

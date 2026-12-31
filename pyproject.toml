@@ -138,6 +138,7 @@ extend-select = ["I"]
 "src/diavlos/**/__init__.py" = ["PLC0415"]  # the Docker SDK is imported on first use
 "src/diavlos/manifest.py" = ["TRY004"]  # every schema error is a ValueError
 "src/diavlos/cli.py" = ["T201"]  # a command-line program prints
+"scripts/**" = ["INP001", "T201"]  # command-line programs
 "examples/**" = ["ARG002", "ARG003", "INP001", "S108", "T201"]  # scripts, and a custom backend
 # These run local programs, and hold the small programs that an agent runs.
 "{benchmarks,evals}/**" = ["E501", "ISC004", "PLR2004", "S311", "S603", "S607", "T201"]

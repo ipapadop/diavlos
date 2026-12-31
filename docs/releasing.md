@@ -3,16 +3,19 @@
 # Release a version
 
 These are the steps for an agent that prepares a release. What one release must wait for is in the
-issue for that release.
+issue for that release. If there is none, ask the maintainer which open issues block the release, and
+create one with the blockers, the results of the upgrade test, and the open questions.
+[#73](https://github.com/ipapadop/diavlos/issues/73) is an example.
 
 **The agent prepares, and the maintainer publishes.** An agent opens the pull request and writes a
-draft release. It does not merge, push a tag, publish the release, or yank a version. Publication
-starts the upload to PyPI, and a version there cannot be replaced.
+draft release. It does not merge, push a tag, publish the release, or yank a version, and it changes the
+release workflow only with approval. Publication starts the upload to PyPI, and a version there cannot
+be replaced.
 
 ## 1. Check that the release can start
 
 - All blockers in the issue for the release are closed, and their fixes are on `main`.
-- The linux and macos workflows pass on the last commit of `main`.
+- The linux and macos workflows pass on the last commit of `main`. Do not go on while they run.
 - No open pull request changes the shape of a registry record or a public name. If one does, ask
   whether to wait for it.
 
@@ -26,27 +29,27 @@ pull request.
 
 ## 3. Change the version
 
-Run `uv version X.Y.Z`, which changes `pyproject.toml` and `uv.lock`. Then change the rest by hand:
+```shell
+uv run python scripts/prepare_release.py X.Y.Z
+```
 
-| File | Change |
-|---|---|
-| `plugin.json`, `gemini-extension.json`, `.cursor-plugin/plugin.json`, `.kimi-plugin/plugin.json` | `version` |
-| `README.md` | The version under **Status** |
-| `SECURITY.md` | The version under **Supported versions** |
-| `CHANGELOG.md` | See [the changelog](#4-complete-the-changelog) |
-| `docs/agent-skill.md`, `skills/diavlos/SKILL.md` | What they say about the latest release, and how to install it |
+The script changes the version in `pyproject.toml`, `uv.lock`, the manifests for agents, `README.md`, and
+`SECURITY.md`. In `CHANGELOG.md` it closes `Unreleased` with the version and the date, and updates the
+links. It changes nothing if one of these files does not look as expected. If a new file has the
+version, add it to the script and to `tests/release/test_package_metadata.py`, not to this page.
 
-The tests fail if a version in this table differs from that of the package, except in the last row.
-Find the rest with `git grep -nF OLD_VERSION`. Keep a text that describes how the old version behaves,
-such as "Version 0.1.0 has this problem".
+Then read what `git grep -nF OLD_VERSION` finds. Update what is said about the latest release, for
+example in `docs/agent-skill.md` and `skills/diavlos/SKILL.md`. Keep a text that describes how the old
+version behaves, such as "Version 0.1.0 has this problem".
 
 ## 4. Complete the changelog
 
-- Rename `Unreleased` to `[X.Y.Z] - YYYY-MM-DD`, and put an empty `Unreleased` above it.
-- At the end of the file, add the link of the new version, and let `Unreleased` compare with its tag.
-- Compare the section with `git log vOLD..main`. Each change that a user notices has one entry. An entry
-  for something that was both added and fixed since the last release is not needed.
+- Compare the new section with `git log vOLD..HEAD` and with the diff, not with your memory of the work.
+  Each entry must match a change in the code, and each change that a user notices needs an entry.
+- The last release is the baseline. An entry for something that was both added and fixed since then is
+  not needed.
 - Name each security fix, and each step that an upgrade needs.
+- Do not change the section of a published version.
 
 ## 5. Test the release
 
@@ -60,7 +63,12 @@ such as "Version 0.1.0 has this problem".
 5. Install the new wheel in an empty environment, and run the [common
    path](../skills/diavlos/SKILL.md#the-common-path) of the skill with it.
 
-Report each check with its result. If you could not run one, say so.
+Report each check with its result and the commit that you tested. If you could not run one, say so. A
+later commit makes the results invalid, so run the checks again.
+
+Then say **ready** or **blocked**. A regression, a break without a step for the upgrade, a loss of data,
+or a package that does not install blocks the release. Give the evidence and what would unblock it. A
+large diff or a doubt without evidence does not block it.
 
 ## 6. Open the pull request
 
@@ -69,7 +77,8 @@ tests, and the steps for an upgrade. Then wait for the maintainer to merge it.
 
 ## 7. Write the draft release
 
-After the merge, use the merge commit as the target. The command creates no tag, because GitHub makes
+After the merge, check that the merge commit has the same files as the commit that you tested, and use it
+as the target. The command creates no tag, because GitHub makes
 the tag when the maintainer publishes:
 
 ```shell
@@ -91,5 +100,6 @@ again and uploads the files. Then:
 - Install the skill with one command from [Agent skill](agent-skill.md#install-it).
 - Close the issue for the release, if the maintainer agrees.
 
-If the workflow fails before the upload, report the cause. If a published version is broken, prepare a
-new patch version. Only the maintainer decides whether to yank one.
+If the workflow fails before the upload, report the cause. The maintainer can run its failed jobs again
+if the cause is outside this repository. Never move or delete a tag. If a published version is broken,
+prepare a new patch version. Only the maintainer decides whether to yank one.
