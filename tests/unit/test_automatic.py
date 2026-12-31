@@ -317,7 +317,9 @@ async def test_unreachable_host(host: _Host) -> None:
 
 @pytest.mark.parametrize("step", ["preflight", "runtime"])
 @pytest.mark.parametrize(
-    "cause", [TransportError("exited", exit_code=1), SessionSetupError("refused")], ids=repr
+    "cause",
+    [None, TransportError("exited", exit_code=1), SessionSetupError("refused")],
+    ids=repr,
 )
 async def test_next_tool(host: _Host, step: str, cause: Exception | None) -> None:
     host.failures = {"tmux": _failure(step, cause)}
@@ -326,6 +328,16 @@ async def test_next_tool(host: _Host, step: str, cause: Exception | None) -> Non
 
     assert session.session_type == "screen"
     assert host.tried == ["tmux", "screen"]
+
+
+@pytest.mark.parametrize("cause", [OSError("no socket"), ValueError("bad")], ids=repr)
+async def test_next_tool_after_a_preflight_with_any_cause(host: _Host, cause: Exception) -> None:
+    """Nothing was started yet, so what a runtime chains to its refusal doesn't matter."""
+    host.failures = {"tmux": _failure("preflight", cause)}
+
+    session = await host.auto()
+
+    assert session.session_type == "screen"
 
 
 def _nested(cause: Exception) -> Exception:

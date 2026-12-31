@@ -283,9 +283,14 @@ def _allows_next_tool(error: SessionSetupError, *, workspace_in_mount: bool) -> 
     if workspace_in_mount and error.failed_step == "runtime":
         return False
     cause = error.__cause__
-    # A runtime says with a `SessionSetupError` that the tool refused. A command that exits says it
-    # too. After any other error, such as a lost connection, the tool may still start the session.
-    if cause is not None and not isinstance(cause, (SessionSetupError, TransportError)):
+    # In the runtime step, the cause is what the runtime raised. A `SessionSetupError` says that the
+    # tool refused, and so does a command that exits. After any other error, such as a lost
+    # connection, the tool may still start the session.
+    if (
+        error.failed_step == "runtime"
+        and cause is not None
+        and not isinstance(cause, (SessionSetupError, TransportError))
+    ):
         return False
     while cause is not None:
         # The host did not answer, so what the attempt did there is not known.
