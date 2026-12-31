@@ -230,6 +230,8 @@ async def test_isolation_needs_an_image(host: _Host) -> None:
 @pytest.mark.parametrize(
     ("arguments", "error", "message"),
     [
+        ({"workspace": ""}, ValueError, "workspace"),
+        ({"workspace": "", **ISOLATED}, ValueError, "workspace"),
         ({"image": "debian"}, ValueError, "isolation"),
         ({"image": ""}, ValueError, "isolation"),
         ({"needs": {"nope"}}, ValueError, "nope"),

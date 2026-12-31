@@ -251,8 +251,8 @@ class Diavlos:
             SessionSetupError: If the workspace can't be entered, or the creation fails in a way
                 that another tool can't repair. Its `cleanup_error` holds any rollback failure.
             TransportError: If the command that checks the host fails.
-            ValueError: If `needs` has an unknown feature, `image` is given without
-                `Feature.ISOLATION`, or `session_root_parent` is invalid.
+            ValueError: If `workspace` is empty, `needs` has an unknown feature, `image` is given
+                without `Feature.ISOLATION`, or `session_root_parent` is invalid.
         """
         session_host = self.host if isinstance(host, EllipsisType) else host
         self._check_host(session_host)

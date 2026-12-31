@@ -80,9 +80,13 @@ def make_request(
     Raises:
         ForwardConfigurationError: If two forwards or two reverse forwards ask for the same port.
         MountConfigurationError: If the mounts or their configuration are invalid.
-        ValueError: If `needs` has an unknown feature, `image` is given without isolation, or
-            `session_root_parent` isn't a usable absolute path.
+        ValueError: If `workspace` is empty, `needs` has an unknown feature, `image` is given
+            without isolation, or `session_root_parent` isn't a usable absolute path.
     """
+    # Some shells enter the current directory for an empty path, and others refuse it.
+    if not workspace:
+        msg = "workspace must not be empty"
+        raise ValueError(msg)
     features = _features(needs)
     isolation = Feature.ISOLATION in features
     if image is not None and not isolation:
