@@ -10,6 +10,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `diavlos-cli` takes the name of a session, or the first characters of its handle, in place of the
+  handle. `list` shows the names. See [Names and short handles](docs/cli.md#names-and-short-handles).
+- `--max-lines` for `diavlos-cli exec`, `wait`, and `logs`, which limits how many lines they print. See
+  [Long output](docs/cli.md#long-output).
 - `FileSessionRegistry`, an optional registry that saves each change to a JSON file. Several processes
   can share the file. The registry stays in memory by default, and `on_change` is unchanged. See
   [Save to a file](docs/registry.md#save-to-a-file).
@@ -42,6 +46,8 @@ All notable changes to this project are documented in this file. The format is b
   [Container options](docs/cli.md#container-options).
 - `diavlos-cli push-manifest`, which copies the files that a JSON manifest lists. See
   [Copies from a manifest](docs/cli.md#copies-from-a-manifest).
+- A [quick reference for agents](docs/agent-quick-reference.md), a short text for the instructions
+  that an agent always loads.
 
 - `Diavlos.get_ended_session()`, which finds the jobs of a tmux or dtach session whose shell has ended.
   `diavlos-cli jobs`, `logs`, `wait`, `cancel`, and `remove-job` work on such a session too. See

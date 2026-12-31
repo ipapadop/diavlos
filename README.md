@@ -8,10 +8,10 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/diavlos)](https://pypi.org/project/diavlos/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)][license]
 
-**Agents:** to run your work in Diavlos sessions, read the [guide for agents][agent-guide]. To
-change the code of Diavlos, read [`AGENTS.md`][agents].
+**Agents:** to run your work in Diavlos sessions, start with the [quick reference][agent-quick-reference].
+To change the code of Diavlos, read [`AGENTS.md`][agents].
 
-**Status:** version 0.1.0, alpha. The API may change between minor versions while Diavlos is at 0.x.
+**Status:** version 0.1.0. The API may change between minor versions while Diavlos is at 0.x.
 
 Diavlos is a Python library for crash-safe sessions in Docker, tmux, screen, or dtach, on the local machine
 or on a remote host over SSH. A session continues to run after your program exits. Diavlos records
@@ -33,6 +33,28 @@ Use Diavlos to:
 - Find, rebuild, and clean up sessions from a saved registry.
 
 Diavlos is an asyncio library. Every call that reaches a host is a coroutine.
+
+## Why not plain ssh and tmux?
+
+You can do the same work with `ssh`, `tmux`, and `docker` alone. Diavlos adds what you would otherwise
+write around them:
+
+| Task | With `ssh`, `tmux`, or `docker` | With Diavlos |
+|---|---|---|
+| Get the result of a command in a shell that keeps its state | `tmux send-keys` returns before the command ends. You add markers, poll the screen, and parse it | `exec` waits, prints stdout and stderr separately, and exits with the status of the command |
+| Run a job that outlives your program | You save its output, process ID, and exit status yourself | A job keeps all three, and a later process can read them |
+| Continue after a crash | You remember which sessions, forwards, and mounts were yours | The registry has a record of each one, written before it is created |
+| Clean up | You end each process, forward, and mount yourself | `terminate` releases what the record lists, and reports what it could not release |
+| Change the host or the session type | You write other commands | The same calls work locally, over SSH, and in containers, with [some differences][sessions] |
+
+Use the plain tools if you need only one command whose shell does not have to stay, or a terminal that
+only you type in.
+
+**Tokens of an agent:** with the [quick reference][agent-quick-reference], the cost is about equal. In our
+tests, the median was between 5% lower and 10% higher than with the plain tools. This includes a larger
+task with forwards in both directions, three jobs, and a second agent that took over from the first.
+There, starting the work cost 28% more, but taking it over and cleaning up cost 18% less. An agent that
+has to look up commands in the longer guide uses more.
 
 ## How it works
 
@@ -176,14 +198,16 @@ feature, such as jobs, the registry, file copies, forwards, and mounts.
 
 ### Use Diavlos from an agent
 
-The [guide for agents][agent-guide] tells a coding agent how to run its work in sessions. To let an
-agent use Diavlos, refer it to that page. `diavlos-cli --help` prints its address too.
+Copy the [quick reference for agents][agent-quick-reference] into the instructions that the agent
+always loads. The agent opens the longer [guide for agents][agent-guide] only when it needs more, for
+example to recover from an error. `diavlos-cli --help` prints the address of the guide.
 
 ## Documentation
 
 | Page | Content |
 |---|---|
-| [Guide for agents][agent-guide] | How an agent runs commands and long jobs in sessions |
+| [Quick reference for agents][agent-quick-reference] | A short text for the instructions of an agent |
+| [Guide for agents][agent-guide] | Errors, recovery, and session types, for an agent that needs more |
 | [Requirements][requirements] | Platforms, programs for each feature, and tested versions |
 | [Sessions][sessions] | Session types, commands, output, file copies, and termination |
 | [Transports][transports] | Local and SSH transports, shared connections, and SSH configuration |
@@ -221,6 +245,7 @@ Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][licen
 <!-- Full addresses, because PyPI shows this page without the repository. -->
 
 [agent-guide]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-guide.md
+[agent-quick-reference]: https://github.com/ipapadop/diavlos/blob/main/docs/agent-quick-reference.md
 [agents]: https://github.com/ipapadop/diavlos/blob/main/AGENTS.md
 [architecture]: https://github.com/ipapadop/diavlos/blob/main/docs/architecture.md
 [changelog]: https://github.com/ipapadop/diavlos/blob/main/CHANGELOG.md
