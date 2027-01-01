@@ -958,7 +958,7 @@ async def test_ssh_transport_records_host(monkeypatch: pytest.MonkeyPatch) -> No
         await diavlos.create_session(SessionType.TMUX, session_name="s", workspace="/w", host=None)
 
 
-@pytest.mark.parametrize("session_class", [DockerSession, TmuxSession, DtachSession])
+@pytest.mark.parametrize("session_class", [DockerSession, TmuxSession, ScreenSession, DtachSession])
 def test_create_session_overloads(session_class: type[Session]) -> None:
     """Each overload must take exactly what `create()` of its session class takes."""
     signatures = [inspect.signature(overload) for overload in get_overloads(Diavlos.create_session)]

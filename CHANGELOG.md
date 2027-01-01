@@ -130,7 +130,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - A tmux session whose name has letters outside ASCII no longer counts as `vanished` on a host without
   a UTF-8 locale. Before, `reconcile()` then deleted its record and its files, and tmux kept it.
+- `interactive_shell()` and `diavlos-cli attach` can attach to a screen session. Before, they failed
+  with "not found".
 - A screen session with an apostrophe in its name can be ended.
+- Type checkers know the arguments and the result of `create_session()` for a screen session.
 - Commands that are sent at the same time to one screen session no longer mix, which could run a
   broken line or lose a result. Long `run_cmd()` texts from different processes still can. See
   [screen](docs/sessions.md#screen).

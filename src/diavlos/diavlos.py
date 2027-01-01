@@ -19,7 +19,14 @@ from .mount import MountSpec, SSHFSConfig
 from .registry import SessionRecordState, SessionRegistry
 from .registry.schema import validate_handle_id
 from .runtime import Runtime, RuntimeStatus
-from .session import DtachSession, EndedSession, Session, SessionFactory, TmuxSession
+from .session import (
+    DtachSession,
+    EndedSession,
+    ScreenSession,
+    Session,
+    SessionFactory,
+    TmuxSession,
+)
 from .session_type import SessionType
 from .tool_check import check_host
 from .tools import Feature, ToolStatus
@@ -154,6 +161,21 @@ class Diavlos:
         session_root_parent: str | None = ...,
         user_data: object = ...,
     ) -> TmuxSession: ...
+
+    @overload
+    async def create_session(
+        self,
+        session_type: Literal[SessionType.SCREEN, "screen"],
+        *,
+        session_name: str,
+        workspace: str,
+        host: str | None = ...,
+        mounts: Sequence[MountSpec] = ...,
+        mount_config: SSHFSConfig | None = ...,
+        forwards: Sequence[ForwardSpec] = ...,
+        reverse_forwards: Sequence[ReverseForwardSpec] = ...,
+        user_data: object = ...,
+    ) -> ScreenSession: ...
 
     @overload
     async def create_session(

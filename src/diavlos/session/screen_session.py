@@ -16,7 +16,6 @@ from diavlos.mount import MountSpec, SSHFSConfig
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenRuntime,
-    screen_command,
     stuff_chunks,
 )
 from diavlos.session.lifecycle import create_session
@@ -194,14 +193,10 @@ class ScreenSession(NamedSession):
         logger.debug("Attaching to session %r", self.handle_id)
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
+        # Not `exec SCREENDIR=...`, which takes the assignment for the name of the program.
         await self.transport.interactive(
-            "exec "
-            + screen_command(
-                screen_dir,
-                self.session_name,
-                "-r",
-                executable=runtime.executable,
-            )
+            f"export SCREENDIR={shlex.quote(screen_dir)}; "
+            f"exec {shlex.quote(runtime.executable)} -S {shlex.quote(self.session_name)} -r"
         )
 
     async def _send_line(self, line: str) -> None:

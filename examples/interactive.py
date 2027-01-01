@@ -5,7 +5,7 @@ Only the arguments of `create_session()` depend on the session type, and only th
 on the host. The other calls are the same for each combination.
 
 This example needs a terminal. Leave its shell to continue: press `Ctrl-b` and then `d` in tmux,
-press `Ctrl-\` in dtach, or run `exit` in Docker.
+`Ctrl-a` and then `d` in screen, or `Ctrl-\` in dtach. In Docker, run `exit`.
 
 For Docker on another host, the Docker SDK needs `paramiko`. Install it with the `docker-ssh` extra,
 or run `uv sync` in a checkout of this repository.
@@ -35,7 +35,7 @@ async def create_session(diavlos: Diavlos, args: argparse.Namespace) -> Session:
     match stype:
         case SessionType.DOCKER:
             return await diavlos.create_session(stype, image=args.image)
-        case SessionType.TMUX:
+        case SessionType.TMUX | SessionType.SCREEN:
             return await diavlos.create_session(
                 stype, session_name=args.session, workspace=args.workspace
             )
@@ -47,15 +47,20 @@ async def main() -> None:
     """Create a session, open its shell, and find the session again."""
     parser = argparse.ArgumentParser(description="Open a shell in a Diavlos session.")
     parser.add_argument(
-        "--type", choices=["docker", "tmux", "dtach"], default="tmux", help="Session type"
+        "--type",
+        choices=["docker", "tmux", "screen", "dtach"],
+        default="tmux",
+        help="Session type",
     )
     parser.add_argument("--host", help="SSH host string (e.g., user@host); default: this machine")
     parser.add_argument("--image", default="python:3.13", help="Docker image")
-    parser.add_argument("--session", default="diavlos-interactive", help="Name of the tmux session")
+    parser.add_argument(
+        "--session", default="diavlos-interactive", help="Name of the tmux or screen session"
+    )
     parser.add_argument(
         "--workspace",
         default="/tmp",
-        help="Absolute path of a directory on the session host, for tmux and dtach",
+        help="Absolute path of a directory on the session host, for tmux, screen, and dtach",
     )
     args = parser.parse_args()
 
