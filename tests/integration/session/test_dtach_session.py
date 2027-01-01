@@ -426,11 +426,20 @@ async def test_no_signal_without_the_subshell(
             DtachStartCommand, "render", lambda self: render(dataclasses.replace(self, ended=None))
         )
         session = await _create(request, transport, isolated_registry, workspace)
-    program = "import time; print('up', flush=True); time.sleep(4)"
-    running = asyncio.create_task(session.exec_cmd(f'python3 -c "{program}"; echo $?'))
-    await asyncio.sleep(1.5)
+    started, release = Path(workspace, "started"), Path(workspace, "release")
+    # Busy until the test has seen the interrupt fail, however slow the host is.
+    program = (
+        "import pathlib, time; print('up', flush=True); pathlib.Path('started').touch()\n"
+        "while not pathlib.Path('release').exists(): time.sleep(0.05)"
+    )
+    command = f"cd {shlex.quote(str(workspace))} && python3 -c {shlex.quote(program)}; echo $?"
+    running = asyncio.create_task(session.exec_cmd(command))
+    try:
+        await waiting.wait_until(started.exists, description="the start of the program", timeout=20)
 
-    with pytest.raises(SessionTimeoutError, match="still busy"):
-        await session.interrupt(timeout=1)
+        with pytest.raises(SessionTimeoutError, match="still busy"):
+            await session.interrupt(timeout=1)
+    finally:
+        release.touch()
 
     assert (await running).stdout == "up\n0\n"
