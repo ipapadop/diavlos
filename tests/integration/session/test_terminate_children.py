@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What becomes of the processes a tmux or dtach session started, once it is terminated."""
+"""What becomes of the processes a tmux, dtach, or screen session started, once it is terminated."""
 
 import contextlib
 import shlex
@@ -35,7 +35,11 @@ BACKENDS = [
         marks=[getattr(pytest.mark, "local" if place == "local" else "ssh"), mark],
         id=f"{kind.value}-{place}",
     )
-    for kind, mark in ((SessionType.TMUX, pytest.mark.tmux), (SessionType.DTACH, pytest.mark.dtach))
+    for kind, mark in (
+        (SessionType.TMUX, pytest.mark.tmux),
+        (SessionType.DTACH, pytest.mark.dtach),
+        (SessionType.SCREEN, pytest.mark.screen),
+    )
     for place in ("local", "ssh")
 ]
 
@@ -80,7 +84,8 @@ async def _start(
     exact: bool = True,
 ) -> tuple[Session, _Child]:
     host = transport.host if isinstance(transport, SSHTransport) else None
-    name = {"session_name": f"diavlos-{uuid.uuid4().hex}"} if kind is SessionType.TMUX else {}
+    named = kind in {SessionType.TMUX, SessionType.SCREEN}
+    name = {"session_name": f"diavlos-{uuid.uuid4().hex[:8]}"} if named else {}
     session = await SessionFactory().create(
         kind, transport, registry, host=host, workspace="/tmp", **name
     )

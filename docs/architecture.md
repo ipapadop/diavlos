@@ -307,6 +307,17 @@ apply:
   more lines: macOS closes the terminal with the leader of its session, and a release could then no
   longer find the job.
 
+- **screen**: A screen session has a `SCREENDIR` of its own in `<session root>/screen`, so no command
+  can reach another session. The configuration file of a user can open more windows, also before the
+  one of Diavlos. The shell that Diavlos starts therefore first writes its process ID and the number
+  of its window to the file `shell` in that directory. Commands and output use only that window.
+
+  The screen process can outlive the shell: another window keeps it, and a process that holds the
+  terminal keeps the window for about 10 seconds. `probe()` therefore reports the session as gone if
+  the recorded shell is no longer a child of the screen process. A missing file proves nothing, so the
+  session then counts as running. `needs_kill()` ignores the shell, so that a release still ends the
+  screen process and its other windows.
+
 ### Command results in tmux and dtach
 
 A tmux or dtach shell takes a line of text and reports nothing back. The spool in the session root

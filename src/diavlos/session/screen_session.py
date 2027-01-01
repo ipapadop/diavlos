@@ -17,6 +17,8 @@ from diavlos.runtime.screen import (
     ScreenRuntime,
     chunk_stuff,
     escape_stuff,
+    own_window_command,
+    read_shell_command,
     screen_command,
 )
 from diavlos.session.lifecycle import create_session
@@ -28,6 +30,9 @@ from .session_factory import register_session
 from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
+
+_NO_SHELL = "__DIAVLOS_NO_SHELL__"
+"""What the host prints if the shell of the session has ended."""
 
 
 class ScreenSessionData(SessionResourceData, total=True):
@@ -251,18 +256,19 @@ class ScreenSession(SpooledSession):
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
         capture_file = f"{screen_dir}/hardcopy"
-        hardcopy = screen_command(
+        hardcopy = own_window_command(
             screen_dir,
             self.session_name,
-            "-p",
-            "0",
             "-X",
             "hardcopy",
             "-h",
             capture_file,
             executable=runtime.executable,
         )
-        command = f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
+        command = (
+            f"{read_shell_command(screen_dir)}; "
+            f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
+        )
         try:
             return await self.transport.run(command)
         except Exception as exc:
@@ -288,10 +294,15 @@ class ScreenSession(SpooledSession):
         r"""Type one line into the screen session's shell and press Enter.
 
         Screen `stuff` expands `$`, `^`, and `\\`, so those characters are escaped. Long lines are
-        split into chunks because screen drops oversized `stuff` payloads silently.
+        split into chunks because screen drops oversized `stuff` payloads silently. screen also
+        reports success for a window that is gone or has no shell, so the shell is checked first.
 
         Args:
             line: The shell line to send.
+
+        Raises:
+            SessionExecutionError: If the shell of the session has ended.
+            TransportError: If screen fails.
         """
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
@@ -300,16 +311,14 @@ class ScreenSession(SpooledSession):
         # with the last one.
         chunks = [escape_stuff(chunk) for chunk in chunk_stuff(line)] or [""]
         chunks[-1] += "\r"
-        for chunk in chunks:
-            await self.transport.run(
-                screen_command(
-                    screen_dir,
-                    self.session_name,
-                    "-p",
-                    "0",
-                    "-X",
-                    "stuff",
-                    chunk,
-                    executable=runtime.executable,
-                )
+        typed = " && ".join(
+            own_window_command(
+                screen_dir, self.session_name, "-X", "stuff", chunk, executable=runtime.executable
             )
+            for chunk in chunks
+        )
+        ended = runtime.if_ended_command(screen_dir, f"printf {_NO_SHELL}; exit 0")
+        output = await self.transport.run(f"{ended}; {typed}")
+        if output.strip() == _NO_SHELL:
+            msg = "Session ended before it took a line: its shell is gone"
+            raise SessionExecutionError(msg)

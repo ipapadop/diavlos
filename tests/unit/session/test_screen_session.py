@@ -13,9 +13,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from diavlos import Diavlos, LocalTransport, ScreenSession, SessionFactory, SessionSetupError
+from diavlos import (
+    Diavlos,
+    LocalTransport,
+    ScreenSession,
+    SessionFactory,
+    SessionSetupError,
+    SessionStatus,
+)
 from diavlos.command import Command
-from diavlos.exceptions import SessionCleanupError, TransportError
+from diavlos.exceptions import SessionCleanupError, SessionExecutionError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenConnection,
@@ -91,16 +98,18 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
     mock_transport: MagicMock, screen_session: ScreenSession
 ) -> None:
     """run_cmd targets the private SCREENDIR and escapes/splits the payload."""
+    mock_transport.run.return_value = ""
     long_command = "echo " + ("$HOME^" * 60)  # > 200 chars once escaped
     result = await screen_session.run_cmd(long_command)
 
     assert result == "Command sent to screen session: test-session"
-    calls = [call.args[0] for call in mock_transport.run.call_args_list]
+    [command] = [call.args[0] for call in mock_transport.run.call_args_list]
+    calls = command[command.index("SCREENDIR=") :].split(" && ")
     # One screen call for each chunk: `-X` takes everything after it as one command, so two `stuff`
     # payloads in one call type nothing while screen still exits 0.
     assert len(calls) >= 2
     for command in calls:
-        assert "SCREENDIR=" in command
+        assert command.startswith("SCREENDIR=")
         assert "/tmp/diavlos-session-test-handle/screen" in command
         assert "-S 'test-session'" in command or "-S test-session" in command
         assert command.count("-X") == 1
@@ -267,6 +276,37 @@ async def test_quit_of_a_stopped_session(
 
     assert not _screen_runs(name)
     assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@needs_screen
+async def test_session_lives_as_long_as_its_shell(
+    tmp_path: Path, short_session_root_parent: Path
+) -> None:
+    """Only a recorded shell that screen no longer runs shows that the session has ended."""
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    try:
+        [recorded] = short_session_root_parent.glob("*/screen/shell")
+        assert (await session.exec_cmd("echo $$ $WINDOW", timeout=30)).stdout == (
+            recorded.read_text()
+        )
+
+        recorded.unlink()
+        assert await diavlos.session_status(session.handle_id) is SessionStatus.ACTIVE
+        assert (await session.exec_cmd("echo hi", timeout=30)).stdout == "hi\n"
+
+        # A process that runs, but isn't a child of screen.
+        recorded.write_text(f"{os.getpid()} 0\n")
+        assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+        with pytest.raises(SessionExecutionError, match="Session ended before it took"):
+            await session.run_cmd("true")
+        assert _screen_runs(name)
+    finally:
+        await diavlos.terminate_session(session.handle_id)
+
+    assert not _screen_runs(name)
+    assert list(short_session_root_parent.iterdir()) == []
 
 
 @pytest.mark.skipif(shutil.which("timeout") is None, reason="timeout missing")

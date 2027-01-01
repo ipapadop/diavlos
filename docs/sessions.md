@@ -84,6 +84,10 @@ Screen matches `-S` names by prefix. To ensure commands act only on the session 
 owns, Diavlos runs each screen session in its own private `SCREENDIR` under
 `<session root>/screen`. The directory is created with mode 0700 and removed on termination.
 
+Your `.screenrc` can open more windows. Diavlos uses only the window that it opened itself, and the
+session has ended when the shell in that window has. `terminate()` and `reconcile()` then also end
+your other windows.
+
 `stuff` expands `$`, `^`, and `\`, so Diavlos escapes those characters before sending text. Long
 lines are split into chunks because screen drops oversized `stuff` payloads silently.
 

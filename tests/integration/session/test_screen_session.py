@@ -8,8 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from diavlos import Diavlos, Session, SessionFactory, SessionRegistry, SessionType
-from diavlos.exceptions import SessionSetupError
+from diavlos import (
+    Diavlos,
+    Session,
+    SessionFactory,
+    SessionRegistry,
+    SessionStatus,
+    SessionType,
+)
+from diavlos.exceptions import SessionExecutionError, SessionSetupError
 from diavlos.session_root import session_root_path
 from diavlos.transport import SSHTransport, Transport
 from tests import waiting
@@ -94,6 +101,41 @@ async def test_terminate_ends_the_jobs(
     await session.terminate()
 
     assert [await running(pattern) for pattern in patterns] == [False, False]
+
+
+@pytest.mark.local
+async def test_windows_of_the_user(
+    local_screen_transport: Transport,
+    request: pytest.FixtureRequest,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Diavlos keeps to its own window, and the session ends with the shell in it."""
+    child = f"sleep 9{uuid.uuid4().int % 10**8:08d}"
+    config = tmp_path / "screenrc"
+    config.write_text(f"screen -t mine {child}\n")
+    monkeypatch.setenv("SCREENRC", str(config))
+    diavlos = _diavlos(local_screen_transport, isolated_registry)
+    session = await _create(request, diavlos, str(tmp_path))
+    runs = f"pgrep -f -- '^[s]{child[1:]}' || true"
+
+    # The configuration opens its window first, so that one has the number 0.
+    assert (await session.exec_cmd("echo $WINDOW", timeout=20)).stdout == "1\n"
+    await session.run_cmd("echo of-this-window")
+
+    async def shown() -> bool:
+        return "\nof-this-window" in await session.capture_output()
+
+    await waiting.wait_until(shown, description="the output")
+    with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
+        await session.exec_cmd("exit", timeout=30)
+    assert await local_screen_transport.run(runs)
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+    assert (await diavlos.reconcile()).released == [session.handle_id]
+
+    assert await local_screen_transport.run(runs) == ""
+    assert not Path(session_root_path(session.handle_id)).exists()
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
