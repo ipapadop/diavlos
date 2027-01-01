@@ -152,6 +152,18 @@ def test_output_end(limit: int | None, expected: str) -> None:
     assert (end.size, end.text()) == (7, expected)
 
 
+def test_partial_text_while_the_buffer_shrinks() -> None:
+    """After a timeout, the thread of a Docker command still changes the buffer."""
+
+    class Shrinking(bytearray):
+        def __len__(self) -> int:
+            size = super().__len__()
+            del self[: size - 4]
+            return size
+
+    assert partial_text(Shrinking(b"x" * 100 + b"last"), 4) == "last"
+
+
 def test_output_end_drops_the_rest() -> None:
     """A long output must not stay in memory."""
     end = OutputEnd(10)

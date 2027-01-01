@@ -35,7 +35,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from diavlos.command import CommandResult, partial_limit, partial_text
+from diavlos.command import CommandResult, end_text, limited_result, partial_limit
 from diavlos.concurrency import settled, within
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, TransportError
 from diavlos.private_directory import private_directory_command
@@ -77,6 +77,9 @@ _LONGEST_POLL_SECONDS = 1.0
 _NOT_STARTED = frozenset({errno.ENOENT, errno.EACCES, errno.E2BIG})
 """Errors that prove that a local program, such as ssh, never started, so it sent nothing."""
 
+_READ_IN_FULL = "."
+"""What follows the end of an output that was read without an error."""
+
 _RECONNECT_SECONDS = 60.0
 """How long a wait goes on while the session host can't be reached.
 
@@ -89,8 +92,13 @@ _KEEP_READ_MINUTES = 10
 _LARGE_RESULT = 64 * 1024
 """Bytes of output from which a result is removed at once, in a call of its own.
 
-Many large results could fill the file system. The call takes little time next to the output.
+Many large results could fill the file system. The call takes little time next to the output, unless
+the caller limited it.
 """
+
+_LARGEST_LIMIT = 2**31 - 1
+"""Most bytes that one read of the end of an output asks for. Some hosts have a `tail` that refuses
+more."""
 
 
 def call_limit(deadline: float | None) -> float | None:
@@ -280,6 +288,8 @@ async def run_spooled(
 
     # Started before the guard, because waiting to enter it counts against the timeout.
     deadline = None if timeout is None else time.monotonic() + timeout
+    if max_output_bytes is not None:
+        max_output_bytes = min(max_output_bytes, _LARGEST_LIMIT)
     line = _wrapper_line(paths)
     setup = _write_script_command(paths, command, scope, token)
     hand_over = line_command(line)
@@ -325,8 +335,7 @@ async def run_spooled(
             raise
         raise _connection_lost(paths, command, exc) from exc
     except TimeoutError:
-        limit = partial_limit(max_output_bytes)
-        stdout, stderr = await _partial_output(transport, paths, sentinel, limit)
+        stdout, stderr = await _partial_output(transport, paths, sentinel, max_output_bytes)
         msg = f"Command did not finish within {timeout} seconds: {command}"
         raise SessionTimeoutError(msg, stdout=stdout, stderr=stderr) from None
 
@@ -351,7 +360,7 @@ def _connection_lost(paths: SpoolPaths, command: str, failure: TransportError) -
 
 
 async def _partial_output(
-    transport: Transport, paths: SpoolPaths, sentinel: str, limit: int
+    transport: Transport, paths: SpoolPaths, sentinel: str, max_output_bytes: int | None
 ) -> tuple[str, str]:
     """Return the end of what a command without a result has written.
 
@@ -359,26 +368,23 @@ async def _partial_output(
         transport: The transport reaching the destination host.
         paths: The spool files of the command.
         sentinel: The per-command marker separating the two streams.
-        limit: The most bytes of each stream to return.
+        max_output_bytes: The most bytes of each stream that the caller wants, or `None`.
 
     Returns:
         The standard output and the standard error; empty if they can't be read, so that the
         caller still raises its own error.
     """
+    limit = partial_limit(max_output_bytes)
     read = (
-        f"tail -c {limit} -- {shlex.quote(paths.stdout)} | base64 && "
-        f"printf '%s' {shlex.quote(sentinel)} && "
-        f"tail -c {limit} -- {shlex.quote(paths.stderr)} | base64"
+        f"{_read_command(paths.stdout, limit)} && printf '%s' {shlex.quote(sentinel)} && "
+        f"{_read_command(paths.stderr, limit)}"
     )
     try:
         output = await within(transport.run(read), MINIMUM_CALL_SECONDS)
         stdout, found, stderr = output.partition(sentinel)
         if not found:
             return "", ""
-        return (
-            partial_text(base64.b64decode(stdout), limit),
-            partial_text(base64.b64decode(stderr), limit),
-        )
+        return _decoded(stdout, limit)[0], _decoded(stderr, limit)[0]
     except (TimeoutError, TransportError, ValueError):
         return "", ""
 
@@ -575,9 +581,8 @@ class _ResultWait:
                 "Session ended before reporting the outcome of the command; whether "
                 f"it completed is unknown: {self._command}"
             )
-            limit = partial_limit(self._max_output_bytes)
             stdout, stderr = await _partial_output(
-                self._transport, self._paths, self._sentinel, limit
+                self._transport, self._paths, self._sentinel, self._max_output_bytes
             )
             raise SessionExecutionError(msg, stdout=stdout, stderr=stderr)
         if gone:
@@ -870,19 +875,16 @@ async def _collect(
     except ValueError as exc:
         msg = f"Session recorded an unreadable exit code {raw_exit_code!r}"
         raise SessionExecutionError(msg) from exc
-    if max_output_bytes is None:
-        return CommandResult(command, exit_code, _decoded(stdout), _decoded(stderr))
-    (stdout_size, stdout), (stderr_size, stderr) = (
-        _decoded_end(output, max_output_bytes) for output in (stdout, stderr)
+    (stdout, stdout_size), (stderr, stderr_size) = (
+        _decoded(output, max_output_bytes) for output in (stdout, stderr)
     )
-    return CommandResult(
+    return limited_result(
         command,
         exit_code,
         stdout,
         stderr,
-        stdout_size=stdout_size,
-        stderr_size=stderr_size,
-        truncated=max(stdout_size, stderr_size) > max_output_bytes,
+        sizes=(stdout_size, stderr_size),
+        limit=max_output_bytes,
     )
 
 
@@ -894,7 +896,11 @@ def _size_on_host(result: CommandResult) -> int:
 
 
 def _read_command(path: str, limit: int | None) -> str:
-    """Render printing an output file as base64, or its size and its end if there is a limit.
+    """Render printing an output file as base64, or its end and its size if there is a limit.
+
+    The size comes last, because something that the command left behind can still write. A size
+    within the limit then proves that nothing was cut. The mark after the end shows that it was read
+    in full, which the status of a pipeline doesn't.
 
     Args:
         path: The file.
@@ -904,9 +910,9 @@ def _read_command(path: str, limit: int | None) -> str:
         The shell command, which fails if the file can't be read.
     """
     file = shlex.quote(path)
-    return (
-        f"base64 <{file}" if limit is None else f"wc -c <{file} && tail -c {limit} <{file} | base64"
-    )
+    if limit is None:
+        return f"base64 <{file}"
+    return f"{{ tail -c {limit} <{file} && printf {_READ_IN_FULL}; }} | base64 && wc -c <{file}"
 
 
 async def _remove_spool(transport: Transport, paths: SpoolPaths) -> None:
@@ -949,14 +955,26 @@ def _sweep_command(paths: SpoolPaths) -> str:
     )
 
 
-def _decoded(output: str) -> str:
-    """Return the text that a command printed, from its base64 form."""
-    return base64.b64decode(output).decode(errors="replace")
+def _decoded(output: str, limit: int | None) -> tuple[str, int]:
+    """Return the text and the size of an output file, from what `_read_command()` printed.
 
+    Args:
+        output: What the command printed.
+        limit: The limit that the command was rendered with.
 
-def _decoded_end(output: str, limit: int) -> tuple[int, str]:
-    """Return the size of an output file and the text of its end, from `_read_command()`."""
-    size, _, end = output.strip().partition("\n")
-    data = base64.b64decode(end)
-    cut = int(size) > limit
-    return int(size), partial_text(data, limit) if cut else data.decode(errors="replace")
+    Returns:
+        The text within the limit, and the number of bytes in the file.
+
+    Raises:
+        TransportError: If the end of the file wasn't read in full.
+    """
+    if limit is None:
+        data = base64.b64decode(output)
+        return data.decode(errors="replace"), len(data)
+    encoded, _, size = output.rstrip().rpartition("\n")
+    data = base64.b64decode(encoded)
+    if not data.endswith(_READ_IN_FULL.encode()):
+        # Not a failure of the connection, so another attempt wouldn't help.
+        msg = "The end of the output of the command could not be read"
+        raise TransportError(msg, exit_code=1)
+    return end_text(data[: -len(_READ_IN_FULL)], int(size), limit), int(size)

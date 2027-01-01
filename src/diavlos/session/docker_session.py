@@ -18,6 +18,7 @@ from diavlos.automatic_request import AutomaticRequest
 from diavlos.command import (
     CommandResult,
     OutputEnd,
+    limited_result,
     partial_limit,
     partial_text,
     validate_command_scope,
@@ -482,16 +483,13 @@ class DockerSession(Session):
                 stdout=partial_text(stdout.data, limit),
                 stderr=partial_text(stderr.data, limit),
             ) from None
-        if max_output_bytes is None:
-            return CommandResult(command, exit_code, stdout.text(), stderr.text())
-        return CommandResult(
+        return limited_result(
             command,
             exit_code,
             stdout.text(),
             stderr.text(),
-            stdout_size=stdout.size,
-            stderr_size=stderr.size,
-            truncated=max(stdout.size, stderr.size) > max_output_bytes,
+            sizes=(stdout.size, stderr.size),
+            limit=max_output_bytes,
         )
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:

@@ -115,10 +115,27 @@ def partial_text(output: bytes | bytearray, limit: int = PARTIAL_OUTPUT_BYTES) -
     Returns:
         The text. Other bytes that aren't UTF-8 are replaced.
     """
-    if len(output) >= limit:
-        output = output[len(output) - limit :]
-        output = output[skip_cut_character(output) :]
-    return output.decode(errors="replace")
+    # One step, because after a timeout a thread can still change the buffer.
+    end = output[-limit:] if limit else b""
+    if len(end) == limit:
+        end = end[skip_cut_character(end) :]
+    return end.decode(errors="replace")
+
+
+def end_text(output: bytes | bytearray, size: int, limit: int | None) -> str:
+    """Return the text of an output within a limit.
+
+    Args:
+        output: The output, or at least its last `limit` bytes.
+        size: The number of bytes of the whole output.
+        limit: The most bytes to return, or `None` for all.
+
+    Returns:
+        The text; see `partial_text()` if the limit cuts it.
+    """
+    if limit is None or size <= limit:
+        return output.decode(errors="replace")
+    return partial_text(output, limit)
 
 
 class OutputEnd:
@@ -152,10 +169,8 @@ class OutputEnd:
             del self.data[: len(self.data) - self._limit]
 
     def text(self) -> str:
-        """Return the text within the limit; see `partial_text()`."""
-        if self._limit is None or self.size <= self._limit:
-            return self.data.decode(errors="replace")
-        return partial_text(self.data, self._limit)
+        """Return the text within the limit; see `end_text()`."""
+        return end_text(self.data, self.size, self._limit)
 
 
 class Command(ABC):
@@ -217,3 +232,30 @@ class CommandResult:
             msg = f"Command failed with exit code {self.exit_code}: {detail}"
             raise SessionExecutionError(msg, exit_code=self.exit_code)
         return self
+
+
+def limited_result(
+    command: str,
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+    *,
+    sizes: tuple[int, int],
+    limit: int | None,
+) -> CommandResult:
+    """Return the result of a command whose output the caller may have limited.
+
+    Args:
+        command: The command that was run.
+        exit_code: The exit status the command returned.
+        stdout: The standard output within the limit.
+        stderr: The standard error within the limit.
+        sizes: The numbers of bytes of the whole standard output and standard error.
+        limit: The most bytes of each, or `None` if the caller set no limit.
+
+    Returns:
+        The result, which has the sizes only if there is a limit.
+    """
+    if limit is None:
+        return CommandResult(command, exit_code, stdout, stderr)
+    return CommandResult(command, exit_code, stdout, stderr, *sizes, max(sizes) > limit)

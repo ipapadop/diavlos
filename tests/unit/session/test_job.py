@@ -163,6 +163,27 @@ async def test_wait_reads_only_the_end(host: LocalJobHost) -> None:
     assert len(host.commands) == 2
 
 
+async def test_wait_ignores_later_output(
+    host: LocalJobHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that the job left behind can write after the job has ended."""
+    job = await _start(host, "printf before")
+    await wait_for_status(job, JobStatus.FINISHED)
+    probe = job._probe
+
+    async def write_after() -> object:
+        found = await probe()
+        with Path(job.paths.stdout).open("a") as output:
+            output.write(" and after" * 100)
+        return found
+
+    monkeypatch.setattr(job, "_probe", write_after)
+
+    result = await job.wait(max_output_bytes=4)
+
+    assert (result.stdout, result.stdout_size) == ("fore", len("before"))
+
+
 async def test_stream_from_the_end(host: LocalJobHost, tmp_path: Path) -> None:
     go = tmp_path / "go"
     command = f"echo first; echo last; while [ ! -e {go} ]; do sleep 0.02; done; echo later"

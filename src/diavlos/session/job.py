@@ -13,7 +13,12 @@ from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Literal
 
-from diavlos.command import CommandResult, skip_cut_character, validate_output_limit
+from diavlos.command import (
+    CommandResult,
+    limited_result,
+    skip_cut_character,
+    validate_output_limit,
+)
 from diavlos.concurrency import map_bounded, settled, within
 from diavlos.exceptions import (
     SessionExecutionError,
@@ -215,18 +220,16 @@ class Job:
             TransportError: If the session host can't be reached.
         """
         validate_output_limit(tail_bytes, "tail_bytes")
-        readers: list[_Reader] | None = None
+        probe = await self._probe()
+        readers = self._readers(probe.sizes, tail_bytes)
         interval = _MIN_POLL_SECONDS
         while True:
-            probe = await self._probe()
-            if readers is None:
-                readers = self._readers(probe.sizes, tail_bytes)
             last = probe.ended or not follow
             wrote = False
             for reader in readers:
                 while reader.offset < probe.sizes[reader.name]:
                     wrote = True
-                    if text := reader.decode(await self._read(reader)):
+                    if text := reader.decode(await self._read(reader, probe.sizes[reader.name])):
                         yield JobOutput(reader.name, text)
                 if last and (text := reader.finish()):
                     yield JobOutput(reader.name, text)
@@ -234,6 +237,7 @@ class Job:
                 return
             interval = _MIN_POLL_SECONDS if wrote else min(interval * 2, _MAX_POLL_SECONDS)
             await asyncio.sleep(interval)
+            probe = await self._probe()
 
     async def wait(
         self, timeout: float | None = None, *, max_output_bytes: int | None = None
@@ -288,21 +292,18 @@ class Job:
 
         async def read_all(reader: _Reader) -> str:
             parts: list[str] = []
-            while reader.offset < sizes[reader.name]:
-                parts.append(reader.decode(await self._read(reader)))
+            while reader.offset < (end := sizes[reader.name]):
+                parts.append(reader.decode(await self._read(reader, end)))
             return "".join([*parts, reader.finish()])
 
         stdout, stderr = await map_bounded(2, read_all, self._readers(sizes, max_output_bytes))
-        if max_output_bytes is None:
-            return CommandResult(self.command, exit_code, stdout, stderr)
-        return CommandResult(
+        return limited_result(
             self.command,
             exit_code,
             stdout,
             stderr,
-            stdout_size=sizes["stdout"],
-            stderr_size=sizes["stderr"],
-            truncated=max(sizes.values()) > max_output_bytes,
+            sizes=(sizes["stdout"], sizes["stderr"]),
+            limit=max_output_bytes,
         )
 
     async def cancel(self) -> None:
@@ -398,11 +399,12 @@ class Job:
             for name, path in files
         ]
 
-    async def _read(self, reader: "_Reader") -> bytes:
+    async def _read(self, reader: "_Reader", end: int) -> bytes:
         """Read the next part of an output file.
 
         Args:
             reader: The position in the file.
+            end: Where to stop, because a process that the job left behind can still write.
 
         Returns:
             The bytes, at least one.
@@ -410,10 +412,9 @@ class Job:
         Raises:
             SessionExecutionError: If the file no longer exists or became shorter.
         """
+        limit = min(READ_LIMIT_BYTES, end - reader.offset)
         try:
-            output = await self._host.run(
-                read_command(reader.path, reader.offset, READ_LIMIT_BYTES)
-            )
+            output = await self._host.run(read_command(reader.path, reader.offset, limit))
         except (SessionExecutionError, TransportError):
             await self._probe()  # says so if the files are gone
             raise
