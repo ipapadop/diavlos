@@ -22,6 +22,7 @@ Repeat the option for several features: `--need interrupt --need capture`.
 | Type | Use it for | State between two `exec` calls |
 |---|---|---|
 | `create tmux NAME WORKSPACE` | A session that a person attaches to by name. No other session may have the name | The directory and exported variables stay |
+| `create screen NAME WORKSPACE` | The same, on a Linux host with screen and without tmux | The directory and exported variables stay |
 | `create dtach WORKSPACE` | A host where only dtach works. It does not enter `WORKSPACE`, so run `cd` first | The directory and exported variables stay |
 | `create docker IMAGE` | A container with options, such as limits, GPUs, or ports | Only files stay |
 

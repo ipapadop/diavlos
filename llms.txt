@@ -2,9 +2,9 @@
 
 # Diavlos
 
-> Python library and command line for crash-safe sessions in Docker, tmux, and dtach, on the local
-> machine or over SSH. Sessions run commands and long jobs, copy files, forward ports, and mount local
-> directories on a remote host with reverse SSHFS.
+> Python library and command line for crash-safe sessions in Docker, tmux, screen, and dtach, on the
+> local machine or over SSH. Sessions run commands and long jobs, copy files, forward ports, and mount
+> local directories on a remote host with reverse SSHFS.
 
 To run your own work in sessions, read the quick reference for agents first. To change the code of Diavlos, read
 AGENTS.md.

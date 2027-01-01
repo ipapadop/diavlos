@@ -49,7 +49,7 @@ flowchart TD
 |---|---|---|
 | `Diavlos` | Entry point. Coordinates session creation, session lookup, and registry access. | [Sessions](sessions.md) |
 | `SessionFactory` | Maps each session type to a session class, then creates or rebuilds the session. | [Custom backends](custom-backends.md) |
-| Session | A runtime environment: a Docker, tmux, or dtach session. Runs commands and moves files through a transport. | [Sessions](sessions.md) |
+| Session | A runtime environment: a Docker, tmux, screen, or dtach session. Runs commands and moves files through a transport. | [Sessions](sessions.md) |
 | Runtime | Starts, inspects, and releases what a session runs on, from registry records alone. | [Custom backends](custom-backends.md) |
 | Transport | Runs commands and transfers files, locally or over SSH. | [Transports](transports.md) |
 | `SessionRegistry` | Holds the session metadata in memory. | [Registry](registry.md) |
@@ -77,7 +77,8 @@ Through the wrong host, a running session looks vanished, and Diavlos would rele
 `SSHTransport` uses two shared SSH masters:
 
 - Commands and transfers share one master. It forwards nothing from the caller's ssh_config.
-- Interactive attaches share another master. It applies the caller's ssh_config unchanged.
+- Interactive attaches share another master. It applies the caller's ssh_config, except for a
+  `RemoteCommand`.
 
 The masters are separate for two reasons. A master keeps the port forwardings that any client adds.
 It also forwards an agent or X11 display only if its own options allow it. One shared master
@@ -786,7 +787,7 @@ See [Command line](cli.md).
 | `unit/test_logging.py` | Enforces the logging rules. |
 | `unit/test_skill.py` | Compares the skill, the quick reference, and the manifests with the code. |
 | `unit/session/test_custom_backend.py` | Runs the custom backend example on a real local shell. |
-| `integration/` | Opt-in tests against real tmux, dtach, Docker, SSH, and SSHFS. See [Integration testing](integration-testing.md). |
+| `integration/` | Opt-in tests against real tmux, screen, dtach, Docker, SSH, and SSHFS. See [Integration testing](integration-testing.md). |
 | `release/` | Contract tests for distribution metadata and workflows. |
 | `test_examples.py` | Runs the interactive example and the forward example against fake sessions. `integration/test_examples.py` runs all examples except the forward example and the custom backend on real sessions. |
 | `processes.py` | Finds and ends POSIX sessions on Linux and macOS, and marks the tests of Linux commands. |
@@ -840,7 +841,7 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `workflows/linux.yml` | Locked lint, format, type, and unit-test checks on Python 3.11 to 3.14, with a coverage minimum. Other jobs check the spelling and the workflows, test the lowest supported dependencies, and build and smoke-test the wheel. |
-| `workflows/macos.yml` | The unit tests on macOS with Python 3.14, and the integration tests that do not need Docker. |
+| `workflows/macos.yml` | The unit tests on macOS with Python 3.14, and the integration tests that need neither Docker nor screen. |
 | `workflows/integration.yml` | All integration tests, with SSH and SSHFS, on a hosted runner. |
 | `workflows/security.yml` | CodeQL, and dependency review of pull requests. Both run only while the repository is public. |
 | `workflows/release.yml` | PyPI publication, based on OIDC. It runs the linux and macos workflows first. |

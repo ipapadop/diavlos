@@ -70,10 +70,9 @@ All notable changes to this project are documented in this file. The format is b
   Claude Code, Codex, Copilot, Cursor, Gemini CLI, and other agents install it from this repository.
 - A [quick reference for agents](docs/agent-quick-reference.md), a short text for the instructions
   that an agent always loads.
-
-- `Diavlos.get_ended_session()`, which finds the jobs of a tmux or dtach session whose shell has ended.
-  `diavlos-cli jobs`, `logs`, `wait`, `cancel`, and `remove-job` work on such a session too. See
-  [Jobs of a session that ended](docs/sessions.md#jobs-of-a-session-that-ended).
+- `Diavlos.get_ended_session()`, which finds the jobs of a tmux, screen, or dtach session whose shell
+  has ended. `diavlos-cli jobs`, `logs`, `wait`, `cancel`, and `remove-job` work on such a session too.
+  See [Jobs of a session that ended](docs/sessions.md#jobs-of-a-session-that-ended).
 - `SessionExecutionError.stdout` and `stderr`, which hold the end of what an `exec_cmd()` command had
   written when it ended its session. `diavlos-cli exec` prints it.
 

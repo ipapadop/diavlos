@@ -7,7 +7,7 @@ versions that the tests ran with.
 
 ## Supported platforms
 
-Diavlos requires Python 3.11 or newer. The caller and the session host can each run Linux or macOS:
+Diavlos requires Python 3.11 or later. The caller and the session host can each run Linux or macOS:
 
 | Feature | Linux | macOS |
 |---|---|---|
@@ -16,10 +16,11 @@ Diavlos requires Python 3.11 or newer. The caller and the session host can each 
 | SSHFS mounts for tmux and dtach sessions, by session host | Yes | Yes, with FUSE-T |
 | SSHFS mounts for Docker sessions, by session host | Yes, unless Docker runs containers in a virtual machine | No |
 
+screen sessions, with the same features except [interrupts](sessions.md#interrupting-a-command), need a
+Linux session host. They are not supported on a macOS session host, because they need `timeout`.
+
 Windows is not supported, because the transports and sessions run POSIX tools such as `ssh`, `tmux`,
 and `dtach`.
-
-screen sessions are not supported on a macOS session host, because they need `timeout`.
 
 ## Required programs
 
@@ -159,6 +160,7 @@ The integration suite covers these features:
 | SSHFS mounts declared at creation | tmux, dtach, and Docker sessions |
 | SSHFS mounts added later | tmux and Docker sessions |
 | `diavlos-cli`: sessions, commands, and jobs | Local tmux sessions |
+| `diavlos-cli`: refused input of `exec`, and sessions after the registry is lost | Local tmux, screen, dtach, and Docker sessions |
 | `diavlos-cli`: `create auto` | tmux sessions, local and over SSH |
 | `diavlos-cli`: file copies | tmux, dtach, and Docker sessions, each local and over SSH |
 | `diavlos-cli`: forwards and reverse forwards | tmux and Docker sessions over SSH |
@@ -177,6 +179,7 @@ The unit suite tests manifest sync and `reconcile()`. The integration suite runs
 ### Not tested
 
 - An SSH host on another physical machine, over a real network.
+- Port forwards, reverse forwards, SSHFS mounts, and file copies of screen sessions.
 - An OpenSSH server older than 9.6.
 - macOS outside the hosted runners of GitHub, such as on a personal Mac.
 - Docker sessions with Docker Desktop, or with macOS on arm64.

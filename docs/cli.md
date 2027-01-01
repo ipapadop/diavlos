@@ -35,7 +35,7 @@ go before `COMMAND`:
 | `status` | `[HANDLE]` | `--json` | Shows a session with its [jobs](#jobs) and [forwards](#port-forwards). Without `HANDLE`, it shows all sessions, but leaves out the jobs and forwards of a running session that has mounts or forwards, because opening it would restore them. `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
-| `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation, or `create auto --need capture`. See [Reading session output](sessions.md#reading-session-output) |
+| `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. `--lines` is 200 by default. A dtach session needs `--keep-log` at creation, or `create auto --need capture`. See [Reading session output](sessions.md#reading-session-output) |
 | `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE`, [`--max-lines N`](#long-output) | Runs a command, prints its output when it ends, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
 | `interrupt` | `HANDLE` | `--timeout SECONDS` | Stops the command that keeps a tmux or dtach session busy. Jobs go on. See [Stop a command](#stop-a-command). `--timeout` is 10 by default. See [Time limits](#time-limits) |
 | `start` | `HANDLE COMMAND...` | `--cwd DIR`, `--env NAME=VALUE` | Starts a command in the background, and prints the ID of its [job](#jobs) |
@@ -68,9 +68,6 @@ To use only IPv4 or IPv6, see [Address family](transports.md#address-family).
 
 SSH must authenticate without a prompt. `diavlos-cli` reaches each session through its own host. If
 a host does not answer, `diavlos-cli` reports its sessions and keeps their records.
-
-If a program such as `head` closes the output early, `diavlos-cli` stops without an error and exits
-with 141, as other programs do.
 
 ### Automatic sessions
 
@@ -140,6 +137,36 @@ If several sessions match, the command does nothing, and prints their handles. T
 `terminate`. Sessions on different hosts can have the same name, and a session that no longer runs
 keeps its name until `reconcile` or `terminate` releases it. In a script, use the whole handle, which
 always means the same session.
+
+### Session status
+
+`list`, and `status` without a handle, show one of these values for each session:
+
+| Status | Meaning |
+|---|---|
+| `active` | The session runs |
+| `vanished` | The runtime of the session is gone. `reconcile` or `terminate` releases what is left |
+| `incomplete` | The session is being created, or its creation or release was interrupted |
+| `unusable` | The [record cannot be read](#records-that-cannot-be-read) |
+| `unreachable` | The session host did not answer, so the status is not known |
+
+A command that names one session fails instead if its host does not answer or its record cannot be
+read. [Session status](registry.md#session-status) describes the values in the library, which has no
+`unreachable`.
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | The command succeeded |
+| 1 | `diavlos-cli` failed, or a timeout elapsed. The reason is on stderr |
+| 2 | The command line has a syntax error, such as an unknown option. Nothing was done |
+| 130 | An interrupt, such as Ctrl+C, ended `diavlos-cli` |
+| 141 | The reader of the output closed it early, as `head` does |
+
+`exec` and `wait` exit with the status of the command or job instead, which can be any of these values.
+To tell the two apart, look at stderr: an error of `diavlos-cli` itself starts with `diavlos-cli:`, and
+a warning with `diavlos-cli: warning:`.
 
 ### Labels
 

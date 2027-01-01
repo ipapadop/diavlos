@@ -191,7 +191,7 @@ For a session on another host, `session_status()` and `get_session()` both raise
 
 `get_session()` never releases a session, so records whose runtime is gone accumulate. `reconcile()`
 sweeps the whole registry. It probes the runtimes concurrently and releases the resources of each
-session whose runtime is gone or whose data cannot be used. Then it reports what it found:
+session whose runtime is gone or whose data cannot be used. Then it returns a `ReconcileReport`:
 
 ```python
 report = await diavlos.reconcile()
@@ -275,7 +275,8 @@ If the registry is lost, for example because the container or virtual machine of
 replaced, its sessions do not end. They go on with their jobs and files, and never expire. An empty
 registry names none of them, so `list_sessions()` and `reconcile()` do not find them.
 
-Diavlos can find such sessions on their host by what it marks, and end them one at a time:
+Diavlos can find such sessions on their host by what it marks, and end them one at a time. The search
+returns an `UnrecordedReport`, whose `sessions` are `UnrecordedSession` objects:
 
 ```python
 report = await diavlos.find_unrecorded_sessions()
