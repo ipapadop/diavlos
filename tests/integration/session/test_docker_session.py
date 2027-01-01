@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 import docker
+import paramiko
 import pytest
 
 from diavlos.container_options import ContainerOptions
@@ -347,3 +348,35 @@ async def test_anonymous_volumes_go_with_the_container(
         assert docker_client.volumes.get(named.name).name == names["/named"]
     finally:
         named.remove(force=True)
+
+
+@pytest.mark.ssh
+async def test_commands_over_ssh_keep_few_sessions_open(
+    ssh_docker_client: docker.DockerClient,
+    docker_image: str,
+    ssh_transport: SSHTransport,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit of sshd for one connection is ten sessions by default."""
+    opened = []
+    open_session = paramiko.Transport.open_session
+
+    def count(transport: paramiko.Transport, *args: object) -> paramiko.Channel:
+        opened.append(transport)
+        return open_session(transport, *args)
+
+    session = await DockerSession.create(
+        ssh_transport, isolated_registry, image=docker_image, host=ssh_transport.host
+    )
+    try:
+        await session.exec_cmd("true", timeout=20)
+        monkeypatch.setattr(paramiko.Transport, "open_session", count)
+        for _ in range(3):
+            await session.exec_cmd("true", timeout=20)
+    finally:
+        await session.terminate()
+
+    # Only the connection that carries the output of a command can't be used again. The end of the
+    # session adds one at most.
+    assert len(opened) <= 4

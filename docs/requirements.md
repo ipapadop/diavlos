@@ -97,6 +97,10 @@ For a remote Docker session, the Docker SDK connects to `ssh://<host>`. This con
 python -m pip install "diavlos[docker-ssh]"
 ```
 
+The Docker calls of a session share one SSH connection, and each command that runs at the same time
+needs at least one SSH session of its own in it. sshd allows ten by default and refuses more, so
+increase `MaxSessions` on the host if you run more than about eight commands at once.
+
 ## What has been tested
 
 Except where a result names another system, the results in this section are from one Linux machine. A
