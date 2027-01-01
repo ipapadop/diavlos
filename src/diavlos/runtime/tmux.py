@@ -13,18 +13,17 @@ from diavlos.exceptions import SessionSetupError, TransportError
 from diavlos.host_fallbacks import has_program, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
-from diavlos.registry.resources import OwnedResource, ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.session_type import SessionType
 from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
+from .named_runtime import NamedRuntime
 from .process_sessions import Terminal
 from .runtime import (
     TIMED_OUT_PATTERN,
     TIMED_OUT_STATUSES,
     MarkedRuntime,
-    Runtime,
     RuntimeStatus,
     seconds_for_each,
 )
@@ -102,7 +101,7 @@ class TmuxConnection:
     owner: str
 
 
-class TmuxRuntime(Runtime):
+class TmuxRuntime(NamedRuntime):
     """Runtime that starts, inspects, and kills one Diavlos session's tmux session.
 
     tmux resolves a target name as a session ID, an exact name, a client, a name
@@ -118,7 +117,6 @@ class TmuxRuntime(Runtime):
     """
 
     session_type = SessionType.TMUX
-    locator_key = "session_name"
     label = "tmux runtime"
     features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.INTERRUPT})
     executable = "tmux"
@@ -165,12 +163,16 @@ class TmuxRuntime(Runtime):
             ValueError: If `session_root_parent` isn't a usable absolute path, or is too long for
                 the lines that Diavlos types.
         """
-        super().__init__(transport, registry, session_root_parent=session_root_parent)
+        super().__init__(
+            transport,
+            registry,
+            session_name=session_name,
+            workspace=workspace,
+            host=host,
+            session_root_parent=session_root_parent,
+        )
         self.validate_parent_length(self.session_root_parent)
         self.validate_session_name(session_name)
-        self.session_name = session_name
-        self.workspace = workspace
-        self.host = host
 
     @classmethod
     def validate_parent_length(cls, parent: str | None) -> None:
@@ -310,15 +312,6 @@ class TmuxRuntime(Runtime):
         """
         return cls._tool_status(output, cls.minimum_version)
 
-    @property
-    def locator(self) -> str:
-        """The tmux session name this creation intends to own.
-
-        Returns:
-            The tmux session name.
-        """
-        return self.session_name
-
     async def preflight(self) -> None:
         """Reject a tmux too old to tag sessions, and a name that is taken.
 
@@ -355,25 +348,6 @@ class TmuxRuntime(Runtime):
         if status != "1":
             msg = f"Failed to inspect tmux session {self.session_name!r}: status {status!r}"
             raise SessionSetupError(msg)
-
-    def plan(self, handle_id: str) -> dict[str, Any]:
-        """Return the provisional record for a new tmux session.
-
-        Args:
-            handle_id: The preallocated session handle.
-
-        Returns:
-            The session data naming the tmux session this creation will own.
-        """
-        return {
-            "handle_id": handle_id,
-            "host": self.host,
-            "session_name": self.session_name,
-            "workspace": self.workspace,
-            "runtime": OwnedResource(self.session_name, ResourceState.PLANNED).to_dict(
-                self.locator_key
-            ),
-        }
 
     async def acquire(
         self,
@@ -522,42 +496,24 @@ class TmuxRuntime(Runtime):
         await connection.transport.run(cls.bounded(command))
 
     @classmethod
-    async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
-        """Return the ID of the POSIX session of each pane.
+    def _kill_programs(cls) -> tuple[str, ...]:
+        """Return the programs that the host needs to kill child processes."""
+        return (cls.pgrep_executable, cls.pkill_executable)
 
-        tmux runs each pane's process on a new terminal, so that process leads a session
-        whose ID is its process ID. A dead pane is left out, because another process can
-        have its ID by now.
+    @classmethod
+    def _shells_command(cls, connection: TmuxConnection, locator: str) -> str:
+        """Render the command that prints the process ID of each live pane.
 
         Args:
-            data: The session data from the registry record.
-            transport: The transport reaching the destination host.
+            connection: The transport and owner tag from `connect`.
+            locator: The name of the tmux session.
 
         Returns:
-            A session ID for each live pane; empty if the tmux session is absent.
-
-        Raises:
-            TransportError: If the host has no `pgrep` or `pkill`, or tmux fails.
+            The shell command, which fails if no session has exactly that name and tag.
         """
-        connection = await cls.connect(data, transport)
-        locator = cls.recorded_locator(data)
-        # Not `probe`: other panes can outlive the original one.
-        if not await cls.needs_kill(connection, locator):
-            return []
-        # Checked first, because the processes can't be found once tmux is gone.
-        needed = (cls.pgrep_executable, cls.pkill_executable)
-        available = " && ".join(f"command -v {shlex.quote(name)} >/dev/null" for name in needed)
-        missing = shlex.quote(
-            f"diavlos: {' and '.join(needed)} are needed to kill child processes; "
-            "use kill_children=False to leave them running"
-        )
-        panes = cls.targeted_command(
+        return cls.targeted_command(
             locator, "list-panes", "-s", "-F", "#{?pane_dead,,#{pane_pid}}", owner=connection.owner
         )
-        output = await transport.run(
-            f"if {available}; then {panes}; else printf '%s\\n' {missing} >&2; exit 1; fi"
-        )
-        return [int(pid) for pid in output.split()]
 
     @classmethod
     async def _inspect(
@@ -576,8 +532,8 @@ class TmuxRuntime(Runtime):
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        present = shlex.quote(f"{cls._present_sentinel}\\n")
-        absent = shlex.quote(f"{cls._absent_sentinel}\\n")
+        present = cls._print_status(RuntimeStatus.PRESENT)
+        absent = cls._print_status(RuntimeStatus.ABSENT)
         timeout = cls._bounded()
         matches = cls._identity_matches(locator, connection.owner)
         if condition is not None:
@@ -585,19 +541,13 @@ class TmuxRuntime(Runtime):
         command = (
             f"{timeout_fallback(cls.timeout_executable)}"
             f"if {cls._resolve_session(locator, prefix=timeout)}; then "
-            f"if {matches}; then printf {present}; "
-            f"else printf {absent}; fi; "
+            f"if {matches}; then {present}; "
+            f"else {absent}; fi; "
             "else tmux_status=$?; "
-            f'if [ "$tmux_status" -eq 1 ]; then printf {absent}; '
+            f'if [ "$tmux_status" -eq 1 ]; then {absent}; '
             'else exit "$tmux_status"; fi; fi'
         )
-        status = (await connection.transport.run(command)).strip()
-        if status == cls._present_sentinel:
-            return RuntimeStatus.PRESENT
-        if status == cls._absent_sentinel:
-            return RuntimeStatus.ABSENT
-        msg = f"Unexpected tmux runtime inspection result for {locator!r}"
-        raise SessionSetupError(msg)
+        return cls._read_status(await connection.transport.run(command), locator)
 
     @classmethod
     def _require_minimum_version(cls, version: str) -> None:

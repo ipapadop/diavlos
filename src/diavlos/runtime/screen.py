@@ -19,15 +19,16 @@ from diavlos.exceptions import SessionSetupError
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
-from diavlos.registry.resources import OwnedResource, ResourceState
+from diavlos.registry.resources import ResourceState
 from diavlos.registry.schema import validate_handle_id
 from diavlos.session_root import SCREEN_DIRECTORY, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
+from .named_runtime import NamedRuntime
 from .process_sessions import with_session_variable
-from .runtime import Runtime, RuntimeStatus, seconds_for_each
+from .runtime import RuntimeStatus, seconds_for_each
 
 # Screen `stuff` interprets backslash escapes and expands `^` control sequences and `$`. Escape
 # them so the shell receives the text verbatim.
@@ -194,7 +195,7 @@ class ScreenConnection:
     session_name: str
 
 
-class ScreenRuntime(Runtime):
+class ScreenRuntime(NamedRuntime):
     """Runtime that starts, inspects, and kills one Diavlos session's GNU Screen session.
 
     Screen matches `-S` names by prefix. To ensure commands act only on the session this record
@@ -203,7 +204,6 @@ class ScreenRuntime(Runtime):
     """
 
     session_type = SessionType.SCREEN
-    locator_key = "session_name"
     label = "screen runtime"
     features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS})
     executable = "screen"
@@ -239,13 +239,11 @@ class ScreenRuntime(Runtime):
         Raises:
             SessionSetupError: If the name isn't safe for screen.
         """
-        super().__init__(transport, registry)
+        super().__init__(
+            transport, registry, session_name=session_name, workspace=workspace, host=host
+        )
         self.validate_session_name(session_name)
-        self.session_name = session_name
-        self.workspace = workspace
-        self.host = host
         self.shell = shell
-        self._handle_id: str | None = None
 
     @classmethod
     def validate_session_name(cls, session_name: str) -> None:
@@ -303,35 +301,6 @@ class ScreenRuntime(Runtime):
             The status of screen.
         """
         return cls._tool_status(output, cls.minimum_version)
-
-    @property
-    def locator(self) -> str:
-        """The screen session name this creation intends to own.
-
-        Returns:
-            The screen session name.
-        """
-        return self.session_name
-
-    def plan(self, handle_id: str) -> dict[str, Any]:
-        """Return the provisional record for a new screen session.
-
-        Args:
-            handle_id: The preallocated session handle.
-
-        Returns:
-            The session data naming the screen session this creation will own.
-        """
-        self._handle_id = handle_id
-        return {
-            "handle_id": handle_id,
-            "host": self.host,
-            "session_name": self.session_name,
-            "workspace": self.workspace,
-            "runtime": OwnedResource(self.session_name, ResourceState.PLANNED).to_dict(
-                self.locator_key
-            ),
-        }
 
     async def preflight(self) -> None:
         """Reject a screen that is too old to provide the commands this backend uses.
@@ -522,13 +491,7 @@ class ScreenRuntime(Runtime):
         command = cls._probe_command(connection, locator)
         if condition is not None:
             command = f"if {condition}; then {command}; else printf {cls._absent_sentinel}; fi"
-        status = (await connection.transport.run(command)).strip()
-        if status == cls._present_sentinel:
-            return RuntimeStatus.PRESENT
-        if status == cls._absent_sentinel:
-            return RuntimeStatus.ABSENT
-        msg = f"Unexpected screen runtime inspection result for {locator!r}"
-        raise SessionSetupError(msg)
+        return cls._read_status(await connection.transport.run(command), locator)
 
     @classmethod
     def _probe_command(cls, connection: ScreenConnection, locator: str) -> str:
@@ -541,18 +504,18 @@ class ScreenRuntime(Runtime):
         Returns:
             The shell command. It exits the shell with an error if screen can't be asked.
         """
-        present = shlex.quote(f"{cls._present_sentinel}\\n")
-        absent = shlex.quote(f"{cls._absent_sentinel}\\n")
+        present = cls._print_status(RuntimeStatus.PRESENT)
+        absent = cls._print_status(RuntimeStatus.ABSENT)
         listed = cls._list_command(connection, locator)
         # `screen -ls` exits 0 when a session matches and 1 when none match. A session whose
         # process was killed shows as `Dead ???` and still exits 0, so the listing is read too:
         # a dead socket is absent.
         return (
             f"screen_listing=$({listed} 2>&1); screen_status=$?; "
-            f'if [ "$screen_status" -eq 1 ]; then printf {absent}; '
+            f'if [ "$screen_status" -eq 1 ]; then {absent}; '
             'elif [ "$screen_status" -ne 0 ]; then exit "$screen_status"; '
             'else case "$screen_listing" in '
-            f"*'(Dead'*) printf {absent};; *) printf {present};; esac; fi"
+            f"*'(Dead'*) {absent};; *) {present};; esac; fi"
         )
 
     @classmethod
@@ -573,40 +536,20 @@ class ScreenRuntime(Runtime):
         await connection.transport.run(cls._quit_command(connection, locator))
 
     @classmethod
-    async def _find_process_sessions(cls, data: dict[str, Any], transport: Transport) -> list[int]:
-        """Return the ID of the POSIX session of each window's shell.
+    def _shells_command(cls, connection: ScreenConnection, locator: str) -> str:
+        """Render the command that prints the process ID of the shell in each window.
 
-        screen gives each window a terminal of its own, so the shell in it leads a session whose ID
-        is that shell's process ID. The screen process that owns the session is read from the name
-        of the one socket in the private SCREENDIR, and the shells are its children. A dead session
-        is left out, because another process can have its ID by now.
+        The screen process is read from the name of the one socket in the private SCREENDIR, so the
+        session name isn't needed.
 
         Args:
-            data: The session data from the registry record.
-            transport: The transport reaching the destination host.
+            connection: The session identity.
+            locator: The screen session name.
 
         Returns:
-            A session ID for each window; empty if the screen session is absent.
-
-        Raises:
-            TransportError: If the host has no `pgrep`, or the lookup fails.
+            The shell command.
         """
-        connection = await cls.connect(data, transport)
-        locator = cls.recorded_locator(data)
-        # Not `probe`: other windows can outlive the shell.
-        if not await cls.needs_kill(connection, locator):
-            return []
-        # Checked first, because the shells can't be found once screen is gone.
-        available = f"command -v {shlex.quote(cls.pgrep_executable)} >/dev/null"
-        missing = shlex.quote(
-            f"diavlos: {cls.pgrep_executable} is needed to kill child processes; "
-            "use kill_children=False to leave them running"
-        )
-        windows = cls._windows_command(connection.screen_dir)
-        output = await transport.run(
-            f"if {available}; then {windows}; else printf '%s\n' {missing} >&2; exit 1; fi"
-        )
-        return [int(pid) for pid in output.split()]
+        return cls._windows_command(connection.screen_dir)
 
     @classmethod
     def _windows_command(cls, screen_dir: str) -> str:
@@ -771,15 +714,3 @@ class ScreenRuntime(Runtime):
             '[ -z "$screen_file" ] || rm -f -- "$screen_file"; done; '
             f"rm -f -- {recorded}; rmdir -- {directory}; fi",
         )
-
-    @classmethod
-    def recorded_locator(cls, data: dict[str, Any]) -> str:
-        """Return the recorded session name.
-
-        Args:
-            data: The session data from the registry record.
-
-        Returns:
-            The screen session name.
-        """
-        return data["session_name"]

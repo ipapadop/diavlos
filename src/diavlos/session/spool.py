@@ -302,26 +302,16 @@ async def run_spooled(
         # In a subshell, because the first part changes the umask.
         setup = f"(\n{setup}) && {{ {hand_over}; }}"
     async with setup_guard if setup_guard is not None else nullcontext():
-        # Ended before a cancellation frees the guard: a release could otherwise remove
-        # the session root before this command makes the directory in it again.
-        try:
-            await settled(within(transport.run(setup), call_limit(deadline)))
-        except TimeoutError:
-            outcome = "was not started" if hand_over is None else "may or may not run"
-            msg = (
-                f"The session host did not answer within {timeout} seconds, "
-                f"so the command {outcome}: {command}"
-            )
-            raise SessionTimeoutError(msg) from None
-        except TransportError as exc:
-            cause = exc.__cause__
-            not_started = isinstance(cause, OSError) and cause.errno in _NOT_STARTED
-            if await session_ended(exc, is_alive, deadline):
-                msg = f"Session ended before it took the command: {command}"
-                raise SessionExecutionError(msg) from exc
-            if hand_over is None or not_started or exc.exit_code is not None:
-                raise
-            raise _connection_lost(paths, command, exc) from exc
+        await _write_spool(
+            transport,
+            paths,
+            command,
+            setup,
+            handed_over=hand_over is not None,
+            timeout=timeout,
+            deadline=deadline,
+            is_alive=is_alive,
+        )
     try:
         if hand_over is None:
             # Outside the guard, because a write to a dtach FIFO can block.
@@ -346,6 +336,56 @@ async def run_spooled(
         stdout, stderr = await _partial_output(transport, paths, sentinel, max_output_bytes)
         msg = f"Command did not finish within {timeout} seconds: {command}"
         raise SessionTimeoutError(msg, stdout=stdout, stderr=stderr) from None
+
+
+async def _write_spool(
+    transport: Transport,
+    paths: SpoolPaths,
+    command: str,
+    setup: str,
+    *,
+    handed_over: bool,
+    timeout: float | None,
+    deadline: float | None,
+    is_alive: Callable[[], Awaitable[bool]] | None,
+) -> None:
+    """Write the spool of a command before its deadline.
+
+    Args:
+        transport: The transport reaching the destination host.
+        paths: The spool files of the command.
+        command: The command.
+        setup: The host command that writes the spool.
+        handed_over: `True` if `setup` also hands the command to the session's shell.
+        timeout: The number of seconds that the caller gave the command, or `None`.
+        deadline: The monotonic time at which they end, or `None`.
+        is_alive: An optional check for whether the session can still answer.
+
+    Raises:
+        SessionTimeoutError: If the host doesn't answer before the deadline.
+        SessionExecutionError: If the session has ended.
+        TransportError: If the spool can't be written, or the connection is lost.
+    """
+    # Ended before a cancellation frees the guard: a release could otherwise remove
+    # the session root before this command makes the directory in it again.
+    try:
+        await settled(within(transport.run(setup), call_limit(deadline)))
+    except TimeoutError:
+        outcome = "may or may not run" if handed_over else "was not started"
+        msg = (
+            f"The session host did not answer within {timeout} seconds, "
+            f"so the command {outcome}: {command}"
+        )
+        raise SessionTimeoutError(msg) from None
+    except TransportError as exc:
+        cause = exc.__cause__
+        not_started = isinstance(cause, OSError) and cause.errno in _NOT_STARTED
+        if await session_ended(exc, is_alive, deadline):
+            msg = f"Session ended before it took the command: {command}"
+            raise SessionExecutionError(msg) from exc
+        if not handed_over or not_started or exc.exit_code is not None:
+            raise
+        raise _connection_lost(paths, command, exc) from exc
 
 
 def _connection_lost(paths: SpoolPaths, command: str, failure: TransportError) -> TransportError:
@@ -838,6 +878,88 @@ def write_files_command(
     )
 
 
+def _collect_command(
+    paths: SpoolPaths, sentinel: str, waiting: str, max_output_bytes: int | None
+) -> str:
+    """Render what `_collect()` runs on the host.
+
+    Args:
+        paths: The spool files for this command.
+        sentinel: The per-command marker separating the three fields.
+        waiting: What to run on the host first.
+        max_output_bytes: The most bytes of each stream to read, or `None` for all.
+
+    Returns:
+        The shell command. It prints nothing if the command is still running.
+    """
+    quoted_sentinel = shlex.quote(sentinel)
+    # The text of the command can hold a secret, and only the output may be needed again.
+    finish = (
+        f"rm -f -- {shlex.quote(paths.script)} {shlex.quote(paths.scope)}; "
+        f": >| {shlex.quote(paths.read)}; {_sweep_command(paths)}"
+    )
+    return (
+        f"{waiting}if [ -f {shlex.quote(paths.exit_code)} ]; then "
+        f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
+        f"{{ [ -s {shlex.quote(paths.started)} ] || printf ' %s' {_NOT_RUN}; }} && "
+        f"printf '%s' {quoted_sentinel} && {_read_command(paths.stdout, max_output_bytes)} && "
+        f"printf '%s' {quoted_sentinel} && {_read_command(paths.stderr, max_output_bytes)} "
+        # In a subshell, because a failed redirection of `:` ends a POSIX shell.
+        f"&& {{ ( {finish} ) 2>/dev/null || :; }}; "
+        f"elif [ ! -d {shlex.quote(str(paths.directory))} ]; then printf {_GONE}; fi"
+    )
+
+
+def _read_result(
+    output: str, sentinel: str, command: str, max_output_bytes: int | None
+) -> CommandResult:
+    """Read what `_collect_command()` printed for a command that has finished.
+
+    Args:
+        output: What it printed.
+        sentinel: The per-command marker separating the three fields.
+        command: The command that was waited on.
+        max_output_bytes: The most bytes of each stream to return, or `None` for all.
+
+    Returns:
+        The result.
+
+    Raises:
+        SessionExecutionError: If the command was interrupted or never started, or the recorded exit
+            code can't be read as an integer.
+    """
+    _, raw_exit_code, stdout, stderr = output.split(sentinel, 3)
+    recorded, not_run, _ = raw_exit_code.partition(_NOT_RUN)
+    if recorded.strip() == INTERRUPTED:
+        msg = (
+            "The session was interrupted before it reported the outcome of the command, "
+            f"which may not have run at all: {command}"
+        )
+        raise SessionExecutionError(msg)
+    if not_run:
+        msg = (
+            "The session ran something else in place of the command, such as text that waited at "
+            f"its prompt. The command did not run: {command}"
+        )
+        raise SessionExecutionError(msg)
+    try:
+        exit_code = int(raw_exit_code.strip())
+    except ValueError as exc:
+        msg = f"Session recorded an unreadable exit code {raw_exit_code!r}"
+        raise SessionExecutionError(msg) from exc
+    (stdout, stdout_size), (stderr, stderr_size) = (
+        _decoded(output, max_output_bytes) for output in (stdout, stderr)
+    )
+    return limited_result(
+        command,
+        exit_code,
+        stdout,
+        stderr,
+        sizes=(stdout_size, stderr_size),
+        limit=max_output_bytes,
+    )
+
+
 async def _collect(
     transport: Transport,
     paths: SpoolPaths,
@@ -872,58 +994,13 @@ async def _collect(
             code can't be read as an integer.
         TransportError: If any of the three files can't be read in full; the directory is kept.
     """
-    quoted_sentinel = shlex.quote(sentinel)
-    # The text of the command can hold a secret, and only the output may be needed again.
-    finish = (
-        f"rm -f -- {shlex.quote(paths.script)} {shlex.quote(paths.scope)}; "
-        f": >| {shlex.quote(paths.read)}; {_sweep_command(paths)}"
-    )
-    collect_command = (
-        f"{waiting}if [ -f {shlex.quote(paths.exit_code)} ]; then "
-        f"printf '%s' {quoted_sentinel} && cat -- {shlex.quote(paths.exit_code)} && "
-        f"{{ [ -s {shlex.quote(paths.started)} ] || printf ' %s' {_NOT_RUN}; }} && "
-        f"printf '%s' {quoted_sentinel} && {_read_command(paths.stdout, max_output_bytes)} && "
-        f"printf '%s' {quoted_sentinel} && {_read_command(paths.stderr, max_output_bytes)} "
-        # In a subshell, because a failed redirection of `:` ends a POSIX shell.
-        f"&& {{ ( {finish} ) 2>/dev/null || :; }}; "
-        f"elif [ ! -d {shlex.quote(str(paths.directory))} ]; then printf {_GONE}; fi"
-    )
-    output = await transport.run(collect_command)
+    output = await transport.run(_collect_command(paths, sentinel, waiting, max_output_bytes))
     if output.strip() == _GONE:
         raise FileNotFoundError(str(paths.directory))
     if sentinel not in output:
         return None
 
-    _, raw_exit_code, stdout, stderr = output.split(sentinel, 3)
-    recorded, not_run, _ = raw_exit_code.partition(_NOT_RUN)
-    if recorded.strip() == INTERRUPTED:
-        msg = (
-            "The session was interrupted before it reported the outcome of the command, "
-            f"which may not have run at all: {command}"
-        )
-        raise SessionExecutionError(msg)
-    if not_run:
-        msg = (
-            "The session ran something else in place of the command, such as text that waited at "
-            f"its prompt. The command did not run: {command}"
-        )
-        raise SessionExecutionError(msg)
-    try:
-        exit_code = int(raw_exit_code.strip())
-    except ValueError as exc:
-        msg = f"Session recorded an unreadable exit code {raw_exit_code!r}"
-        raise SessionExecutionError(msg) from exc
-    (stdout, stdout_size), (stderr, stderr_size) = (
-        _decoded(output, max_output_bytes) for output in (stdout, stderr)
-    )
-    return limited_result(
-        command,
-        exit_code,
-        stdout,
-        stderr,
-        sizes=(stdout_size, stderr_size),
-        limit=max_output_bytes,
-    )
+    return _read_result(output, sentinel, command, max_output_bytes)
 
 
 def _size_on_host(result: CommandResult) -> int:

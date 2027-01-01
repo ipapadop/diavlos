@@ -154,6 +154,9 @@ class Runtime(ABC):
     timeout_executable: ClassVar[str] = "timeout"
     pgrep_executable: ClassVar[str] = "pgrep"
     pkill_executable: ClassVar[str] = "pkill"
+    _present_sentinel: ClassVar[str]
+    _absent_sentinel: ClassVar[str]
+    """What an inspection command prints, for a backend that uses `_print_status`."""
     _runtime_timeout_seconds: ClassVar[int] = 5
     _child_stop_seconds: ClassVar[int] = 2
     """Seconds that child processes have to exit on `SIGTERM` if no stop timeout is recorded."""
@@ -716,6 +719,39 @@ class Runtime(ABC):
             f"( {timeout_fallback(cls.timeout_executable)}own_uid=$(id -u) || exit 125; "
             f"{proc_or(with_proc, without_proc)} )"
         )
+
+    @classmethod
+    def _print_status(cls, status: RuntimeStatus) -> str:
+        """Render printing the sentinel of a status, which `_read_status` reads.
+
+        Args:
+            status: The status that the command found.
+        """
+        present = status is RuntimeStatus.PRESENT
+        sentinel = cls._present_sentinel if present else cls._absent_sentinel
+        return "printf " + shlex.quote(f"{sentinel}\\n")
+
+    @classmethod
+    def _read_status(cls, output: str, locator: str) -> RuntimeStatus:
+        """Read the sentinel that an inspection command printed.
+
+        Args:
+            output: What the command printed.
+            locator: The locator naming the runtime.
+
+        Returns:
+            The observed runtime status.
+
+        Raises:
+            SessionSetupError: If the output is no sentinel.
+        """
+        status = output.strip()
+        if status == cls._present_sentinel:
+            return RuntimeStatus.PRESENT
+        if status == cls._absent_sentinel:
+            return RuntimeStatus.ABSENT
+        msg = f"Unexpected {cls.label} inspection result for {locator!r}"
+        raise SessionSetupError(msg)
 
     @classmethod
     def _bounded(cls, *command: str, seconds: int | None = None) -> str:

@@ -302,25 +302,10 @@ def read_command(path: str, offset: int, limit: int) -> str:
     return f"{{ tail -c +{offset + 1} | head -c {limit} | base64; }} <{shlex.quote(path)}"
 
 
-def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
-    """Render the command that keeps a job from starting, or ends the processes that it runs.
+def _find_processes_function() -> str:
+    """Render the shell function `find_processes`, which fails if no process of a job is left.
 
-    It signals the process group of the job and those of its descendants, because a program such as
-    `timeout` makes a group of its own. `SIGKILL` follows after `grace_seconds`. A group stays on
-    the list once it is found, so a process is still signalled after the parent that led to it is
-    gone. If only the runner of the job is gone, the rest of its group is ended too. A group in
-    another POSIX session is a new one with the same ID, and is left alone.
-
-    If the shell gave the job no group of its own, the group is the one that the session's shell
-    runs in. The command then prints `REFUSED` and leaves the job as it was. If the files of the
-    job are gone or unusable, it prints `ABSENT`.
-
-    Args:
-        paths: The files of the job.
-        grace_seconds: The number of seconds that the processes have to exit on `SIGTERM`.
-
-    Returns:
-        The shell command, which fails if a process survives.
+    It starts from the groups in `job_groups`, and adds the group of each descendant that it finds.
     """
     # Read from /proc, because an image can lack pgrep. A process that wasn't reaped has ended.
     # The groups 0 and 1 are never added, because `kill` takes -0 and -1 for other processes.
@@ -336,7 +321,7 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         '    job_table="$job_table ${now_stat%% *}:$2:$3"\n'
         "  done",
     )
-    find_processes = (
+    return (
         "find_processes() {\n"
         "  job_table=\n"
         f"  {table}\n"
@@ -361,9 +346,17 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         "  [ \"$job_found\" != ' ' ]\n"
         "}\n"
     )
+
+
+def _end_processes_function() -> str:
+    """Render the shell function `end_processes SIGNAL SECONDS`, which ends the processes of a job.
+
+    It signals each group once, and fails if a process is left after the time. It calls
+    `find_processes`.
+    """
     # Elapsed time, not a count of polls, because each poll reads every process of the host. The
     # last look at the processes starts after the time has passed, however long a look takes.
-    end_processes = (
+    return (
         f"read_now() {{ {now_command('job_now')}; }}\n"
         "end_processes() {\n"
         "  job_signalled=' ' job_end= job_late=0\n"
@@ -380,8 +373,30 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         "  done\n"
         "}\n"
     )
+
+
+def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
+    """Render the command that keeps a job from starting, or ends the processes that it runs.
+
+    It signals the process group of the job and those of its descendants, because a program such as
+    `timeout` makes a group of its own. `SIGKILL` follows after `grace_seconds`. A group stays on
+    the list once it is found, so a process is still signalled after the parent that led to it is
+    gone. If only the runner of the job is gone, the rest of its group is ended too. A group in
+    another POSIX session is a new one with the same ID, and is left alone.
+
+    If the shell gave the job no group of its own, the group is the one that the session's shell
+    runs in. The command then prints `REFUSED` and leaves the job as it was. If the files of the
+    job are gone or unusable, it prints `ABSENT`.
+
+    Args:
+        paths: The files of the job.
+        grace_seconds: The number of seconds that the processes have to exit on `SIGTERM`.
+
+    Returns:
+        The shell command, which fails if a process survives.
+    """
     return posix_command(
-        f"{_owned_directory(paths)}{find_processes}{end_processes}"
+        f"{_owned_directory(paths)}{_find_processes_function()}{_end_processes_function()}"
         '[ ! -s "$job_dir/rc" ] || exit 0\n'
         'umask 077; : >"$job_dir/cancel" || exit 1\n'
         f"{_MATCH_PROCESS}"

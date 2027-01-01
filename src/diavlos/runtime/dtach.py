@@ -658,20 +658,14 @@ class DtachRuntime(Runtime):
         present_command = cls._present_command(locator)
         if condition is not None:
             present_command = f"{condition} && {present_command}"
-        present = shlex.quote(f"{cls._present_sentinel}\\n")
-        absent = shlex.quote(f"{cls._absent_sentinel}\\n")
+        present = cls._print_status(RuntimeStatus.PRESENT)
+        absent = cls._print_status(RuntimeStatus.ABSENT)
         command = (
-            f"if {present_command}; then printf {present}; else dtach_status=$?; "
-            f'if [ "$dtach_status" -eq 1 ]; then printf {absent}; '
+            f"if {present_command}; then {present}; else dtach_status=$?; "
+            f'if [ "$dtach_status" -eq 1 ]; then {absent}; '
             'else exit "$dtach_status"; fi; fi'
         )
-        status = (await connection.run(command)).strip()
-        if status == cls._present_sentinel:
-            return RuntimeStatus.PRESENT
-        if status == cls._absent_sentinel:
-            return RuntimeStatus.ABSENT
-        msg = f"Unexpected dtach runtime inspection result for {locator!r}"
-        raise SessionSetupError(msg)
+        return cls._read_status(await connection.run(command), locator)
 
     @classmethod
     def _remove_root_command(cls, root: PurePosixPath) -> str:

@@ -6,14 +6,14 @@ import logging
 import secrets
 import shlex
 from collections.abc import Sequence
+from functools import cached_property
 from typing import Any, Self, cast
 
 from diavlos.automatic_request import AutomaticRequest
 from diavlos.exceptions import SessionExecutionError
-from diavlos.forward import ForwardManager, ForwardSpec, ReverseForwardManager, ReverseForwardSpec
-from diavlos.mount import MountManager, MountSpec, SSHFSConfig
+from diavlos.forward import ForwardSpec, ReverseForwardSpec
+from diavlos.mount import MountSpec, SSHFSConfig
 from diavlos.registry import SessionRegistry
-from diavlos.registry.records import SessionResourceData
 from diavlos.runtime.screen import (
     ScreenRuntime,
     screen_command,
@@ -23,9 +23,9 @@ from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 
+from .named_session import NamedSession, NamedSessionData
 from .session import Session
 from .session_factory import register_session
-from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
 
@@ -44,17 +44,12 @@ _NO_SHELL = "__DIAVLOS_NO_SHELL__"
 """What the host prints if the shell of the session has ended."""
 
 
-class ScreenSessionData(SessionResourceData, total=True):
+class ScreenSessionData(NamedSessionData, total=True):
     """Registry data for a screen session."""
-
-    handle_id: str
-    host: str | None
-    session_name: str
-    workspace: str
 
 
 @register_session(SessionType.SCREEN)
-class ScreenSession(SpooledSession):
+class ScreenSession(NamedSession):
     """A Diavlos session backed by a GNU Screen session.
 
     Attributes:
@@ -66,79 +61,14 @@ class ScreenSession(SpooledSession):
         registry: The session registry instance for persistence.
     """
 
-    session_name: str
-    workspace: str
     registry_schema = ScreenSessionData
     runtime_class = ScreenRuntime
     automatic = True
 
-    def __init__(
-        self,
-        transport: Transport,
-        *,
-        handle_id: str,
-        host: str | None,
-        session_name: str,
-        workspace: str,
-        registry: SessionRegistry,
-        mount_manager: MountManager | None = None,
-        forward_manager: ForwardManager | None = None,
-        reverse_forward_manager: ReverseForwardManager | None = None,
-    ) -> None:
-        """Initialize a screen session.
-
-        Args:
-            transport: The transport object for shell and file operations.
-            handle_id: The unique handle identifier for the session.
-            host: The host string, such as `user@address`, or `None` for local.
-            session_name: The name of the screen session.
-            workspace: The path to the workspace directory on the remote host.
-            registry: The session registry instance for persistence.
-            mount_manager: The manager of the session's mounts, or `None` to build one.
-            forward_manager: The manager of the session's port forwards, or `None` to build one.
-            reverse_forward_manager: The manager of the session's reverse port forwards, or `None`
-                to build one.
-
-        Raises:
-            RegistryDataError: If the handle isn't a safe path component.
-        """
-        super().__init__(
-            transport,
-            handle_id=handle_id,
-            host=host,
-            registry=registry,
-            mount_manager=mount_manager,
-            forward_manager=forward_manager,
-            reverse_forward_manager=reverse_forward_manager,
-        )
-        self.session_name = session_name
-        self.workspace = workspace
-        self._typing = asyncio.Lock()
-
-    @classmethod
-    async def from_registry_data(
-        cls, data: dict[str, Any], transport: Transport, registry: SessionRegistry
-    ) -> Self:
-        """Reconstruct a `ScreenSession` from registry data.
-
-        Args:
-            data: The dictionary of data associated with the session.
-            transport: The transport object for shell and file operations.
-            registry: The session registry instance for persistence.
-
-        Returns:
-            A new instance of `ScreenSession`.
-        """
-        session = cls(
-            transport,
-            handle_id=data["handle_id"],
-            host=data.get("host"),
-            session_name=data["session_name"],
-            workspace=data["workspace"],
-            registry=registry,
-        )
-        await session._reconcile_resources()
-        return session
+    @cached_property
+    def _typing(self) -> asyncio.Lock:
+        """The lock that one line holds while its chunks are typed."""
+        return asyncio.Lock()
 
     @classmethod
     async def create(
@@ -222,31 +152,6 @@ class ScreenSession(SpooledSession):
             "workspace": request.workspace,
             **request.resource_options(),
         }
-
-    def runtime_data(self) -> dict[str, Any]:
-        """Return the screen session name this session owns.
-
-        Returns:
-            The session data naming the screen session.
-        """
-        return {"handle_id": self.handle_id, "session_name": self.session_name}
-
-    async def run_cmd(self, command: str) -> str:
-        """Send a command to the screen session's shell without waiting for it to finish.
-
-        Args:
-            command: The command string to send.
-
-        Returns:
-            A confirmation message.
-
-        Raises:
-            SessionExecutionError: If the session ends before it takes the command.
-            TransportError: If the command can't be sent.
-        """
-        logger.debug("Sending a command to session %r", self.handle_id)
-        await self._deliver(command)
-        return f"Command sent to screen session: {self.session_name}"
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:
         """Capture the recent output of the screen session, without the empty rows after it.

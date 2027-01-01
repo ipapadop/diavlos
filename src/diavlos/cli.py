@@ -1118,6 +1118,22 @@ def search_options(args: argparse.Namespace) -> list[str]:
     ]
 
 
+def print_unrecorded(rows: list[dict[str, str | None]]) -> None:
+    """Print a table of the sessions that no record names, and their problems on stderr.
+
+    Args:
+        rows: The sessions.
+    """
+    layout = "{:<36}  {:<16}  {:<6}  {:<8}  {:<20}  {}"
+    print(layout.format("HANDLE", "NAME", "TYPE", "STATUS", "HOST", "DIRECTORY"))
+    for row in rows:
+        name, kind, root = (printable(row[key] or "-") for key in ("name", "type", "session_root"))
+        host = row["host"] or "local"
+        print(layout.format(row["handle_id"], name, kind, row["status"], host, root))
+        if row["error"] is not None:
+            print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
+
+
 async def list_unrecorded(file: RegistryFile, args: argparse.Namespace) -> int:
     """Print the sessions on one host that the registry file doesn't name.
 
@@ -1155,16 +1171,7 @@ async def list_unrecorded(file: RegistryFile, args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(rows, indent=2))
     else:
-        layout = "{:<36}  {:<16}  {:<6}  {:<8}  {:<20}  {}"
-        print(layout.format("HANDLE", "NAME", "TYPE", "STATUS", "HOST", "DIRECTORY"))
-        for row in rows:
-            name, kind, root = (
-                printable(row[key] or "-") for key in ("name", "type", "session_root")
-            )
-            host = row["host"] or "local"
-            print(layout.format(row["handle_id"], name, kind, row["status"], host, root))
-            if row["error"] is not None:
-                print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
+        print_unrecorded(rows)
     for session_type, reason in report.not_searched.items():
         print(f"{session_type} was not searched: {printable_lines(reason)}", file=sys.stderr)
     if rows:
@@ -2172,6 +2179,26 @@ def add_shell_commands(
     )
 
 
+def add_json_option(parser: argparse.ArgumentParser) -> None:
+    """Add the option that prints JSON in place of a table.
+
+    Args:
+        parser: The parser of the command.
+    """
+    parser.add_argument("--json", action="store_true", help="print JSON")
+
+
+def add_host_option(parser: argparse.ArgumentParser) -> None:
+    """Add the option that names the host of a session.
+
+    Args:
+        parser: The parser of the command.
+    """
+    parser.add_argument(
+        "--host", help="SSH host, such as user@address; the default is this machine"
+    )
+
+
 def add_unrecorded_options(parser: argparse.ArgumentParser, purpose: str) -> None:
     """Add the options that reach the sessions without a record.
 
@@ -2198,13 +2225,13 @@ def add_overview_commands(add_parser: Callable[..., argparse.ArgumentParser]) ->
     """
     command = add_parser("list", help="list the sessions with their status")
     command.set_defaults(run=list_sessions)
-    command.add_argument("--json", action="store_true", help="print JSON")
+    add_json_option(command)
     add_unrecorded_options(command, "list instead the sessions on a host that no record names")
     summary = "show one session, or all, with the jobs and forwards"
     command = add_parser("status", help=summary, description=f"{summary.capitalize()}.")
     command.set_defaults(run=show_status)
     command.add_argument("handle", nargs="?", help=f"{HANDLE_HELP}; the default is all sessions")
-    command.add_argument("--json", action="store_true", help="print JSON")
+    add_json_option(command)
 
 
 def add_job_commands(
@@ -2224,7 +2251,7 @@ def add_job_commands(
     add_command_line(command)
     command = add_parser("jobs", parents=[handle], help="list the jobs of a session")
     command.set_defaults(run=list_jobs)
-    command.add_argument("--json", action="store_true", help="print JSON")
+    add_json_option(command)
     job = argparse.ArgumentParser(add_help=False, parents=[handle])
     job.add_argument("job", help="ID of the job, or its first 4 or more characters")
     command = add_parser("logs", parents=[job], help="print what a job wrote")
@@ -2450,10 +2477,60 @@ def add_mount_commands(
     add_mount_options(command)
     command = add_parser("mounts", parents=[handle], help="list the mounts of a session")
     command.set_defaults(run=list_mounts)
-    command.add_argument("--json", action="store_true", help="print JSON")
+    add_json_option(command)
     command = add_parser("remove-mount", parents=[handle], help="unmount a directory")
     command.set_defaults(run=remove_mount)
     command.add_argument("target", help="its path in the session")
+
+
+def add_tunnel_command(
+    add_parser: Callable[..., argparse.ArgumentParser],
+    name: str,
+    handle: argparse.ArgumentParser,
+    *,
+    summary: str,
+    exposure: str,
+    port: str,
+    listen_option: str,
+    address_option: str,
+    source: str,
+) -> argparse.ArgumentParser:
+    """Add a command that makes a port reachable on another machine.
+
+    Args:
+        add_parser: The function that adds a command.
+        name: The name of the command.
+        handle: The parser of the handle, which the command takes first.
+        summary: What the command does.
+        exposure: Who can connect to the port.
+        port: The name of the argument for the port to reach.
+        listen_option: The option for the port to listen on.
+        address_option: The option for the address of the port to reach.
+        source: The machine that connects to that address.
+
+    Returns:
+        The parser of the command.
+    """
+    command = add_parser(
+        name,
+        parents=[handle],
+        help=summary,
+        description=f"{summary.capitalize()}. {exposure}",
+    )
+    command.add_argument(port, type=int, help="port to reach")
+    command.add_argument(
+        listen_option,
+        type=int,
+        metavar="PORT",
+        help="port to listen on; the default is a free one",
+    )
+    command.add_argument(
+        address_option,
+        default="127.0.0.1",
+        metavar="ADDRESS",
+        help=f"address that {source} reaches the port at; the default is %(default)s",
+    )
+    return command
 
 
 def add_forward_commands(
@@ -2465,58 +2542,38 @@ def add_forward_commands(
         add_parser: The function that adds a command.
         handle: The parser of the handle, which each command takes first.
     """
-    summary = "make a port of a session reachable on this machine, and print the local port"
-    command = add_parser(
+    command = add_tunnel_command(
+        add_parser,
         "forward",
-        parents=[handle],
-        help=summary,
-        description=f"{summary.capitalize()}. Every local user of this machine can connect "
-        "to it, and Diavlos adds no authentication.",
+        handle,
+        summary="make a port of a session reachable on this machine, and print the local port",
+        exposure="Every local user of this machine can connect to it, and Diavlos adds no "
+        "authentication.",
+        port="remote_port",
+        listen_option="--local-port",
+        address_option="--target-host",
+        source="the session host",
     )
     command.set_defaults(run=forward)
-    command.add_argument("remote_port", type=int, help="port to reach")
-    command.add_argument(
-        "--local-port",
-        type=int,
-        metavar="PORT",
-        help="port to listen on; the default is a free one",
-    )
-    command.add_argument(
-        "--target-host",
-        default="127.0.0.1",
-        metavar="ADDRESS",
-        help="address that the session host reaches the port at; the default is %(default)s",
-    )
-
-    summary = "make a port of this machine reachable from a session, and print its address there"
-    command = add_parser(
+    command = add_tunnel_command(
+        add_parser,
         "reverse-forward",
-        parents=[handle],
-        help=summary,
-        description=f"{summary.capitalize()}. Every local user of the session host can "
-        "connect to it, and so can every container there if the session is a container. Diavlos "
-        "adds no authentication.",
+        handle,
+        summary="make a port of this machine reachable from a session, and print its address there",
+        exposure="Every local user of the session host can connect to it, and so can every "
+        "container there if the session is a container. Diavlos adds no authentication.",
+        port="local_port",
+        listen_option="--remote-port",
+        address_option="--local-host",
+        source="this machine",
     )
     command.set_defaults(run=reverse_forward)
-    command.add_argument("local_port", type=int, help="port to reach")
-    command.add_argument(
-        "--remote-port",
-        type=int,
-        metavar="PORT",
-        help="port to listen on; the default is a free one",
-    )
-    command.add_argument(
-        "--local-host",
-        default="127.0.0.1",
-        metavar="ADDRESS",
-        help="address that this machine reaches the port at; the default is %(default)s",
-    )
 
     command = add_parser(
         "forwards", parents=[handle], help="list the forwards and reverse forwards of a session"
     )
     command.set_defaults(run=list_forwards)
-    command.add_argument("--json", action="store_true", help="print JSON")
+    add_json_option(command)
 
     port = argparse.ArgumentParser(add_help=False, parents=[handle])
     port.add_argument("local_port", type=int, help="its port on this machine")
@@ -2563,42 +2620,21 @@ def add_auto_commands(
 
     command = add_parser("tools", help="show which session types work on a host")
     command.set_defaults(run=show_tools)
-    command.add_argument(
-        "--host", help="SSH host, such as user@address; the default is this machine"
-    )
-    command.add_argument("--json", action="store_true", help="print JSON")
+    add_host_option(command)
+    add_json_option(command)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the parser, in which each command names the function that runs it.
+def add_create_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    """Add `create` with a command for each type of session, and `tools`.
 
-    Returns:
-        The argument parser.
+    Args:
+        add_parser: The function that adds a command.
     """
-    parser = argparse.ArgumentParser(
-        prog="diavlos-cli",
-        description="Manage Diavlos sessions kept in a JSON file.",
-        epilog=f"Guide for agents:\n  {AGENT_GUIDE}",
-        # The default one could break the address at its hyphen.
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument(
-        "--registry",
-        type=Path,
-        default=default_registry(),
-        metavar="FILE",
-        help=f"registry file; the default is ${REGISTRY_VARIABLE} or %(default)s",
-    )
-    parser.add_argument(
-        "-v", "--verbose", action="count", default=0, help="log changes; -vv logs every step"
-    )
-    commands = parser.add_subparsers(title="commands", required=True, metavar="COMMAND")
-
-    command = commands.add_parser("create", help="create a session and print its handle")
+    command = add_parser("create", help="create a session and print its handle")
     command.set_defaults(run=create)
     types = command.add_subparsers(title="types", required=True, dest="type", metavar="TYPE")
     host = argparse.ArgumentParser(add_help=False)
-    host.add_argument("--host", help="SSH host, such as user@address; the default is this machine")
+    add_host_option(host)
     host.add_argument("--label", metavar="TEXT", help="note that list shows, such as your name")
     root = argparse.ArgumentParser(add_help=False)
     root.add_argument(
@@ -2630,8 +2666,63 @@ def build_parser() -> argparse.ArgumentParser:
         "command forwards lists; can be repeated",
     )
     add_container_options(docker)
-    add_auto_commands(types.add_parser, commands.add_parser, [host, root])
+    add_auto_commands(types.add_parser, add_parser, [host, root])
 
+
+def add_end_commands(
+    add_parser: Callable[..., argparse.ArgumentParser], handle: argparse.ArgumentParser
+) -> None:
+    """Add the commands that release sessions.
+
+    Args:
+        add_parser: The function that adds a command.
+        handle: The parser of the handle, which `terminate` takes first.
+    """
+    command = add_parser("terminate", parents=[handle], help="end a session in any state")
+    command.add_argument(
+        "--keep-children",
+        action="store_true",
+        help="leave the processes running that outlive the terminal, also if they cannot be killed",
+    )
+    add_unrecorded_options(command, "end a session that no record names; needs the whole handle")
+    command.set_defaults(run=terminate)
+
+    command = add_parser("reconcile", help="release sessions that no longer run")
+    command.set_defaults(run=reconcile)
+    command.add_argument("--dry-run", action="store_true", help="only print what would be released")
+    command.add_argument(
+        "--incomplete",
+        action="store_true",
+        help="also release sessions whose creation or release was interrupted",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the parser, in which each command names the function that runs it.
+
+    Returns:
+        The argument parser.
+    """
+    parser = argparse.ArgumentParser(
+        prog="diavlos-cli",
+        description="Manage Diavlos sessions kept in a JSON file.",
+        epilog=f"Guide for agents:\n  {AGENT_GUIDE}",
+        # The default one could break the address at its hyphen.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--registry",
+        type=Path,
+        default=default_registry(),
+        metavar="FILE",
+        help=f"registry file; the default is ${REGISTRY_VARIABLE} or %(default)s",
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="count", default=0, help="log changes; -vv logs every step"
+    )
+    commands = parser.add_subparsers(title="commands", required=True, metavar="COMMAND")
+
+    add_create_commands(commands.add_parser)
     add_overview_commands(commands.add_parser)
 
     handle = argparse.ArgumentParser(add_help=False)
@@ -2645,24 +2736,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_copy_commands(commands.add_parser, handle)
     add_forward_commands(commands.add_parser, handle)
     add_mount_commands(commands.add_parser, handle)
-
-    command = commands.add_parser("terminate", parents=[handle], help="end a session in any state")
-    command.add_argument(
-        "--keep-children",
-        action="store_true",
-        help="leave the processes running that outlive the terminal, also if they cannot be killed",
-    )
-    add_unrecorded_options(command, "end a session that no record names; needs the whole handle")
-    command.set_defaults(run=terminate)
-
-    command = commands.add_parser("reconcile", help="release sessions that no longer run")
-    command.set_defaults(run=reconcile)
-    command.add_argument("--dry-run", action="store_true", help="only print what would be released")
-    command.add_argument(
-        "--incomplete",
-        action="store_true",
-        help="also release sessions whose creation or release was interrupted",
-    )
+    add_end_commands(commands.add_parser, handle)
     return parser
 
 
