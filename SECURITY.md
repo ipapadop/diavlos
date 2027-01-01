@@ -176,8 +176,8 @@ hosts](docs/sshfs-mounts.md#macos-session-hosts).
 #### An interactive attach applies the caller's ssh_config
 
 Commands and transfers forward nothing that the ssh_config of the caller sets. `interactive()` uses
-that ssh_config unchanged, on a master of its own. As a result, its agent, X11, and port forwarding
-open, and its `LocalCommand` runs.
+that ssh_config, except for a `RemoteCommand`, on a master of its own. As a result, its
+agent, X11, and port forwarding open, and its `LocalCommand` runs.
 
 A forwarded agent lets root and the session user on the session host sign with the keys of the
 caller. The agent and the port forwards stay open for as long as that master runs: during the attach

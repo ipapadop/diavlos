@@ -3,7 +3,8 @@
 # Instructions for agents
 
 This file gives the instructions for coding agents that work on this repository. Diavlos is a Python
-package that manages durable shell-like sessions in Docker, tmux, and dtach, locally or over SSH.
+package that manages durable shell-like sessions in Docker, tmux, screen, and dtach, locally or over
+SSH.
 [`README.md`](README.md) is the overview for users. If you only use Diavlos and do not change it,
 read the [skill](skills/diavlos/SKILL.md) instead.
 

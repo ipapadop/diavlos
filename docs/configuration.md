@@ -67,7 +67,7 @@ releases its record. [Reconciliation](registry.md#reconciliation) describes this
 The rendered shell snippets also use common utilities. The shell on the session host finds them on
 its own `PATH`, and no class variable names them: `sh`, `mkdir`, `rmdir`, `rm`, `mv`, `cat`,
 `printf`, `head`, `tail`, `tee`, `wc`, `ls`, `mkfifo`, `find`, `sleep`, `id`, `sed`, `cut`, `grep`,
-and `base64`. All except `base64` are POSIX utilities.
+`tr`, `touch`, `ps`, `uname`, and `base64`. All except `base64` are POSIX utilities.
 
 If a host lacks one of these programs, as macOS does, Diavlos uses a replacement:
 
@@ -105,7 +105,7 @@ Diavlos does not log an error that it raises.
 
 Messages name sessions by handle. They never contain command text, command output, or environment
 values. They do contain host paths, mount sources, and the names of containers, images, and tmux
-sessions.
+and screen sessions.
 
 ## Related pages
 

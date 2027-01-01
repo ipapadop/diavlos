@@ -125,8 +125,8 @@ if you set `address_family`.
 
 ### Commands and transfers
 
-`run()`, `push()`, and `pull()` forward nothing that your ssh_config sets for the host. Every tmux
-and dtach command and every Docker file copy goes through them. They pass these options:
+`run()`, `push()`, and `pull()` forward nothing that your ssh_config sets for the host. Every
+tmux, screen, and dtach command and every Docker file copy goes through them. They pass these options:
 
 | Option | Effect |
 |---|---|

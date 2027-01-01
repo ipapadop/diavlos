@@ -21,8 +21,8 @@ type needs are in [Requirements](requirements.md#required-programs).
 ## Session types
 
 Every session supports command execution, interactive attachment, file synchronization, rebuild from
-the registry, and termination. The [examples](../examples/README.md) show the arguments that are
-specific to each type.
+the registry, and termination. The [arguments of `create_session()`](#arguments-of-create_session)
+depend on the type.
 
 | Type | Runtime | Reached through |
 |---|---|---|
@@ -39,6 +39,34 @@ session root](#directory-of-the-session-root).
 A session can also own [forwards](forwards.md) and SSHFS mounts of caller directories. See
 [SSHFS mounts](sshfs-mounts.md).
 
+### Arguments of create_session()
+
+The first argument is the session type. All other arguments are keyword-only. Every built-in type takes
+these:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `host` | The host of the `Diavlos` object | The session host. Another host raises `SessionHostError` |
+| `user_data` | `None` | A value to store in the record. See [User data](registry.md#user-data) |
+| `mounts`, `mount_config` | None | The [SSHFS mounts](sshfs-mounts.md) and their configuration |
+| `forwards`, `reverse_forwards` | None | The [forwards](forwards.md) of the session |
+
+Each type also takes arguments of its own. An argument without a default is required:
+
+| Type | Argument | Default | Meaning |
+|---|---|---|---|
+| tmux, screen | `session_name` | | The name of the tmux or screen session |
+| tmux, screen, dtach | `workspace` | | The directory of the session. A dtach session [only records it](#dtach) by default |
+| tmux, dtach, Docker | `session_root_parent` | `/tmp` | The [directory of the session root](#directory-of-the-session-root) |
+| dtach | `shell` | `/bin/bash` | The shell that the session runs |
+| dtach | `enter_workspace` | `False` | If `True`, the shell starts in `workspace` |
+| dtach | `keep_log` | `False` | If `True`, the session [keeps a log](#keep-a-log-of-a-dtach-session) of its output |
+| dtach, Docker | `stop_timeout` | 2 for dtach, 1 for Docker | The [stop timeout](#stop-timeout) in seconds |
+| Docker | `image` | | The image of the container |
+| Docker | `name` | A name with the handle | The name of the container |
+| Docker | `options` | `None` | The [container options](#container-options) |
+| Docker | `late_mount_root` | `None` | The directory for [mounts that are added later](sshfs-mounts.md#mounting-into-a-running-container) |
+
 ### Docker
 
 A Docker session runs a container from the `image` that you give. To configure the container, use
@@ -48,6 +76,9 @@ A Docker session runs a container from the `image` that you give. To configure t
 
 A tmux session needs tmux 2.1 or later on the session host. On an older version, creation raises
 `SessionSetupError`.
+
+The session starts in the `workspace`. It must be a directory that the shell can enter, or creation
+fails.
 
 The session name must meet these rules, or creation raises `SessionSetupError`:
 
@@ -65,7 +96,7 @@ user started after the Diavlos session ended. Diavlos never types into it, captu
 
 ### screen
 
-A screen session needs GNU Screen 4.0 or newer on the session host. On an older version, creation
+A screen session needs GNU Screen 4.0 or later on the session host. On an older version, creation
 raises `SessionSetupError`. Screen 5.x uses the same commands. screen sessions are [not supported on a
 macOS session host](requirements.md#supported-platforms).
 
@@ -335,6 +366,9 @@ the SDK arguments, with two exceptions:
 Diavlos sets some arguments itself, to own and release the container. It refuses these arguments in
 `extra`: `auto_remove`, `detach`, `image`, `labels`, `name`, `ports`, `remove`, and `volumes`.
 
+An argument that Diavlos refuses, or a field with an invalid value, raises
+`ContainerConfigurationError` when you build the `ContainerOptions`.
+
 ## Running commands
 
 A session has two methods that run a command. To get the exit code and output of a command, use
@@ -476,8 +510,7 @@ The files stay for at least 10 minutes after the command has ended. Within that 
 - If `started` holds `1` and `rc` is absent, the command started and did not finish, for example because
   someone pressed Ctrl+C in the terminal. It may have done a part of its work.
 
-Later, an absent directory proves nothing. This section
-does not apply to Docker sessions.
+Later, an absent directory proves nothing. This section does not apply to Docker sessions.
 
 ### Interrupting a command
 
@@ -524,8 +557,9 @@ program that a script starts with `&` does. The shell inherits that, and cannot 
 
 A dtach session that an earlier version of Diavlos created cannot be interrupted.
 
-In a Docker session, commands do not wait for each other, so `interrupt()` raises
-`SessionExecutionError`. A [custom backend](custom-backends.md) can override it.
+A screen session has no way to interrupt its shell, so `interrupt()` raises `SessionExecutionError`.
+If a command hangs there, end the session. In a Docker session, commands do not wait for each other,
+so `interrupt()` raises the same error. A [custom backend](custom-backends.md) can override it.
 
 ### Commands that read input
 
@@ -700,8 +734,8 @@ Diavlos never logs command text, but the text can appear in these places:
   stays](#running-commands) for a while.
 - **The files of a job.** `start_job()` writes the command and `env` to private files, which stay
   until you remove the job or end the session.
-- **tmux scrollback and shell history.** tmux shows a `run_cmd()` line in the scrollback that
-  `capture_output()` returns. The shell in tmux can also save that line to its history. For
+- **Scrollback and shell history in tmux and screen.** Both show a `run_cmd()` line in the scrollback
+  that `capture_output()` returns. The shell can also save that line to its history. For
   `exec_cmd()`, the scrollback holds only the line that runs the spooled script, not the command.
   That line starts with a space, so a shell that ignores such lines does not save it to its history.
   Set `HISTCONTROL=ignorespace` in bash, or `setopt HIST_IGNORE_SPACE` in zsh.
@@ -718,6 +752,8 @@ scrollback is what an attached terminal shows:
 ```python
 print(await session.capture_output(lines=50))
 ```
+
+Without `lines`, it returns the last 200 lines.
 
 It does not report the output of one command. For that, use `exec_cmd()`. On tmux, screen, and
 dtach, the two do not overlap: `exec_cmd()` redirects the output of the command to the spool, so
@@ -828,7 +864,7 @@ The transfers run concurrently, so they can finish in any order. To run them in 
 | Exception | Cause |
 |---|---|
 | `ValueError` | The manifest cannot be read or is malformed, or `max_workers` is not positive. |
-| `BatchSyncError` | One or more transfers failed. Its `errors` list holds each failure, in manifest order. |
+| `BatchSyncError` | One or more transfers failed. Its `errors` list holds a `SyncFailure` for each one, with a `mapping` and an `error`, in manifest order. |
 
 ## Ending a session
 
@@ -852,7 +888,7 @@ example is a process that was started with `nohup`. `terminate()` kills these pr
 
 1. It sends `SIGTERM` to the process.
 2. If the process does not exit in time, it sends `SIGKILL`. The limit is two seconds for a tmux
-   session, and the `stop_timeout` for a dtach session.
+   or screen session, and the `stop_timeout` for a dtach session.
 
 `terminate()` cannot find a process that started a session of its own, for example with `setsid`.
 That process keeps running.
@@ -906,6 +942,29 @@ do one of these:
 
 - Pass `kill_children=False` to `terminate_session()` or `cleanup_session()`.
 - Pass `--keep-children` to [`diavlos-cli terminate`](cli.md#commands).
+
+## Errors
+
+Every exception of Diavlos derives from `DiavlosError`. An invalid argument can also raise
+`ValueError`.
+
+| Exception | Raised when |
+|---|---|
+| `SessionSetupError` | A creation fails. `failed_step` names the step: `preflight`, `session_root`, `mounts`, `runtime`, or `forwards`. It is `None` for any other failure. `handle_id` names the session, and `cleanup_error` holds a failure of the rollback. |
+| `NoUsableToolError` | No type can start an [automatic session](#automatic-sessions). It is a `SessionSetupError`. |
+| `SessionStateError` | The state of the session does not allow the call, for example after `terminate()`. |
+| `SessionHostError` | The session is on a host that the `Diavlos` object does not serve. |
+| `SessionExecutionError` | The session cannot run a command or a job to its end, or cannot read its result or output. A nonzero exit code raises it from [`CommandResult.check()`](#running-commands), and from `run_cmd()` in a Docker session, but not from `exec_cmd()`. |
+| `SessionTimeoutError` | A command or job does not end before its `timeout`. |
+| `SessionCleanupError` | A release leaves something behind. `failures` names each resource. See [Interrupted sessions](registry.md#interrupted-sessions). |
+| `BatchSyncError` | A transfer of a [manifest](#copy-the-files-of-a-manifest) fails. |
+| `ContainerConfigurationError` | The [container options](#container-options) are invalid. |
+| `TransportError` | A command or a copy of the transport fails. See [Failed commands](transports.md#failed-commands). |
+| `RegistryDataError` | A record is invalid. See [Record contents](registry.md#record-contents). |
+| `RegistryConflictError`, `RegistryLockError` | Another process changed the record, or holds the lock of the file. See [Save to a file](registry.md#save-to-a-file). |
+
+Forwards and mounts have exceptions of their own. See [Errors of forwards](forwards.md#errors) and
+[Errors of mounts](sshfs-mounts.md#errors).
 
 ## Related pages
 

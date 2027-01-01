@@ -76,9 +76,8 @@ tap:
 brew install --cask macos-fuse-t/cask/fuse-t macos-fuse-t/cask/fuse-t-sshfs
 ```
 
-It installs `/usr/local/bin/sshfs`. If that directory is not
-on the `PATH` of a command over SSH, see [macOS session hosts](requirements.md#macos-session-hosts)
-for how to extend it.
+It installs `/usr/local/bin/sshfs`. If that directory is not on the `PATH` of a command over SSH,
+see [macOS session hosts](requirements.md#macos-session-hosts) for how to extend it.
 
 > **Caution:** Every local user of the Mac can read the files of the caller through a FUSE-T mount,
 > and write to them if the mount is read-write. This includes files that only their owner can read.

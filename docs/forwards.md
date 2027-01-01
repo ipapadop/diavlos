@@ -39,6 +39,14 @@ session = await diavlos.create_session(
 print(session.forwards[0].local_port)  # A free port, unless local_port= names one.
 ```
 
+The fields of a `ForwardSpec` are keyword-only:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `remote_port` | required | The port to reach in the session. |
+| `local_port` | `None` | The port on the caller. `None` takes a free port, or `remote_port` for a [session on the caller](#sessions-on-the-caller) without a container. |
+| `target_host` | `127.0.0.1` | The address of the port, as the session host reaches it. Not for Docker sessions. |
+
 [`examples/forward.py`](../examples/forward.py) serves HTTP from a tmux session and
 sends several requests through one forward at once.
 
@@ -146,6 +154,14 @@ broker = session.reverse_forwards[0]
 print(broker.remote_host, broker.remote_port)  # For example, 127.0.0.1 40621.
 ```
 
+The fields of a `ReverseForwardSpec` are keyword-only:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `local_port` | required | The port of the caller to reach. |
+| `remote_port` | `None` | The port that the session connects to. `None` lets the session host choose one. |
+| `local_host` | `127.0.0.1` | The address of the port, as the caller reaches it. |
+
 If you do not set `remote_port`, the session host chooses a free port. Several sessions on one host
 can then each reach the same service of the caller. To ask for a specific port, set `remote_port=`.
 
@@ -160,8 +176,8 @@ To change the reverse forwards while the session runs, use `add_reverse_forwards
 `remove_reverse_forward(local_port)`.
 
 A tmux, screen, or dtach session on the caller already reaches the ports of the caller, so its
-reverse forwards own no tunnel. A local Docker session takes no reverse forwards, because no SSH
-connection would carry them.
+reverse forwards own no tunnel. Their `remote_port` can only be the `local_port`. A local Docker
+session takes no reverse forwards, because no SSH connection would carry them.
 
 ### Reverse forwards of a remote Docker session
 
@@ -193,6 +209,17 @@ success:
 Diavlos therefore checks the listeners of the Docker host with `ss`, or with `netstat` on a host
 without `ss`. It fails a reverse forward that listens anywhere but the gateway, or the loopback if
 there is a virtual machine, with a message that names the setting it needs.
+
+## Errors
+
+| Exception | Raised when |
+|---|---|
+| `ForwardConfigurationError` | A forward is invalid, two forwards ask for the same port, the session cannot take the forward, or no forward has the port to remove. |
+| `ForwardSetupError` | A forward cannot be opened or restored. |
+| `ForwardCleanupError` | `remove_forward()` or `remove_reverse_forward()` cannot close the tunnel. The forward stays recorded. |
+
+If a declared forward cannot be opened after the session is recorded, creation raises
+`SessionSetupError`. All of them derive from `DiavlosError`.
 
 ## Related pages
 
