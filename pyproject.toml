@@ -26,6 +26,7 @@ keywords = [
     "coding-agents",
     "docker",
     "dtach",
+    "gnu-screen",
     "llm-agents",
     "port-forwarding",
     "remote-execution",
