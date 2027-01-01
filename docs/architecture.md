@@ -5,9 +5,9 @@
 This page describes the components of Diavlos, the design rules that they follow, the reason for
 each rule, and where the code is. The component pages describe how to use each feature.
 
-Diavlos manages remote and local shell-like sessions across Docker, tmux, dtach, SSH, and local
-transports. It is a small orchestration layer. It creates sessions, rebuilds them from a registry,
-runs commands, opens interactive shells, and synchronizes files.
+Diavlos manages remote and local shell-like sessions across Docker, tmux, screen, dtach, SSH, and
+local transports. It is a small orchestration layer. It creates sessions, rebuilds them from a
+registry, runs commands, opens interactive shells, and synchronizes files.
 
 This page uses these terms:
 
@@ -17,7 +17,7 @@ This page uses these terms:
 | Session host | The machine where the session runs; for a session without a host, the caller |
 | Handle | The identifier of a session, and the key of its record |
 | Record | One registry entry |
-| Runtime | The tmux, dtach, or container process that a session runs on |
+| Runtime | The tmux, screen, dtach, or container process that a session runs on |
 | Release | To undo the ownership of a resource, such as a runtime, a mount, or a forward |
 
 ## Components
@@ -36,6 +36,7 @@ flowchart TD
 
     Session --- Docker["DockerSession"]
     Session --- Tmux["TmuxSession"]
+    Session --- Screen["ScreenSession"]
     Session --- Dtach["DtachSession"]
 
     Docker --> SDK["Docker SDK"]
@@ -108,10 +109,11 @@ root: `diavlos-session-<handle>`, in `/tmp` or in the `session_root_parent` of t
 
 | Subdirectory | Content |
 |---|---|
-| `exec` | The `exec_cmd()` spool of a tmux or dtach session |
-| `jobs` | The files of the [jobs](#jobs) of a tmux or dtach session |
+| `exec` | The `exec_cmd()` spool of a tmux, screen, or dtach session |
+| `jobs` | The files of the [jobs](#jobs) of a tmux, screen, or dtach session |
 | `docker` | The staging directories for Docker copies |
 | `dtach` | The dtach socket, the FIFO, and the optional output log |
+| `screen` | The private `SCREENDIR` of a screen session, with its socket |
 | `mounts` | The staged and late mount points of a Docker session |
 
 `create_session` in `session/lifecycle.py` makes the session root with mode 0700 before anything
@@ -344,12 +346,12 @@ apply:
   session then counts as running. `needs_kill()` ignores the shell, so that a release still ends the
   screen process and its other windows.
 
-### Command results in tmux and dtach
+### Command results in tmux, screen, and dtach
 
-A tmux or dtach shell takes a line of text and reports nothing back. The spool in the session root
-therefore collects the exit code and the output of each `exec_cmd()` call. The input of the command
-is empty, because the shell reads its next line from the same terminal. The command runs in the
-session's own shell, or in a subshell if the call gives `cwd` or `env`. See [Running
+A tmux, screen, or dtach shell takes a line of text and reports nothing back. The spool in the
+session root therefore collects the exit code and the output of each `exec_cmd()` call. The input of
+the command is empty, because the shell reads its next line from the same terminal. The command runs
+in the session's own shell, or in a subshell if the call gives `cwd` or `env`. See [Running
 commands](sessions.md#running-commands).
 
 The terminal of a tmux session is shared with the people who attach to it. Two rules keep a command
@@ -434,8 +436,8 @@ second copy of the state could go stale, and the session already owns the direct
 
 ## Mounts
 
-A session can own SSHFS mounts of caller directories. Tmux, dtach, and Docker sessions support them.
-A mount is declared at creation, or added and removed while the session runs.
+A session can own SSHFS mounts of caller directories. Tmux, screen, dtach, and Docker sessions
+support them. A mount is declared at creation, or added and removed while the session runs.
 
 ### Validation
 
@@ -444,9 +446,9 @@ lifecycle uses the same validator before it records or acquires a resource.
 
 ### Mount points
 
-A tmux or dtach session has its mounts at their target paths. A Docker container has a mount
-namespace of its own, so Diavlos stages its mounts in `<session root>/mounts` and the container
-binds them:
+A tmux, screen, or dtach session has its mounts at their target paths. A Docker container has a
+mount namespace of its own, so Diavlos stages its mounts in `<session root>/mounts` and the
+container binds them:
 
 | Mount | Path in `<session root>/mounts` | Reason |
 |---|---|---|
@@ -751,9 +753,9 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
-| `spooled_session.py` | `SpooledSession`, the base class of tmux and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
+| `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
 | `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, and `run_cmd()`. |
-| `spool.py` | Collects exit codes and output for tmux and dtach. |
+| `spool.py` | Collects exit codes and output for tmux, screen, and dtach. |
 | `ended_session.py` | `EndedSession`, the jobs of a session whose runtime is gone. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
 | `job_files.py` | The files of a job, and the shell commands that write, probe, read, and cancel it. |

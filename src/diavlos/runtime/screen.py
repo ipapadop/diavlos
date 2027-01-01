@@ -30,16 +30,17 @@ from .named_runtime import NamedRuntime
 from .process_sessions import with_session_variable
 from .runtime import RuntimeStatus, seconds_for_each
 
-STOP_TIMEOUT_SECONDS = 2
-"""Default seconds a screen process has to exit on `SIGTERM` before it is sent `SIGKILL`."""
-
 # Screen `stuff` interprets backslash escapes and expands `^` control sequences and `$`. Escape
 # them so the shell receives the text verbatim.
 _STUFF_ESCAPE = str.maketrans({"\\": r"\\", "$": r"\$", "^": r"\^"})
 
-# Conservative chunk size for `stuff`: long lines are lost silently by screen (about 3000 chars
-# failed in testing, about 600 worked; the exact limit is unknown).
-STUFF_CHUNK = 200
+STUFF_CHUNK = 720
+"""The most bytes of escaped text that one `stuff` types.
+
+Screen has a buffer of 768 bytes for the command, and types nothing if it doesn't fit. Screen types
+one `stuff` at once, so a line that fits can't mix with a line from another process. The lines of
+`exec_cmd()` and of jobs fit, also with the longest handle.
+"""
 
 # The socket is `<SCREENDIR>/<pid>.<name>`, and a socket address holds 107 bytes on Linux. A
 # SCREENDIR below `/tmp` takes 64 and a process ID up to 7. Screen truncates or fails on a longer
@@ -59,46 +60,29 @@ def escape_stuff(text: str) -> str:
     return text.translate(_STUFF_ESCAPE)
 
 
-def chunk_stuff(text: str, size: int = STUFF_CHUNK) -> list[str]:
-    """Split text into screen-safe `stuff` chunks.
+def stuff_chunks(text: str, size: int = STUFF_CHUNK) -> list[str]:
+    """Escape text for `stuff`, and split it into chunks that screen accepts.
 
     Args:
-        text: The escaped or unescaped text to split.
-        size: The maximum chunk size.
+        text: The literal text to send.
+        size: The most bytes of a chunk.
 
     Returns:
-        The chunks, in order. An empty input yields one empty chunk.
+        The escaped chunks, in order. No character or escape sequence is split.
     """
-    if not text:
-        return [""]
-    return [text[index : index + size] for index in range(0, len(text), size)]
-
-
-@dataclass(frozen=True, slots=True)
-class ScreenCommand(Command):
-    """A `screen` command that runs against one session in its private SCREENDIR.
-
-    Attributes:
-        screen_dir: The private SCREENDIR holding the session's socket.
-        session_name: The screen session name.
-        args: The screen arguments, such as `("-X", "quit")`.
-        executable: The screen program.
-    """
-
-    screen_dir: str
-    session_name: str
-    args: tuple[str, ...]
-    executable: str = "screen"
-
-    def render(self) -> str:
-        """Render the command.
-
-        Returns:
-            The shell command string.
-        """
-        return screen_command(
-            self.screen_dir, self.session_name, *self.args, executable=self.executable
-        )
+    chunks: list[str] = []
+    chunk = ""
+    used = 0
+    for character in text:
+        escaped = escape_stuff(character)
+        length = len(os.fsencode(escaped))
+        if used + length > size:
+            chunks.append(chunk)
+            chunk = ""
+            used = 0
+        chunk += escaped
+        used += length
+    return [*chunks, chunk]
 
 
 def screen_command(
@@ -522,11 +506,7 @@ class ScreenRuntime(NamedRuntime):
         """
         present = cls._print_status(RuntimeStatus.PRESENT)
         absent = cls._print_status(RuntimeStatus.ABSENT)
-        timeout = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
-        listed = (
-            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
-            f"{timeout} {shlex.quote(cls.executable)} -ls {shlex.quote(locator)}"
-        )
+        listed = cls._list_command(connection, locator)
         # `screen -ls` exits 0 when a session matches and 1 when none match. A session whose
         # process was killed shows as `Dead ???` and still exits 0, so the listing is read too:
         # a dead socket is absent.
@@ -615,6 +595,22 @@ class ScreenRuntime(NamedRuntime):
         )
 
     @classmethod
+    def _list_command(cls, connection: ScreenConnection, locator: str) -> str:
+        """Render `screen -ls` for one session, within the time limit of a probe.
+
+        Args:
+            connection: The session identity.
+            locator: The screen session name.
+
+        Returns:
+            The shell command.
+        """
+        return (
+            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
+            f"{cls._bounded(cls.executable, '-ls', locator)}"
+        )
+
+    @classmethod
     def _quit_command(cls, connection: ScreenConnection, locator: str) -> str:
         """Render a command that quits the screen session and waits until it is gone.
 
@@ -648,11 +644,7 @@ class ScreenRuntime(NamedRuntime):
             The shell command, which exits the shell with an error if the session stays, or if
             screen can't be asked.
         """
-        listed = (
-            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
-            f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
-            f"{shlex.quote(cls.executable)} -ls {shlex.quote(locator)}"
-        )
+        listed = cls._list_command(connection, locator)
         stays = shlex.quote(f"screen session did not exit: {locator}")
         return (
             "screen_polls=0; "

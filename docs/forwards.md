@@ -64,7 +64,7 @@ Mounts work the same way, with `add_mounts()` and `remove_mount()`. See
 ### Sessions on the caller
 
 A session on the caller already reaches its own ports, so its forwards resolve to the port itself
-and own no tunnel. A local tmux or dtach session therefore rejects a forward with another
+and own no tunnel. A local tmux, screen, or dtach session therefore rejects a forward with another
 `local_port` or another `target_host`.
 
 ### Docker sessions
@@ -120,9 +120,9 @@ failure to release a mount, and keeps the record for a retry.
 > **Caution:** Reverse-forward only a service that authenticates its clients. Diavlos adds no
 > authentication.
 >
-> - For a tmux or dtach session, a reverse forward listens on the loopback of the session host, so
->   every local user of that host can connect. A service without authentication is acceptable only
->   if you trust every user there.
+> - For a tmux, screen, or dtach session, a reverse forward listens on the loopback of the session
+>   host, so every local user of that host can connect. A service without authentication is
+>   acceptable only if you trust every user there.
 > - For a Docker session, it listens on the gateway of the container. The gateway is an address of
 >   the Docker host, not of the container, and by default Docker does not filter traffic from
 >   containers to their host. Every container on that host, on any network, and every local user of
@@ -159,9 +159,9 @@ session to a service on the caller.
 To change the reverse forwards while the session runs, use `add_reverse_forwards()` and
 `remove_reverse_forward(local_port)`.
 
-A tmux or dtach session on the caller already reaches the ports of the caller, so its reverse
-forwards own no tunnel. A local Docker session takes no reverse forwards, because no SSH connection
-would carry them.
+A tmux, screen, or dtach session on the caller already reaches the ports of the caller, so its
+reverse forwards own no tunnel. A local Docker session takes no reverse forwards, because no SSH
+connection would carry them.
 
 ### Reverse forwards of a remote Docker session
 

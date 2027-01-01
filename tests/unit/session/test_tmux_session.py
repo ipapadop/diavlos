@@ -107,6 +107,7 @@ async def test_run_cmd(mock_transport: MagicMock, tmux_session: TmuxSession) -> 
                 "\v\x15echo hello\r",
                 owner="test-handle",
                 pane=True,
+                leave_mode=True,
             )
         )
     )

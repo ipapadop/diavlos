@@ -129,7 +129,8 @@ class MountDirectories:
         Returns:
             A shell command printing one directory-state sentinel.
         """
-        quoted_path = shlex.quote(path)
+        # Without a `/` or `/.` at the end, with which the shell would follow a symbolic link.
+        quoted_path = shlex.quote(str(PurePosixPath(path)))
         sentinels = {state: shlex.quote(f"{cls._sentinel(state)}\\n") for state in DirectoryState}
         return (
             f"if [ -L {quoted_path} ]; then printf {sentinels[DirectoryState.SYMLINK]}; "

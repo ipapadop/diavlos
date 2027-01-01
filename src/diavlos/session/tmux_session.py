@@ -171,7 +171,7 @@ class TmuxSession(NamedSession):
 
     async def _send_interrupt(self) -> None:
         """Press Ctrl+C in the tmux session's shell."""
-        await self.transport.run(self._tmux_command("send-keys", "C-c", pane=True))
+        await self.transport.run(self._keys_command("C-c"))
 
     def _line_command(self, line: str) -> str:
         """Render typing one line into the tmux session's shell and pressing Enter.
@@ -190,7 +190,7 @@ class TmuxSession(NamedSession):
         Returns:
             The command. It never waits for the shell, and not for long if tmux hangs.
         """
-        send = self._tmux_command("send-keys", "-l", "--", f"{_CLEAR_LINE}{line}\r", pane=True)
+        send = self._keys_command("-l", "--", f"{_CLEAR_LINE}{line}\r")
         return cast("type[TmuxRuntime]", self.runtime_class).bounded(send)
 
     async def _send_line(self, line: str) -> None:
@@ -200,6 +200,20 @@ class TmuxSession(NamedSession):
             line: The shell line to send.
         """
         await self.transport.run(self._line_command(line))
+
+    def _keys_command(self, *args: str) -> str:
+        """Render `send-keys` for the shell, also while a person scrolls in the pane.
+
+        Args:
+            *args: The arguments following the target.
+
+        Returns:
+            The shell snippet running the command.
+        """
+        runtime = cast("type[TmuxRuntime]", self.runtime_class)
+        return runtime.targeted_command(
+            self.session_name, "send-keys", *args, owner=self.handle_id, pane=True, leave_mode=True
+        )
 
     def _tmux_command(self, subcommand: str, *args: str, pane: bool = False) -> str:
         """Render a tmux command that targets exactly this session, by name and tag.

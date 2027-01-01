@@ -451,6 +451,26 @@ async def test_typed_text_does_not_run(
 
 
 @pytest.mark.local
+async def test_scrolling_does_not_take_the_keys(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """A person who scrolled leaves the pane in copy mode, which reads keys as its own commands."""
+    session = await _session(request, local_tmux_transport, isolated_registry)
+    scroll = f"tmux copy-mode -t ={session.session_name}:"
+
+    await local_tmux_transport.run(scroll)
+    assert (await session.exec_cmd("echo ran", timeout=20)).stdout == "ran\n"
+    await local_tmux_transport.run(scroll)
+    assert (await (await session.start_job("echo job")).wait(timeout=20)).stdout == "job\n"
+
+    await session.run_cmd("sleep 60")
+    await local_tmux_transport.run(scroll)
+    await session.interrupt(timeout=20)
+
+
+@pytest.mark.local
 async def test_work_stays_in_the_original_pane(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,

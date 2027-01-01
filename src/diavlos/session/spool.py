@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Collecting command results from a session that only accepts a line of shell.
 
-tmux and dtach hand a line of text to a shell that is already running. Neither gives the
-caller an exit code or a place to read output from, so both backends run a command in the
+tmux, screen, and dtach hand a line of text to a shell that is already running. None gives the
+caller an exit code or a place to read output from, so these backends run a command in the
 same way:
 
 1. Diavlos writes the command text to a script file in a spool directory of its own.

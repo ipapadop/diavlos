@@ -2163,3 +2163,27 @@ async def test_docker_daemon_never_answers(
     assert not closed.is_set()
     release.set()
     assert await asyncio.to_thread(closed.wait, 10)
+
+
+async def test_exec_cmd_waits_after_the_end_of_the_output() -> None:
+    """A command that redirects its own output runs on after Docker has closed the streams."""
+    client = exec_client(None)
+    client.api.exec_inspect.side_effect = [
+        {"Running": True, "ExitCode": None},
+        {"Running": True, "ExitCode": None},
+        {"Running": False, "ExitCode": 3},
+    ]
+
+    result = await _exec_session(client).exec_cmd("exec > log 2>&1; make")
+
+    assert result.exit_code == 3
+
+
+async def test_run_cmd_error_has_the_exit_code() -> None:
+    client = MagicMock()
+    client.containers.get.return_value.exec_run.return_value = (7, b"bad")
+
+    with pytest.raises(SessionExecutionError) as caught:
+        await _exec_session(client).run_cmd("false")
+
+    assert caught.value.exit_code == 7

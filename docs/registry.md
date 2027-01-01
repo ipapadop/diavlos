@@ -120,8 +120,8 @@ Each record has these parts:
 | `data` | The data that Diavlos manages. It must match the schema of the type exactly. |
 | `user_data` | A value of the caller. See [User data](#user-data). |
 
-The schemas of the built-in types are `DockerSessionData`, `TmuxSessionData`, and
-`DtachSessionData`. The `handle_id` in `data` must be equal to the key of the record.
+The schemas of the built-in types are `DockerSessionData`, `TmuxSessionData`, `ScreenSessionData`,
+and `DtachSessionData`. The `handle_id` in `data` must be equal to the key of the record.
 
 A handle names host paths that cleanup removes. It must therefore have 1 to 40 characters, each a
 letter, a digit, `_`, `.`, or `-`, and it must start with a letter or digit. Generated handles are

@@ -86,8 +86,8 @@ def _is_one_address(value: str) -> bool:
 def validate_listen_address(value: str) -> None:
     """Check that a tunnel's listening address on the session's host is a single address.
 
-    Diavlos listens on loopback for a tmux or dtach session and on the container's gateway
-    for a Docker one, never on a name or a wildcard. A wildcard such as `0.0.0.0` would
+    Diavlos listens on loopback for a tmux, screen, or dtach session and on the container's
+    gateway for a Docker one, never on a name or a wildcard. A wildcard such as `0.0.0.0` would
     expose a port of the caller's machine to every network the session's host is on, where
     its sshd allows the client to choose the address.
 
@@ -151,7 +151,7 @@ class ForwardSpec:
     Attributes:
         remote_port: The port to reach inside the session.
         local_port: The port to offer it on locally. If `None`, takes a free one, or `remote_port`
-            for a tmux or dtach session on the local machine, which accepts no other.
+            for a tmux, screen, or dtach session on the local machine, which accepts no other.
         target_host: The address the port is reached at from the session's host.
     """
 

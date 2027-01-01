@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A session in a Docker container."""
 
+import asyncio
 import logging
 import os
 import shlex
@@ -80,6 +81,9 @@ logger = logging.getLogger(__name__)
 SHELL_LAUNCHER = "if command -v bash >/dev/null 2>&1; then exec bash; fi; exec sh"
 """Script `interactive_shell()` runs with `/bin/sh -c`: bash if the image has it, else sh."""
 
+_FIRST_EXIT_POLL_SECONDS = 0.05
+_LONGEST_EXIT_POLL_SECONDS = 1.0
+"""Waits for the exit of a command whose output has ended. Each one is twice as long as the last."""
 
 JOBS_ROOT_PREFIX = "/tmp/diavlos-jobs-"  # noqa: S108 - in the container
 """Prefix the handle is appended to, for the directory in the container that holds its jobs."""
@@ -430,7 +434,7 @@ class DockerSession(Session):
 
         if exit_code != 0:
             msg = f"Command failed with exit code {exit_code}: {output_str}"
-            raise SessionExecutionError(msg)
+            raise SessionExecutionError(msg, exit_code=exit_code)
         return output_str
 
     async def exec_cmd(
@@ -473,7 +477,10 @@ class DockerSession(Session):
         stdout, stderr = OutputEnd(max_output_bytes), OutputEnd(max_output_bytes)
         try:
             exit_code = await within(
-                call_in_thread(partial(self._exec_run, command, cwd, env, stdout, stderr)), timeout
+                self._exec_to_end(
+                    command, partial(self._exec_run, command, cwd, env, stdout, stderr)
+                ),
+                timeout,
             )
         except TimeoutError:
             msg = f"Command did not finish within {timeout} seconds: {command}"
@@ -819,6 +826,37 @@ class DockerSession(Session):
 
             await self.transport.pull(str(staged), local_path)
 
+    async def _exec_to_end(self, command: str, run: Callable[[], str]) -> int:
+        """Run one command in the container, and wait until it has ended.
+
+        Args:
+            command: The command string, for an error.
+            run: Runs the command until its output ends, and returns the ID of the exec. Blocks.
+
+        Returns:
+            The exit code.
+
+        Raises:
+            SessionExecutionError: If the Docker daemon can't run the command, or reports no exit
+                code.
+        """
+        exec_id = await call_in_thread(run)
+
+        def inspect() -> dict[str, Any]:
+            failure = f"Could not get the exit code from container {self.container_id!r}"
+            with daemon_errors(SessionExecutionError, failure):
+                return cast("Any", self.docker_client.api).exec_inspect(exec_id)
+
+        # A command that closed or redirected its own output still runs after the end of it.
+        delay = _FIRST_EXIT_POLL_SECONDS
+        while (state := await call_in_thread(inspect)).get("Running"):
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _LONGEST_EXIT_POLL_SECONDS)
+        if state["ExitCode"] is None:
+            msg = f"The Docker daemon reported no exit code for the command: {command}"
+            raise SessionExecutionError(msg)
+        return int(state["ExitCode"])
+
     def _exec_run(
         self,
         command: str,
@@ -826,8 +864,8 @@ class DockerSession(Session):
         env: Mapping[str, str] | None,
         stdout: OutputEnd,
         stderr: OutputEnd,
-    ) -> int:
-        """Run one command in the container and separate its two output streams.
+    ) -> str:
+        """Run one command in the container until its output ends, and separate its two streams.
 
         Args:
             command: The command string to run.
@@ -837,11 +875,10 @@ class DockerSession(Session):
             stderr: What takes the standard error.
 
         Returns:
-            The exit code.
+            The ID of the exec, which has the exit code once the command has ended.
 
         Raises:
-            SessionExecutionError: If the Docker daemon can't run the command, or reports no exit
-                code.
+            SessionExecutionError: If the Docker daemon can't run the command.
         """
         failure = f"Could not run a command in container {self.container_id!r}"
         with daemon_errors(SessionExecutionError, failure):
@@ -859,11 +896,7 @@ class DockerSession(Session):
             with closing(getattr(connection, "_response", connection)):
                 for stream, data in cast("Any", docker_socket).frames_iter(connection, tty=False):
                     (stderr if stream == docker_socket.STDERR else stdout).extend(data)
-            exit_code = api.exec_inspect(exec_id)["ExitCode"]
-        if exit_code is None:
-            msg = f"The Docker daemon reported no exit code for the command: {command}"
-            raise SessionExecutionError(msg)
-        return int(exit_code)
+        return exec_id
 
     async def _run_docker_cp(self, staging: PurePosixPath, source: str, destination: str) -> None:
         """Run `docker cp` on the Docker host in a way that `_host_staging` can stop.

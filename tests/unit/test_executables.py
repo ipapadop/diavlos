@@ -90,7 +90,7 @@ async def test_tmux_session_commands(
     await session.interactive_shell()
 
     rendered = _rendered(transport)
-    assert "/opt/bin/tmux send-keys" in rendered
+    assert "/opt/bin/tmux if-shell" in rendered
     assert "/opt/bin/tmux capture-pane" in rendered
     assert "/opt/bin/tmux attach" in rendered
 

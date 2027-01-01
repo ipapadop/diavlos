@@ -12,8 +12,8 @@ The session owns its mounts:
 - You can add more mounts while the session runs.
 - Termination releases all of them.
 
-A tmux or dtach session sees its mounts directly on the session host. For a Docker session, Diavlos
-makes the mounts on the session host and binds those paths into the container. See [Docker
+A tmux, screen, or dtach session sees its mounts directly on the session host. For a Docker session,
+Diavlos makes the mounts on the session host and binds those paths into the container. See [Docker
 sessions](#docker-sessions).
 
 ## Reverse topology
@@ -139,9 +139,9 @@ finally:
 `session.terminate()` unmounts every mount that the session made. It removes only the directories
 that Diavlos made.
 
-`diavlos.get_session(handle_id)` rebuilds the session and checks each mount. For tmux and dtach
-sessions, it restores each missing mount. It cannot repair the declared mounts of a container. See
-[Limits of declared mounts](#limits-of-declared-mounts).
+`diavlos.get_session(handle_id)` rebuilds the session and checks each mount. For tmux, screen, and
+dtach sessions, it restores each missing mount. It cannot repair the declared mounts of a container.
+See [Limits of declared mounts](#limits-of-declared-mounts).
 
 ### MountSpec
 
@@ -154,9 +154,10 @@ sessions, it restores each missing mount. It cannot repair the declared mounts o
 **Caution: The access mode limits the mount, not the key.** The session host enforces the read-only
 mode and `source_path` in its FUSE mount. But the key that it authenticates with, which is
 `identity_file` or its default key, logs in as the caller account. Every process of the session host
-user can use that key, including the commands of a tmux or dtach session. An unrestricted key opens
-a shell or an SFTP session with the full access of the account. Restrict the key as described in
-[Restricting the mount key](#restricting-the-mount-key), and prefer the read-only default.
+user can use that key, including the commands of a tmux, screen, or dtach session. An unrestricted
+key opens a shell or an SFTP session with the full access of the account. Restrict the key as
+described in [Restricting the mount key](#restricting-the-mount-key), and prefer the read-only
+default.
 
 ### Mount targets
 
@@ -175,8 +176,9 @@ the configuration must be valid.
 
 ## Adding and removing mounts later
 
-A running tmux or dtach session can add and remove mounts, and you do not have to create the session
-again. For Docker, see [Mounting into a running container](#mounting-into-a-running-container).
+A running tmux, screen, or dtach session can add and remove mounts, and you do not have to create
+the session again. For Docker, see [Mounting into a running
+container](#mounting-into-a-running-container).
 
 ```python
 await session.add_mounts([MountSpec("/srv/data", "/workspace/data")], config)
@@ -208,8 +210,8 @@ way.
 ## Mount identity
 
 Diavlos names each mount that it makes, because a target outlives its mount. After a restart of the
-session host or a manual `umount`, the record of a tmux or dtach session still names the target. A
-newer session or the user can then mount something else there.
+session host or a manual `umount`, the record of a tmux, screen, or dtach session still names the
+target. A newer session or the user can then mount something else there.
 
 Before each mount, Diavlos records a random tag, `diavlos-<32 hex digits>`, and passes it to sshfs
 as `-o fsname=<tag>`, and on a host without `fusermount` also as `-o volname=<tag>`. The mount table of the session host
@@ -371,7 +373,7 @@ These rules apply:
 
 While the container runs, you can remove only the mounts under `late_mount_root`. The declared
 mounts stay bound into the container until it stops. A rebuild of the session restores an added
-mount that is missing or stale, as it does for tmux and dtach.
+mount that is missing or stale, as it does for tmux, screen, and dtach.
 
 ## SSHFSConfig
 
