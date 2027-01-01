@@ -42,8 +42,8 @@ except DiavlosError as error:
   derive from `DiavlosError`.
 - **Limit long output.** `exec_cmd()` and `job.wait()` return everything by default. With
   `max_output_bytes=N`, they return the end of each stream, `result.truncated` tells whether one was
-  cut, and `result.stdout_size` is the full size. This limit is not in release 0.1.0. A job keeps the
-  rest, `exec_cmd()` does not.
+  cut, and `result.stdout_size` is the full size. This limit needs version 0.2.0. A job keeps the rest,
+  `exec_cmd()` does not.
 - **Set a timeout.** After a `SessionTimeoutError` of `exec_cmd()`, the command still runs, and
   `error.stdout` holds its output so far. `await session.interrupt()` stops it. After one of
   `job.wait()`, the job still runs, and you can wait again. Read what it wrote until then with

@@ -11,7 +11,7 @@
 **Agents:** to run your work in Diavlos sessions, start with the [skill][agent-skill-file] or the
 shorter [quick reference][agent-quick-reference]. To change the code of Diavlos, read [`AGENTS.md`][agents].
 
-**Status:** version 0.1.0. The API may change between minor versions while Diavlos is at 0.x.
+**Status:** version 0.2.0. The API may change between minor versions while Diavlos is at 0.x.
 
 Diavlos is a Python library for crash-safe sessions in Docker, tmux, screen, or dtach, on the local machine
 or on a remote host over SSH. A session continues to run after your program exits. Diavlos records
