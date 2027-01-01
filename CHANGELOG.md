@@ -26,6 +26,11 @@ All notable changes to this project are documented in this file. The format is b
 - `diavlos-cli` takes the first characters of the ID of a job in place of the ID.
 - `--max-lines` for `diavlos-cli exec`, `wait`, and `logs`, which limits how many lines they print. See
   [Long output](docs/cli.md#long-output).
+- `max_output_bytes` for `exec_cmd()` and `Job.wait()`, which returns only the end of a long output.
+  `CommandResult` then has the full size of each stream, and `truncated` tells whether one was cut.
+  Without it, both return everything, as before. See [Limit the
+  output](docs/sessions.md#limit-the-output).
+- `tail_bytes` for `Job.stream()`, which starts near the end of the output.
 - `FileSessionRegistry`, an optional registry that saves each change to a JSON file. Several processes
   can share the file. The registry stays in memory by default, and `on_change` is unchanged. See
   [Save to a file](docs/registry.md#save-to-a-file).

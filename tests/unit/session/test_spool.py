@@ -617,6 +617,49 @@ async def test_non_text_output(local_session_root) -> None:
     assert result.stdout == "a\N{REPLACEMENT CHARACTER}b"
 
 
+@pytest.mark.parametrize(
+    ("limit", "stdout", "truncated"),
+    [(7, "é€ab", False), (6, "€ab", True), (4, "ab", True), (0, "", True)],
+)
+async def test_end_of_the_output(
+    local_session_root, limit: int, stdout: str, *, truncated: bool
+) -> None:
+    result = await run_spooled(
+        LocalTransport(),
+        _shell_line,
+        session_root=_root(),
+        command="printf 'é€ab'; (exit 3)",
+        max_output_bytes=limit,
+    )
+
+    assert (result.exit_code, result.stdout, result.stderr) == (3, stdout, "")
+    assert (result.stdout_size, result.stderr_size, result.truncated) == (7, 0, truncated)
+
+
+async def test_only_the_end_is_read(local_session_root) -> None:
+    """The rest must not cross the network, and must not stay on the host either."""
+    read = 0
+
+    class Measuring(LocalTransport):
+        async def run(self, command: str | Command) -> str:
+            nonlocal read
+            output = await super().run(command)
+            read += len(output)
+            return output
+
+    result = await run_spooled(
+        Measuring(),
+        _shell_line,
+        session_root=_root(),
+        command="head -c 1000000 /dev/zero | tr '\\0' x",
+        max_output_bytes=10,
+    )
+
+    assert (result.stdout, result.stdout_size) == ("x" * 10, 1_000_000)
+    assert read < 1000
+    assert not list(Path(_root() / "exec").iterdir())
+
+
 async def test_line_endings_are_kept(local_session_root) -> None:
     """A transport decodes what a command prints, which rewrites a carriage return."""
     result = await run_spooled(

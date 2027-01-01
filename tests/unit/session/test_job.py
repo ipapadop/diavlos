@@ -128,6 +128,62 @@ async def test_large_output_is_complete(host: LocalJobHost) -> None:
     assert (await job.wait(timeout=20)).stdout == "x" * 3_000_000
 
 
+@pytest.mark.parametrize("read_limit", [1, 1024])
+@pytest.mark.parametrize(
+    ("limit", "stdout", "truncated"),
+    [(7, "é€ab", False), (6, "€ab", True), (4, "ab", True), (0, "", True)],
+)
+async def test_wait_returns_the_end(
+    host: LocalJobHost,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int,
+    stdout: str,
+    read_limit: int,
+    *,
+    truncated: bool,
+) -> None:
+    monkeypatch.setattr(job_module, "READ_LIMIT_BYTES", read_limit)
+    job = await _start(host, "printf 'é€ab'; exit 3")
+
+    result = await job.wait(timeout=5, max_output_bytes=limit)
+
+    assert (result.exit_code, result.stdout, result.stderr) == (3, stdout, "")
+    assert (result.stdout_size, result.stderr_size, result.truncated) == (7, 0, truncated)
+    assert (await job.wait()).stdout == "é€ab"  # The job keeps all.
+
+
+async def test_wait_reads_only_the_end(host: LocalJobHost) -> None:
+    job = await _start(host, "head -c 3000000 /dev/zero | tr '\\0' x")
+    await wait_for_status(job, JobStatus.FINISHED)
+    host.commands.clear()
+
+    result = await job.wait(max_output_bytes=10)
+
+    assert (result.stdout, result.stdout_size) == ("x" * 10, 3_000_000)
+    assert len(host.commands) == 2
+
+
+async def test_stream_from_the_end(host: LocalJobHost, tmp_path: Path) -> None:
+    go = tmp_path / "go"
+    command = f"echo first; echo last; while [ ! -e {go} ]; do sleep 0.02; done; echo later"
+    job = await _start(host, command)
+    await wait_until(lambda: _wrote(job, "first\nlast\n"), description="the output")
+    stream = job.stream(tail_bytes=5)
+    async with asyncio.timeout(5):
+        assert await anext(stream) == JobOutput("stdout", "last\n")
+        go.touch()
+        assert [chunk async for chunk in stream] == [JobOutput("stdout", "later\n")]
+
+
+async def test_negative_limits(host: LocalJobHost) -> None:
+    job = await _start(host, "true", launch=False)
+
+    with pytest.raises(ValueError, match="max_output_bytes must not be negative"):
+        await job.wait(max_output_bytes=-1)
+    with pytest.raises(ValueError, match="tail_bytes must not be negative"):
+        await anext(job.stream(tail_bytes=-1))
+
+
 async def test_an_idle_poll_is_one_command(host: LocalJobHost) -> None:
     job = await _start(host, "sleep 30")
     await wait_for_status(job, JobStatus.RUNNING)

@@ -22,8 +22,8 @@ async def main() -> int:
         version = await session.exec_cmd("git rev-parse HEAD", timeout=30)
         version.check()  # Raises SessionExecutionError if the command failed.
         job = await session.start_job("make test")
-        result = await job.wait(timeout=600)
-        print(version.stdout.strip(), result.exit_code, result.stdout[-2000:])
+        result = await job.wait(timeout=600, max_output_bytes=2000)
+        print(version.stdout.strip(), result.exit_code, result.stdout)
         return result.exit_code
     finally:
         await session.terminate()
@@ -40,6 +40,10 @@ except DiavlosError as error:
 - **A command that fails is a result, not an exception.** Use `result.ok`, `result.exit_code`,
   `result.stdout`, and `result.stderr`, or `result.check()` to raise an error. All package errors
   derive from `DiavlosError`.
+- **Limit long output.** `exec_cmd()` and `job.wait()` return everything by default. With
+  `max_output_bytes=N`, they return the end of each stream, `result.truncated` tells whether one was
+  cut, and `result.stdout_size` is the full size. This limit is not in release 0.1.0. A job keeps the
+  rest, `exec_cmd()` does not.
 - **Set a timeout.** After a `SessionTimeoutError` of `exec_cmd()`, the command still runs, and
   `error.stdout` holds its output so far. `await session.interrupt()` stops it. After one of
   `job.wait()`, the job still runs, and you can wait again. Read what it wrote until then with
