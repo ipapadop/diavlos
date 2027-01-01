@@ -29,7 +29,8 @@ NO_FORWARDING = [
 ]
 # What they pass without multiplexing, so no master the caller's ssh_config names is used.
 KEEP_ALIVE = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
-UNSHARED = [*NO_FORWARDING, "-o", "ControlPath=none", *KEEP_ALIVE]
+COMMAND_ONLY = ["-o", "RemoteCommand=none", "-o", "RequestTTY=no"]
+UNSHARED = [*NO_FORWARDING, *COMMAND_ONLY, "-o", "ControlPath=none", *KEEP_ALIVE]
 
 
 class DummyCommand(Command):
@@ -343,7 +344,9 @@ async def test_ssh_interactive_is_unchanged(
 
     await transport.interactive("sh")
 
-    mock_run.assert_called_once_with(["ssh", "-t", "--", "remote-host", "sh"], check=True)
+    mock_run.assert_called_once_with(
+        ["ssh", "-t", "-o", "RemoteCommand=none", "--", "remote-host", "sh"], check=True
+    )
 
 
 async def test_local_undecodable_output() -> None:
@@ -512,13 +515,22 @@ async def test_ssh_multiplexes_connections(mock_run, tmp_path, monkeypatch) -> N
     await transport.pull("/tmp/remote.txt", "local.txt")
     await transport.interactive("sh")
 
-    batch = [*NO_FORWARDING, *options(f"{directory}/cb-%C"), *KEEP_ALIVE]
+    batch = [*NO_FORWARDING, *COMMAND_ONLY, *options(f"{directory}/cb-%C"), *KEEP_ALIVE]
     commands = [call_args.args[0] for call_args in mock_run.call_args_list]
     assert commands == [
         ["ssh", *batch, "--", "remote-host", "true"],
         ["scp", "-s", *batch, "-r", "--", "./local.txt", "remote-host:/tmp/remote.txt"],
         ["scp", "-s", *batch, "-r", "--", "remote-host:/tmp/remote.txt", "./local.txt"],
-        ["ssh", "-t", *options(f"{directory}/ci-%C"), "--", "remote-host", "sh"],
+        [
+            "ssh",
+            "-t",
+            "-o",
+            "RemoteCommand=none",
+            *options(f"{directory}/ci-%C"),
+            "--",
+            "remote-host",
+            "sh",
+        ],
     ]
 
 
@@ -561,7 +573,18 @@ async def test_ssh_address_family_unmultiplexed(
     family = ["-o", "AddressFamily=inet"]
     assert [call_args.args[0] for call_args in mock_run.call_args_list] == [
         ["ssh", *UNSHARED, *family, "--", "remote-host", "true"],
-        ["ssh", "-t", "-o", "ControlPath=none", *family, "--", "remote-host", "sh"],
+        [
+            "ssh",
+            "-t",
+            "-o",
+            "RemoteCommand=none",
+            "-o",
+            "ControlPath=none",
+            *family,
+            "--",
+            "remote-host",
+            "sh",
+        ],
     ]
 
 

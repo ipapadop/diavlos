@@ -9,7 +9,7 @@ from typing import Any
 
 from diavlos.command import CommandResult, validate_command_scope, validate_output_limit
 from diavlos.concurrency import map_bounded
-from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
+from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, TransportError
 from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session.job import Job, JobHost, JobStatus
 from diavlos.session.job_files import JobPaths, launch_line, sessions_command
@@ -18,6 +18,7 @@ from diavlos.session.spool import (
     is_token,
     run_spooled,
     send_in_time,
+    session_ended,
     unreported_commands,
 )
 from diavlos.session_root import JOBS_DIRECTORY, recorded_session_root
@@ -266,7 +267,13 @@ class SpooledSession(Session):
             jobs = await self.list_jobs()
             waiting = await map_bounded(_JOB_WORKERS, _is_pending, jobs)
         pending = [job for job, waits in zip(jobs, waiting, strict=True) if waits]
-        await self._send_interrupt()
+        try:
+            await self._send_interrupt()
+        except TransportError as exc:
+            if await session_ended(exc, self._is_alive):
+                msg = "Session ended before its shell was interrupted"
+                raise SessionExecutionError(msg) from exc
+            raise
         try:
             # The shell takes its lines in order, and this one only once it is free. What has not
             # reported by then never will. The shell itself marks it, so that a lost connection

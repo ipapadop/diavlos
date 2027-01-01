@@ -669,13 +669,15 @@ def owned_container(
 def remove_container(container: Container, stop_timeout: int) -> None:
     """Stop and remove a container, unless it is already gone.
 
+    Its anonymous volumes go with it, because nothing else names them. Named volumes stay.
+
     Args:
         container: The container to remove.
         stop_timeout: The number of seconds it has to exit on `SIGTERM` before Docker kills it.
     """
     try:
         container.stop(timeout=stop_timeout)
-        container.remove()
+        container.remove(v=True)
     except NotFound:
         logger.debug("Container %r is already gone", container.id)
 

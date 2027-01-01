@@ -358,7 +358,9 @@ async def test_job_of_an_ended_session(
     assert await child.runs()
 
     if release == "reconcile":
-        assert (await diavlos.reconcile()).released == [session.handle_id]
+        report = await diavlos.reconcile()
+        assert report.failed == {}
+        assert report.released == [session.handle_id]
     else:
         await diavlos.terminate_session(session.handle_id, kill_children=release == "terminate")
 

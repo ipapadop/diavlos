@@ -159,6 +159,7 @@ async def test_run_cmd_without_directory(monkeypatch, tmp_path: Path) -> None:
     session = _dtach_session(LocalTransport())
     paths = DtachPaths("socket", str(tmp_path / "missing" / "fifo"), str(tmp_path / "ended"))
     monkeypatch.setattr(session, "paths", paths)
+    monkeypatch.setattr(session, "_is_alive", AsyncMock(return_value=True))
 
     with pytest.raises(TransportError):
         await session.run_cmd("true")

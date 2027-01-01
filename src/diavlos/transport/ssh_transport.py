@@ -137,6 +137,11 @@ They drop its `LocalForward`, `RemoteForward`, `DynamicForward`, and `Tunnel`, a
 given with them, agent and X11 forwarding, and `LocalCommand`.
 """
 
+_NO_REMOTE_COMMAND = ("-o", "RemoteCommand=none")
+"""ssh options that drop the `RemoteCommand` of the caller's ssh_config.
+
+ssh refuses to run a command next to it."""
+
 _ADDRESS_FAMILY_TAGS = {None: "", "inet": "4", "inet6": "6"}
 """What marks the control sockets of each address family, because `%C` doesn't depend on it."""
 
@@ -280,10 +285,10 @@ class SSHTransport(Transport):
     repeating the TCP and authentication handshake.
 
     Noninteractive calls forward nothing the caller's ssh_config sets, while `interactive()`
-    applies it unchanged, so the two use separate masters. A master forwards a client's agent
-    or X11 display only if its own options allow it, and keeps the port forwardings any
-    client adds, so sharing one would either deny an interactive attach the agent or give
-    later commands its forwardings.
+    applies all of it except a `RemoteCommand`, so the two use separate masters. A master
+    forwards a client's agent or X11 display only if its own options allow it, and keeps the port
+    forwardings any client adds, so sharing one would either deny an interactive attach the
+    agent or give later commands its forwardings.
 
     Attributes:
         executable: The ssh program for commands and interactive sessions. Port forwards read it
@@ -404,7 +409,7 @@ class SSHTransport(Transport):
             await run_process(
                 ssh_argv(
                     self.executable,
-                    ["-t", *options, *self._address_family_options()],
+                    ["-t", *_NO_REMOTE_COMMAND, *options, *self._address_family_options()],
                     self.host,
                     self._resolve(command),
                 ),
@@ -590,6 +595,10 @@ class SSHTransport(Transport):
         """
         options = [
             *NO_FORWARDING_OPTIONS,
+            *_NO_REMOTE_COMMAND,
+            # A terminal would mix the two output streams, and change the line ends.
+            "-o",
+            "RequestTTY=no",
             *(self._multiplex_options(self.control_path) or ("-o", "ControlPath=none")),
             "-o",
             f"ServerAliveInterval={self._ALIVE_INTERVAL_SECONDS}",

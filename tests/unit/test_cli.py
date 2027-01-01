@@ -1787,6 +1787,11 @@ def test_links_name_files_that_exist(page: str) -> None:
         (["--mount-root", "/mnt"], "need each other"),
         (["--mount-root", "/mnt", "--source-port", "22"], "need --source-host"),
         (["--source-port", "22"], "need --source-host"),
+        (["--source-port", "0"], "need --source-host"),
+        (
+            ["--mount-root", "/mnt", "--source-host", "me@here", "--source-port", "0"],
+            "port must be between 1",
+        ),
         (["--cpus", "0"], "cpus must be more than zero"),
     ],
 )
@@ -2256,3 +2261,27 @@ def test_terminate_unrecorded_deletes_the_output(
     assert _run(file, "terminate", "--unrecorded", "lost") == 0
 
     assert not kept.exists()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["create", "tmux", "name", ""],
+        ["create", "screen", "name", ""],
+        ["create", "dtach", ""],
+        ["mount", "--source-host", "me@here", "h", "", "/w/src"],
+    ],
+)
+def test_empty_path_is_refused(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+) -> None:
+    """An unset variable must not stand for the current directory."""
+    hosts[None] = _host()
+
+    assert _run(file, *arguments) == cli.FAILURE
+
+    assert "must not be empty" in capsys.readouterr().err
+    assert _handles(file) == []
