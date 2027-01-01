@@ -37,6 +37,33 @@ async def _cancel_pending(job: Job) -> None:
         await job.cancel()
 
 
+async def find_job_sessions(
+    transport: Transport, handle_id: str, session_root: PurePosixPath
+) -> list[int]:
+    """Return the POSIX sessions in which the jobs of a session root still run.
+
+    Args:
+        transport: The transport reaching the session host.
+        handle_id: The handle of the session.
+        session_root: The session root, which holds the jobs.
+
+    Returns:
+        The session IDs.
+
+    Raises:
+        TransportError: If the jobs can't be inspected.
+    """
+    output = await transport.run(sessions_command(session_root / JOBS_DIRECTORY))
+    found = [line.partition(" ")[::2] for line in output.splitlines()]
+    if unknown := [job for kind, job in found if kind == "unknown" and is_token(job)]:
+        logger.warning(
+            "Session %r: can't tell whether these jobs still run: %s",
+            handle_id,
+            ", ".join(unknown),
+        )
+    return list(dict.fromkeys(int(sid) for kind, sid in found if kind == "session"))
+
+
 class _SessionRootJobHost(JobHost):
     """Jobs whose files are in the session root."""
 
@@ -148,15 +175,7 @@ class SpooledSession(Session):
         """
         handle_id = data["handle_id"]
         root = recorded_session_root(data, handle_id)
-        output = await transport.run(sessions_command(root / JOBS_DIRECTORY))
-        found = [line.partition(" ")[::2] for line in output.splitlines()]
-        if unknown := [job for kind, job in found if kind == "unknown" and is_token(job)]:
-            logger.warning(
-                "Session %r: can't tell whether these jobs still run: %s",
-                handle_id,
-                ", ".join(unknown),
-            )
-        return list(dict.fromkeys(int(sid) for kind, sid in found if kind == "session"))
+        return await find_job_sessions(transport, handle_id, root)
 
     async def exec_cmd(
         self,

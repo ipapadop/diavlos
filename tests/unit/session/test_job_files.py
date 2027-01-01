@@ -27,7 +27,7 @@ from diavlos.session.job_files import (
     validate_job_id,
     write_job_command,
 )
-from tests.processes import end_session, has_ended
+from tests.processes import end_session, is_running
 from tests.unit.fakes import SHELLS
 
 
@@ -201,7 +201,7 @@ def test_cancel_kills_stubborn_child(
 
     assert time.monotonic() - started < 5
     assert _probe(paths)[:3] == ["gone", "1", "-"]
-    assert has_ended(int(child.read_text()))
+    assert not is_running(int(child.read_text()))
     assert session_shell.poll() is None
 
 
@@ -242,7 +242,7 @@ def test_cancel_ends_what_a_dead_runner_left(
 
     assert _sh(cancel_command(paths, 1)) == ""
 
-    assert has_ended(int(child.read_text()))
+    assert not is_running(int(child.read_text()))
     assert session_shell.poll() is None
 
 

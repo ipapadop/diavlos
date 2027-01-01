@@ -609,6 +609,35 @@ class DtachRuntime(Runtime):
         return await cls._inspect(connection, locator) is RuntimeStatus.PRESENT
 
     @classmethod
+    async def root_in_use(cls, transport: Transport, root: PurePosixPath) -> PurePosixPath | None:
+        """Return the path by which a dtach process knows a session root.
+
+        `probe` and `kill` find the process by the exact path that it was started with. That path
+        can lead to the root through a symlink, so that a search finds the root by another one.
+
+        Args:
+            transport: The transport reaching the destination host.
+            root: The session root, by any path.
+
+        Returns:
+            The path, or `None` if no dtach process of this user names a root of this handle.
+
+        Raises:
+            TransportError: If the processes can't be listed.
+        """
+        used = rf"/(.*/)?{re.escape(root.name)}"
+        socket = f"/{DTACH_DIRECTORY}/socket"
+        processes = cls.own_processes_command(cls._socket_pattern(used + socket))
+        output = await transport.run(
+            f"{timeout_fallback(cls.timeout_executable)}"
+            f"dtach_pids=$( {processes} ); dtach_rc=$?; "
+            'if [ "$dtach_rc" -gt 1 ]; then exit "$dtach_rc"; fi; '
+            'for dtach_pid in $dtach_pids; do ps -ww -o args= -p "$dtach_pid" || true; done'
+        )
+        found = re.search(rf" -n ({used}){socket}(\s|$)", output)
+        return PurePosixPath(found[1]) if found is not None else None
+
+    @classmethod
     async def _inspect(
         cls, connection: Transport, locator: str, condition: str | None = None
     ) -> RuntimeStatus:
@@ -755,6 +784,11 @@ class DtachRuntime(Runtime):
         Returns:
             The extended regular expression matching that process.
         """
+        return cls._socket_pattern(re.escape(socket_path))
+
+    @classmethod
+    def _socket_pattern(cls, socket: str) -> str:
+        """Build what `_process_pattern` describes, from a pattern for the path of the socket."""
         name = PurePosixPath(cls.executable).name
         bracketed = f"[{re.escape(name[:1])}]{re.escape(name[1:])}"
-        return rf"(^|/){bracketed} -n {re.escape(socket_path)}([[:space:]]|$)"
+        return rf"(^|/){bracketed} -n {socket}([[:space:]]|$)"

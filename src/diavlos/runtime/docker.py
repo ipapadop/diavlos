@@ -503,8 +503,9 @@ class DockerRuntime(Runtime):
         def find() -> list[MarkedRuntime]:
             try:
                 with daemon_errors(SessionSetupError, "Could not list the containers"):
+                    # Sparse, because otherwise each container costs a request of its own.
                     containers = client.containers.list(
-                        all=True, filters={"label": OWNER_LABEL}, ignore_removed=True
+                        all=True, filters={"label": OWNER_LABEL}, sparse=True
                     )
                 return [_marked(container) for container in containers]
             finally:
@@ -615,17 +616,20 @@ class DockerRuntime(Runtime):
 
 
 def _marked(container: Container) -> MarkedRuntime:
-    """Return what a labelled container says about its session."""
-    config: dict[str, Any] = container.attrs.get("Config") or {}
-    labels: dict[str, str] = config.get("Labels") or {}
-    name = str(container.name)
+    """Return what a labelled container of a sparse list says about its session."""
+    attrs: dict[str, Any] = container.attrs
+    labels: dict[str, str] = attrs.get("Labels") or {}
+    names: list[str] = attrs.get("Names") or []
+    # A link to the container adds a name such as `/other/alias`.
+    name = next((name[1:] for name in names if "/" not in name[1:]), str(container.id))
     data = {
         "container_id": str(container.id),
-        "image": str(config.get("Image") or ""),
+        "image": str(attrs.get("Image") or ""),
         "stop_timeout": STOP_TIMEOUT_SECONDS,
         "runtime": OwnedResource(name, ResourceState.OWNED).to_dict(DockerRuntime.locator_key),
     }
-    return MarkedRuntime(labels.get(OWNER_LABEL, ""), name, data)
+    # One that has exited counts as present too.
+    return MarkedRuntime(labels.get(OWNER_LABEL, ""), name, data, status=RuntimeStatus.PRESENT)
 
 
 def owned_container(

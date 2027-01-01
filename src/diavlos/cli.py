@@ -1081,10 +1081,24 @@ def require_unrecorded(args: argparse.Namespace) -> None:
     Raises:
         ValueError: If one of them is given.
     """
-    for option in ("host", "session_root_parent"):
-        if getattr(args, option) is not None:
-            msg = f"--{option.replace('_', '-')} needs --unrecorded"
-            raise ValueError(msg)
+    if given := search_options(args):
+        msg = f"{given[0]} needs --unrecorded"
+        raise ValueError(msg)
+
+
+def search_options(args: argparse.Namespace) -> list[str]:
+    """Return the options that say where to search, as they were given.
+
+    Args:
+        args: The parsed arguments of a command that has `add_unrecorded_options`.
+
+    Returns:
+        Each option, followed by its value.
+    """
+    values = {"--host": args.host, "--session-root-parent": args.session_root_parent}
+    return [
+        word for option, value in values.items() if value is not None for word in (option, value)
+    ]
 
 
 async def list_unrecorded(file: RegistryFile, args: argparse.Namespace) -> int:
@@ -1915,11 +1929,8 @@ async def terminate_unrecorded(file: RegistryFile, args: argparse.Namespace) -> 
                 kill_children=not args.keep_children,
             )
         except SessionCleanupError as exc:
-            options = ["--unrecorded"]
-            for option in ("host", "session_root_parent"):
-                if (value := getattr(args, option)) is not None:
-                    options += [f"--{option.replace('_', '-')}", value]
-            report_error(exc, retry=shlex.join([*options, args.handle]))
+            retry = shlex.join(["--unrecorded", *search_options(args), args.handle])
+            report_error(exc, retry=retry)
             return FAILURE
     if session.session_root is None:
         print(

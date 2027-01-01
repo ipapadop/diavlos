@@ -5,7 +5,7 @@ import json
 import socket
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -107,10 +107,10 @@ async def test_roots_are_listed_in_every_shell(parent: Path, shell: str) -> None
     command = unrecorded._roots_command([str(parent), str(other), str(parent / "absent")])
     found = unrecorded._read_roots(await ShellTransport(shell).run(command))
 
-    assert {handle: (root.has_dtach, root.has_screen) for handle, root in found} == {
-        "plain": (False, False),
-        "d": (True, False),
-        "o": (False, True),
+    assert {root.handle_id: root.kinds for root in found} == {
+        "plain": set(),
+        "d": {"dtach"},
+        "o": {"screen"},
     }
 
 
@@ -253,6 +253,40 @@ async def test_several_screen_sockets_are_a_problem(parent: Path) -> None:
 
 
 @pytest.mark.usefixtures("marked", "released")
+async def test_a_symlink_to_the_first_parent_repeats_nothing(
+    parent: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    root = _root(parent, "t")
+    link = tmp_path_factory.mktemp("links") / "link"
+    link.symlink_to(parent)
+    session = await _diavlos().terminate_unrecorded_session("t", session_root_parent=str(link))
+    assert session.session_root == str(root)
+    assert not root.exists()
+
+
+async def test_terminate_keeps_the_root_if_tmux_fails(parent: Path, marked: Marked) -> None:
+    marked[SessionType.TMUX] = SessionSetupError("no answer")
+    root = _root(parent, "t", "jobs")
+    with pytest.raises(SessionStateError, match="tmux was not searched: no answer"):
+        await _diavlos().terminate_unrecorded_session("t")
+    assert (root / "jobs").exists()
+
+
+@pytest.mark.usefixtures("marked")
+async def test_terminate_keeps_the_root_if_its_jobs_are_unknown(
+    parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(unrecorded, "find_job_sessions", AsyncMock(side_effect=TransportError("x")))
+    root = _root(parent, "t", "jobs")
+    with pytest.raises(SessionCleanupError):
+        await _diavlos().terminate_unrecorded_session("t")
+    assert (root / "jobs").exists()
+    # The caller wants to keep them, so nothing looks for them.
+    await _diavlos().terminate_unrecorded_session("t", kill_children=False)
+    assert not root.exists()
+
+
+@pytest.mark.usefixtures("marked", "released")
 async def test_searches_another_parent_too(parent: Path) -> None:
     other = parent / "other"
     other.mkdir(mode=0o700)
@@ -299,10 +333,9 @@ async def test_tmux_that_is_missing_has_no_sessions(monkeypatch: pytest.MonkeyPa
 
 
 async def test_containers_are_found_by_their_label(monkeypatch: pytest.MonkeyPatch) -> None:
-    container = MagicMock(
-        id="c1", attrs={"Config": {"Image": "i", "Labels": {"diavlos.handle": "h"}}}
-    )
-    container.name = "box"
+    names = ["/other/alias", "/box"]
+    attrs = {"Image": "i", "Labels": {"diavlos.handle": "h"}, "Names": names}
+    container = MagicMock(id="c1", attrs=attrs)
     client = MagicMock()
     client.containers.list.return_value = [container]
     monkeypatch.setattr(docker_runtime, "docker_client", lambda _host: client)

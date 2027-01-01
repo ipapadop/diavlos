@@ -306,7 +306,8 @@ In the shell, use [`diavlos-cli list --unrecorded`](cli.md#sessions-without-a-re
   found, and the root of a tmux or Docker session there stays.
 - `session_type` and `status` are `None` if only a session root is left that does not tell its type.
   The session can have ended, but it can also belong to a custom backend, or run where the search does
-  not look, for example under another `TMUX_TMPDIR`.
+  not look, for example under another `TMUX_TMPDIR`. Diavlos refuses to end it if tmux could not be
+  searched, because tmux can still run it.
 - `not_searched` has the reason for each type that could not be searched, such as Docker without a
   daemon.
 - `problem` has the reason if Diavlos refuses to end the session, for example because two tmux
@@ -323,7 +324,8 @@ it stays:
   mount of a tmux, screen, or dtach session is at the target that you chose. To find it, look for a
   source that starts with `diavlos-` in the output of `mount` on the session host.
 - **Forwards.** A tunnel runs on the machine of the caller, and ends with it.
-- **Processes that outlived the terminal** of a session that had already ended.
+- **Processes that outlived the terminal** of a session that had already ended, other than its jobs.
+  Diavlos finds the jobs by their files in the session root, and ends them.
 - **The stop timeout** of the session is not known, so the default applies.
 
 ### End a session by hand

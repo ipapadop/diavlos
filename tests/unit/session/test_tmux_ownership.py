@@ -66,6 +66,8 @@ for argv in commands:
     if argv == ["-V"]:
         print(state["version"])
         continue
+    if argv[0] == "-u":
+        argv = argv[1:]
     verb, args = argv[0], argv[1:]
     target = args[args.index("-t") + 1] if "-t" in args else None
     if verb == "new-session":

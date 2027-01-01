@@ -445,7 +445,7 @@ class TmuxRuntime(Runtime):
         fields = f"#{{{OWNER_OPTION}}} #{{session_name}}"
         # tmux exits with 1 if it has no server.
         listing = (
-            f"{shlex.join([cls.executable, 'list-sessions', '-F', fields])} 2>/dev/null "
+            f"{shlex.join([cls.executable, '-u', 'list-sessions', '-F', fields])} 2>/dev/null "
             '|| [ "$?" -eq 1 ]'
         )
         command = f"if {has_program(cls.executable)}; then {cls.bounded(listing)}; fi"
@@ -609,9 +609,10 @@ class TmuxRuntime(Runtime):
             `<id> <name> <tag>`, with every field empty when no session matched.
         """
         target = shlex.quote(f"={session_name}:")
+        # Without `-u`, tmux prints `_` for each byte of a name that the locale can't show.
         program = f"{prefix} {shlex.quote(cls.executable)}".lstrip()
         return (
-            f"{cls._resolved_variable}=$({program} display-message -p -t {target} "
+            f"{cls._resolved_variable}=$({program} -u display-message -p -t {target} "
             f"'#{{session_id}} #{{session_name}} #{{{OWNER_OPTION}}}' 2>/dev/null)"
         )
 

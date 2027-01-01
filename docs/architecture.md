@@ -276,8 +276,10 @@ one exception to the release from the record, and has rules of its own:
 - **The record says that the session root is released**, so that this release leaves it. Diavlos then
   removes the root only if the mount table of the host names nothing in it, because no record tells
   what was mounted. It removes the mount points with `rmdir`.
-- **Doubt stops the release.** If several things have one handle, or a name cannot be targeted, Diavlos
-  refuses before it changes anything.
+- **The jobs go before their files.** Only the session root leads to a job that outlived its session,
+  so Diavlos ends the jobs before it removes a root that is all that is left.
+- **Doubt stops the release.** If several things have one handle, a name cannot be targeted, or tmux
+  fails while only a session root is found, Diavlos refuses before it changes anything.
 
 `Runtime.find_marked()` finds the runtimes that carry a handle. dtach and screen have no mark, so
 their session roots lead to them.

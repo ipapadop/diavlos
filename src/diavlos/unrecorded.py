@@ -9,7 +9,7 @@ hold its record. So nothing here ends a session unless the caller names its hand
 import logging
 import shlex
 from collections.abc import Container
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
@@ -28,8 +28,11 @@ from .registry import SessionRegistry
 from .registry.resources import OwnedResource, ResourceState
 from .registry.schema import validate_handle_id
 from .runtime import RuntimeStatus
-from .runtime.dtach import STOP_TIMEOUT_SECONDS
+from .runtime.dtach import STOP_TIMEOUT_SECONDS, DtachRuntime
+from .runtime.runtime import MarkedRuntime
+from .runtime.tmux import TmuxRuntime
 from .session import SessionFactory
+from .session.spooled_session import find_job_sessions
 from .session_root import (
     DTACH_DIRECTORY,
     MOUNTS_DIRECTORY,
@@ -97,9 +100,9 @@ class UnrecordedReport(NamedTuple):
 class _Root(NamedTuple):
     """A session root on the host, and what its content says about the session."""
 
+    handle_id: str
     path: PurePosixPath
-    has_dtach: bool
-    has_screen: bool
+    kinds: set[str]
     screen_names: list[str]
 
 
@@ -108,6 +111,10 @@ class _Found(NamedTuple):
 
     session: UnrecordedSession
     data: dict[str, Any] | None
+
+
+_Candidate = tuple[str, MarkedRuntime]
+"""A session type, and a runtime of that type."""
 
 
 class _Search(NamedTuple):
@@ -192,13 +199,23 @@ async def terminate_unrecorded(
     if session.problem is not None:
         msg = f"Session {handle_id!r} can't be ended without its record: {session.problem}"
         raise SessionStateError(msg)
+    if session.session_type is None and SessionType.TMUX in not_searched:
+        # A host without tmux counts as searched, so this tmux failed, and can have the session.
+        msg = (
+            f"Session {handle_id!r} can't be ended: only its directory was found, and tmux was not "
+            f"searched: {not_searched[SessionType.TMUX]}"
+        )
+        raise SessionStateError(msg)
     if session.session_type is None and not_searched:
         logger.warning(
             "Only the session root of %r was found, but %s could not be searched",
             handle_id,
             ", ".join(not_searched),
         )
-    if session.session_type is not None and data is not None:
+    if session.session_type is None or data is None:
+        if kill_children and session.session_root is not None:
+            await _kill_jobs(transport, handle_id, PurePosixPath(session.session_root))
+    else:
         scratch = SessionRegistry()
         scratch.set_session(handle_id, data, session.session_type)
         record = scratch.data["sessions"][handle_id]
@@ -249,26 +266,28 @@ async def _search(
             return False
         return handle_id not in recorded and only in (None, handle_id)
 
-    roots: dict[str, list[_Root]] = {}
-    for handle_id, root in _read_roots(await transport.run(_roots_command(parents))):
-        if wanted(handle_id):
-            roots.setdefault(handle_id, []).append(root)
-
-    runtimes: dict[str, list[_Found]] = {}
-    not_searched: dict[str, str] = {}
-    for session_type in _MARKED_TYPES:
+    async def find_marked(session_type: SessionType) -> list[MarkedRuntime] | str:
         runtime_class = await factory.runtime_class(session_type)
         try:
-            marked = await runtime_class.find_marked(transport, host)
+            return await runtime_class.find_marked(transport, host)
         except DiavlosError as exc:
-            not_searched[session_type] = str(exc)
+            return str(exc)
+
+    roots: dict[str, list[_Root]] = {}
+    for root in _read_roots(await transport.run(_roots_command(parents))):
+        if wanted(root.handle_id):
+            roots.setdefault(root.handle_id, []).append(root)
+
+    runtimes: dict[str, list[_Candidate]] = {}
+    not_searched: dict[str, str] = {}
+    searched = await map_bounded(len(_MARKED_TYPES), find_marked, _MARKED_TYPES)
+    for session_type, marked in zip(_MARKED_TYPES, searched, strict=True):
+        if isinstance(marked, str):
+            not_searched[session_type] = marked
             continue
-        for handle_id, name, data, problem in marked:
-            if wanted(handle_id):
-                session = UnrecordedSession(
-                    handle_id, session_type, name, RuntimeStatus.PRESENT, None, problem
-                )
-                runtimes.setdefault(handle_id, []).append(_Found(session, data))
+        for runtime in marked:
+            if wanted(runtime.handle_id):
+                runtimes.setdefault(runtime.handle_id, []).append((session_type, runtime))
 
     async def join(handle_id: str) -> _Found:
         return await _join(
@@ -287,7 +306,7 @@ async def _search(
 async def _join(
     handle_id: str,
     roots: list[_Root],
-    runtimes: list[_Found],
+    runtimes: list[_Candidate],
     *,
     transport: Transport,
     factory: SessionFactory,
@@ -308,11 +327,9 @@ async def _join(
     """
     root = roots[0] if roots else None
     path = str(root.path) if root is not None else None
-    candidates = list(runtimes)
-    if root is not None:
-        candidates += _runtimes_in(handle_id, root)
+    candidates = [*runtimes, *(_runtimes_in(root) if root is not None else [])]
     if len(candidates) > 1 or len(roots) > 1:
-        what = [f"{item.session.session_type} {item.session.name or '-'}" for item in candidates]
+        what = [f"{kind} {item.name or '-'}" for kind, item in candidates]
         what += [str(other.path) for other in roots]
         problem = f"several things have its handle: {', '.join(what)}"
         status = RuntimeStatus.PRESENT if runtimes else None
@@ -321,49 +338,61 @@ async def _join(
     if not candidates:
         return _Found(UnrecordedSession(handle_id, None, None, None, path), None)
 
-    session, data = candidates[0]
-    # Recorded as released, so that the cleanup of the runtime leaves the root to `_remove_root`.
+    session_type, runtime = candidates[0]
     named = root.path if root is not None else session_root_path(handle_id)
-    released = OwnedResource(str(named), ResourceState.RELEASED).to_dict("path")
-    data = (data or {}) | {"handle_id": handle_id, "host": host, SESSION_ROOT_FIELD: released}
-    status = session.status
-    problem = session.problem
-    # A tmux session can outlive the shell of Diavlos. A container that exists is present.
-    if problem is None and session.session_type != SessionType.DOCKER:
-        record = {"type": session.session_type, "data": data}
-        try:
-            status = await factory.runtime_status(record, transport)
-        except DiavlosError as exc:
-            problem = f"its runtime can't be inspected: {exc}"
+    data = runtime.data | {"handle_id": handle_id, "host": host} | _released_root(named)
+    # What was found by its mark is there, also if it can't be probed.
+    status = RuntimeStatus.PRESENT if runtimes else None
     session = UnrecordedSession(
-        handle_id, session.session_type, session.name, status, path, problem
+        handle_id, session_type, runtime.name, status, path, runtime.problem
     )
-    return _Found(session, data)
+    if runtime.problem is not None or runtime.status is not None:
+        return _Found(session, data)
+    record = {"type": session_type, "data": data}
+    try:
+        status = await factory.runtime_status(record, transport)
+        if status is RuntimeStatus.ABSENT and session_type == SessionType.DTACH:
+            used = await DtachRuntime.root_in_use(transport, named)
+            if used is not None and used != named:
+                data |= _released_root(used)
+                session = replace(session, session_root=str(used))
+                status = await factory.runtime_status(record | {"data": data}, transport)
+    except DiavlosError as exc:
+        return _Found(replace(session, problem=f"its runtime can't be inspected: {exc}"), data)
+    return _Found(replace(session, status=status), data)
 
 
-def _runtimes_in(handle_id: str, root: _Root) -> list[_Found]:
+def _released_root(path: PurePosixPath) -> dict[str, Any]:
+    """Return session data that leaves the session root to `_remove_root`.
+
+    Args:
+        path: The path of the root, from which the runtime derives its own paths.
+    """
+    return {SESSION_ROOT_FIELD: OwnedResource(str(path), ResourceState.RELEASED).to_dict("path")}
+
+
+def _runtimes_in(root: _Root) -> list[_Candidate]:
     """Return the dtach or screen session that a session root holds.
 
     Args:
-        handle_id: The handle.
         root: The session root.
 
     Returns:
         The sessions, not yet probed; empty if the root has the directory of neither.
     """
-    found: list[_Found] = []
-    if root.has_dtach:
-        session = UnrecordedSession(handle_id, SessionType.DTACH, None, None, None)
-        found.append(_Found(session, {"workspace": "", "stop_timeout": STOP_TIMEOUT_SECONDS}))
-    if root.has_screen:
+    found: list[_Candidate] = []
+    if DTACH_DIRECTORY in root.kinds:
+        data: dict[str, Any] = {"workspace": "", "stop_timeout": STOP_TIMEOUT_SECONDS}
+        found.append((SessionType.DTACH, MarkedRuntime(root.handle_id, None, data)))
+    if SCREEN_DIRECTORY in root.kinds:
         names = root.screen_names
         name = names[0] if len(names) == 1 else None
         problem = None
         if len(names) > 1:
             # To end one of them would remove the sockets of the others.
             problem = f"several screen sessions use its directory: {', '.join(names)}"
-        session = UnrecordedSession(handle_id, SessionType.SCREEN, name, None, None, problem)
-        found.append(_Found(session, {"workspace": "", "session_name": name or _ENDED_SCREEN}))
+        data = {"workspace": "", "session_name": name or _ENDED_SCREEN}
+        found.append((SessionType.SCREEN, MarkedRuntime(root.handle_id, name, data, problem)))
     return found
 
 
@@ -378,14 +407,18 @@ def _roots_command(parents: list[str]) -> str:
         `socket <name>` for what is in it.
     """
     patterns = " ".join(f"{shlex.quote(parent)}/{SESSION_ROOT_PREFIX}*" for parent in parents)
+    first = shlex.quote(parents[0])
     script = (
         f"for root in {patterns}; do "
+        # A symlink can lead to the first directory again, as `/private/tmp` does on macOS.
+        f'parent="${{root%/*}}"; [ "$parent" = {first} ] || '
+        f'[ ! "$parent" -ef {first} ] || continue; '
         # Another user can make such a name in `/tmp`.
         '[ -d "$root" ] && [ ! -L "$root" ] && [ -O "$root" ] || continue; '
         f'case "${{root##*/{SESSION_ROOT_PREFIX}}}" in *[!A-Za-z0-9_.-]*) continue;; esac; '
         "printf 'root %s\\n' \"$root\"; "
-        f'[ ! -d "$root/{DTACH_DIRECTORY}" ] || echo dtach; '
-        f'[ -d "$root/{SCREEN_DIRECTORY}" ] || continue; echo screen; '
+        f'[ ! -d "$root/{DTACH_DIRECTORY}" ] || echo {DTACH_DIRECTORY}; '
+        f'[ -d "$root/{SCREEN_DIRECTORY}" ] || continue; echo {SCREEN_DIRECTORY}; '
         f'for socket in "$root/{SCREEN_DIRECTORY}"/*; do '
         '[ ! -S "$socket" ] && [ ! -p "$socket" ] || '
         "printf 'socket %s\\n' \"${socket##*/}\"; done; done"
@@ -394,31 +427,52 @@ def _roots_command(parents: list[str]) -> str:
     return f"sh -c {shlex.quote(script)}"
 
 
-def _read_roots(output: str) -> list[tuple[str, _Root]]:
+def _read_roots(output: str) -> list[_Root]:
     """Read the output of `_roots_command`.
 
     Args:
         output: What the command printed.
 
     Returns:
-        Each root with its handle.
+        The roots.
     """
-    found: list[tuple[str, _Root]] = []
+    found: list[_Root] = []
     for line in output.splitlines():
         kind, _, value = line.partition(" ")
         if kind == "root":
             path = PurePosixPath(value)
             handle_id = path.name.removeprefix(SESSION_ROOT_PREFIX)
-            found.append(
-                (handle_id, _Root(path, has_dtach=False, has_screen=False, screen_names=[]))
-            )
+            found.append(_Root(handle_id, path, set(), []))
+        elif found and kind == "socket":
+            found[-1].screen_names.append(value.partition(".")[2])
         elif found:
-            handle_id, root = found[-1]
-            if kind == "socket":
-                root.screen_names.append(value.partition(".")[2])
-            else:
-                found[-1] = (handle_id, root._replace(**{f"has_{kind}": True}))
+            found[-1].kinds.add(kind)
     return found
+
+
+async def _kill_jobs(transport: Transport, handle_id: str, root: PurePosixPath) -> None:
+    """Kill the jobs of a session of which only the root is left.
+
+    A job outlives its session, and only the files in the root lead to it.
+
+    Args:
+        transport: The transport reaching the host.
+        handle_id: The handle of the session.
+        root: The path of the session root.
+
+    Raises:
+        SessionCleanupError: If the jobs can't be inspected or killed.
+    """
+
+    async def kill() -> None:
+        sessions = await find_job_sessions(transport, handle_id, root)
+        await TmuxRuntime.kill_process_sessions(transport, sessions)
+
+    try:
+        await releasing(kill())
+    except Exception as exc:
+        failure = CleanupFailure("jobs", "processes", str(root), exc)
+        raise SessionCleanupError(handle_id, [failure]) from exc
 
 
 async def _remove_root(transport: Transport, handle_id: str, path: PurePosixPath) -> None:
@@ -436,19 +490,17 @@ async def _remove_root(transport: Transport, handle_id: str, path: PurePosixPath
     # The name of the root is enough, because it is unique. macOS shows `/tmp` as `/private/tmp`.
     name = shlex.quote(f"{SESSION_ROOT_PREFIX}{handle_id}")
     table = proc_or("cat /proc/self/mounts", "mount")
+    points = shlex.quote(str(path / MOUNTS_DIRECTORY))
+    # The mount points of a container. `rmdir` refuses one that holds a file or a mount.
+    remove_points = owned_root_command(
+        path, f"[ ! -d {points} ] || find {points} -depth -type d -exec rmdir -- {{}} \\;"
+    )
     mounts = await transport.run(
         f"mount_table=$({table}) || exit 1; "
-        f'printf \'%s\\n\' "$mount_table" | grep -F -e {name} || [ "$?" -eq 1 ]'
+        f"if printf '%s\\n' \"$mount_table\" | grep -F -e {name}; then :; "
+        f'else [ "$?" -eq 1 ] && {{ {remove_points}; }}; fi'
     )
     if mounts.strip():
         msg = f"something is still mounted in {path}; unmount it, then remove the directory"
         raise SessionSetupError(msg)
-    points = shlex.quote(str(path / MOUNTS_DIRECTORY))
-    # The mount points of a container. `rmdir` refuses one that holds a file or a mount.
-    await transport.run(
-        owned_root_command(
-            path,
-            f"[ ! -d {points} ] || find {points} -depth -type d -exec rmdir -- {{}} \\;",
-        )
-    )
     await SessionRoot(transport, SessionRegistry(), handle_id, path).release()

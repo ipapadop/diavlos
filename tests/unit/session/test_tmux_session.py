@@ -316,7 +316,7 @@ async def test_server_that_hangs(
     """A server that gets stuck in the start or the end of a session doesn't hold the caller."""
     tmux = tmp_path / "tmux"
     tmux.write_text(
-        "#!/bin/sh\n"
+        '#!/bin/sh\n[ "$1" != -u ] || shift\n'
         f'[ "$1" != {hangs} ] || exec sleep 60\n'
         'case "$1" in -V) echo "tmux 3.6";; has-session) exit 1;; '
         'display-message) echo "\\$1 work $(cat "$0.owner")";; esac\n'
@@ -590,7 +590,7 @@ async def test_status_needs_sentinel(
     assert await tmux_session.runtime_status() is expected
     command = mock_transport.run.call_args.args[0]
     assert "timeout" in command
-    assert "tmux display-message -p -t =test-session: " in command
+    assert "tmux -u display-message -p -t =test-session: " in command
 
 
 async def test_status_propagates_failure(
@@ -959,7 +959,7 @@ def test_targeted_command() -> None:
     assert TmuxRuntime.targeted_command(
         "work", "send-keys", "echo hi", "Enter", owner="h", pane=True
     ) == (
-        "if diavlos_tmux_session=$(tmux display-message -p -t =work: "
+        "if diavlos_tmux_session=$(tmux -u display-message -p -t =work: "
         "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null) "
         "&& [ \"${diavlos_tmux_session#* }\" = 'work h' ]; "
         'then diavlos_tmux_pane=$(tmux list-panes -s -t "${diavlos_tmux_session%% *}" '
@@ -981,7 +981,7 @@ async def test_probe_other_name() -> None:
     await TmuxRuntime.probe(TmuxConnection(transport, "h"), "$0")
 
     assert transport.run.call_args.args[0] == timeout_fallback("timeout") + (
-        "if diavlos_tmux_session=$(timeout 5 tmux display-message -p -t '=$0:' "
+        "if diavlos_tmux_session=$(timeout 5 tmux -u display-message -p -t '=$0:' "
         "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null); "
         "then if [ \"${diavlos_tmux_session#* }\" = '$0 h' ] && "
         '{ diavlos_tmux_pane=$(timeout 5 tmux show-options -qv -t "${diavlos_tmux_session%% *}" '

@@ -93,15 +93,17 @@ class MarkedRuntime(NamedTuple):
 
     Attributes:
         handle_id: The text of the mark, which can be anything.
-        name: The name of the runtime.
+        name: The name of the runtime, or `None` if it has none.
         data: The session data that the backend needs to release it.
         problem: The reason why it can't be released safely, or `None`.
+        status: The status, if the search already tells it; `None` if a probe has to.
     """
 
     handle_id: str
-    name: str
+    name: str | None
     data: dict[str, Any]
     problem: str | None = None
+    status: RuntimeStatus | None = None
 
 
 class Runtime(ABC):
@@ -485,7 +487,7 @@ class Runtime(ABC):
         """Find every runtime on a host that carries the handle of a Diavlos session.
 
         It changes nothing, and needs no record. The mark doesn't tell which registry holds the
-        session, if any.
+        session, if any. Diavlos calls it only for tmux and Docker, not for a custom backend.
 
         Args:
             transport: The transport reaching the destination host.
