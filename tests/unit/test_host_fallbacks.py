@@ -5,6 +5,7 @@ The tests of the sessions and jobs run them on macOS.
 """
 
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -90,6 +91,35 @@ def test_timeout_fallback_passes_signals_on() -> None:
         process.terminate()
 
         assert process.wait(timeout=5) == 128 + signal.SIGTERM
+
+
+@needs_perl
+@pytest.mark.parametrize("before", ["for my $name", "POSIX::sigsuspend"])
+def test_timeout_fallback_keeps_an_early_signal(before: str) -> None:
+    """A signal can arrive before the handlers are set, or just before the program waits."""
+    assert host_fallbacks._TIMEOUT.count(before) == 1
+    slow = host_fallbacks._TIMEOUT.replace(before, f"select(undef, undef, undef, 0.5); {before}")
+    program = host_fallbacks._perl(slow, "30", "sh", "-c", shlex.quote("echo; exec sleep 30"))
+    with subprocess.Popen(shlex.split(program), stdout=subprocess.PIPE) as process:
+        assert process.stdout is not None
+        process.stdout.readline()
+        process.terminate()
+
+        assert process.wait(timeout=5) == 128 + signal.SIGTERM
+        assert select.select([process.stdout], [], [], 5)[0], "the command still runs"
+        assert process.stdout.read() == b""
+
+
+@needs_perl
+def test_timeout_fallback_unblocks_signals_for_the_command() -> None:
+    """Otherwise the command could not be interrupted."""
+    script = "import signal; print(signal.pthread_sigmask(signal.SIG_BLOCK, []))"
+    program = host_fallbacks._perl(
+        host_fallbacks._TIMEOUT, "30", sys.executable, "-c", shlex.quote(script)
+    )
+    done = subprocess.run(shlex.split(program), check=True, capture_output=True, text=True)
+
+    assert done.stdout == "set()\n"
 
 
 def test_installed_timeout_is_used(tmp_path: Path) -> None:

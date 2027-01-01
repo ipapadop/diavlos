@@ -72,15 +72,24 @@ sub stat_line {
 """Perl functions that read the processes of the host. `processes` returns their ID, parent, group,
 and state. `stat_line` renders one as `/proc/<pid>/stat` does, if it can be identified."""
 
+# The signals stay blocked except while the program waits in `sigsuspend`. One that arrives earlier,
+# even before its handler is set, is then kept until the wait, and still ends the command.
 _TIMEOUT = r"""
-use Time::HiRes;
+use POSIX (); use Time::HiRes;
 $ENV{$1} = $2, shift while $ARGV[0] =~ /^(PERL\w+)=(.*)/s;  # for the command only
 my $signal = "TERM"; $signal = $1, shift if $ARGV[0] =~ /^-s(\w+)$/;
-my $seconds = shift; setpgrp; my $pid = fork; defined $pid or exit 125;
-if (!$pid) { exec { $ARGV[0] } @ARGV; exit 127 }
+my ($seconds, $old, $expired) = (shift, POSIX::SigSet->new);
+my @blocked = (POSIX::SIGHUP, POSIX::SIGINT, POSIX::SIGTERM, POSIX::SIGALRM, POSIX::SIGCHLD);
+POSIX::sigprocmask(POSIX::SIG_BLOCK, POSIX::SigSet->new(@blocked), $old) or exit 125;
+setpgrp; my $pid = fork; defined $pid or exit 125;
+if (!$pid) { POSIX::sigprocmask(POSIX::SIG_SETMASK, $old); exec { $ARGV[0] } @ARGV; exit 127 }
 for my $name (qw(HUP INT TERM)) { $SIG{$name} = sub { $SIG{$name} = "IGNORE"; kill $name, -$$ } }
-$SIG{ALRM} = sub { $SIG{$signal} = "IGNORE"; kill $signal, -$$; waitpid($pid, 0); exit 124 };
-Time::HiRes::alarm($seconds); waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+$SIG{ALRM} = sub { $expired = 1; $SIG{$signal} = "IGNORE"; kill $signal, -$$ };
+$SIG{CHLD} = sub { };  # a signal without a handler does not end the wait
+$old->delset($_) for POSIX::SIGALRM, POSIX::SIGCHLD;
+Time::HiRes::alarm($seconds);
+POSIX::sigsuspend($old) until waitpid($pid, POSIX::WNOHANG);
+exit($expired ? 124 : $? & 127 ? 128 + ($? & 127) : $? >> 8);
 """
 
 _RECORD = r"""

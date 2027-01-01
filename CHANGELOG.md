@@ -120,6 +120,8 @@ All notable changes to this project are documented in this file. The format is b
   and where its result is. See [Lost connection during a
   command](docs/sessions.md#lost-connection-during-a-command). For this, the output of a command
   stays in the private session root for a while after it was read.
+- On a host without `timeout`, such as macOS, a signal that arrives right after a command started no
+  longer leaves the command running without a time limit.
 - The error of an `ssh` command that fails without a message gives its exit status. Before, the reason
   was empty.
 - `diavlos-cli exec` refuses to run when redirected standard input already contains bytes and
