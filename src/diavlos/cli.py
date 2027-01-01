@@ -58,6 +58,7 @@ from diavlos import (
     MountCleanupError,
     MountSpec,
     NoUsableToolError,
+    RegistryDataError,
     ResourceState,
     ReverseForwardSpec,
     Session,
@@ -424,8 +425,12 @@ def get_record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
         The registry record.
 
     Raises:
+        RegistryDataError: If this version can't read the record.
         SessionStateError: If the registry has no such session.
     """
+    if handle_id in registry.unreadable:
+        msg = f"The record of session {handle_id!r} can't be used: {registry.unreadable[handle_id]}"
+        raise RegistryDataError(msg)
     record = registry.get_session(handle_id)
     if record is None:
         msg = f"No session has the handle {handle_id!r}"
@@ -465,9 +470,10 @@ def resolve_handle(registry: SessionRegistry, reference: str) -> str:
         SessionStateError: If several sessions match.
     """
     handles = registry.list_sessions(include_incomplete=True)
-    if reference in handles:
-        return reference
     names = {handle_id: session_name(get_record(registry, handle_id)) for handle_id in handles}
+    names |= dict.fromkeys(registry.unreadable)
+    if reference in names:
+        return reference
     matches = [
         handle_id
         for handle_id, name in names.items()
@@ -676,7 +682,8 @@ async def probe(registry: SessionRegistry) -> dict[str, SessionStatus | Exceptio
             return exc
 
     handle_ids = registry.list_sessions(include_incomplete=True)
-    return dict(zip(handle_ids, await for_each(status, handle_ids), strict=True))
+    statuses = dict(zip(handle_ids, await for_each(status, handle_ids), strict=True))
+    return statuses | dict.fromkeys(registry.unreadable, SessionStatus.UNUSABLE)
 
 
 async def create(file: RegistryFile, args: argparse.Namespace) -> int:
@@ -977,18 +984,30 @@ def session_details(record: dict[str, Any]) -> tuple[str | None, str | None]:
 
 
 def session_row(
-    handle_id: str, record: dict[str, Any], status: SessionStatus | Exception
+    registry: SessionRegistry, handle_id: str, status: SessionStatus | Exception
 ) -> dict[str, Any]:
     """Return what the registry and a probe say about a session.
 
     Args:
+        registry: The registry holding the session.
         handle_id: The handle of the session.
-        record: The record of the session.
         status: The status, or the error if its host couldn't answer.
 
     Returns:
-        The row.
+        The row. Only the handle, the status, and the error are set if the record can't be read.
     """
+    if handle_id in registry.unreadable:
+        return {
+            "handle_id": handle_id,
+            "name": None,
+            "type": None,
+            "host": None,
+            "status": SessionStatus.UNUSABLE.value,
+            "error": registry.unreadable[handle_id],
+            "created_at": None,
+            "label": None,
+        }
+    record = get_record(registry, handle_id)
     failed = isinstance(status, Exception)
     created_at, label = session_details(record)
     return {
@@ -1015,7 +1034,7 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     registry = file.read()
     rows = [
-        session_row(handle_id, get_record(registry, handle_id), status)
+        session_row(registry, handle_id, status)
         for handle_id, status in (await probe(registry)).items()
     ]
     if args.json:
@@ -1027,8 +1046,9 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
         name, created, label = (
             printable(row[key] or "-") for key in ("name", "created_at", "label")
         )
-        host = row["host"] or "local"
-        values = (row["handle_id"], name, row["type"], row["status"], created, host, label)
+        # Without a type, the record can't be read, so the host isn't known.
+        host = row["host"] or ("local" if row["type"] else "-")
+        values = (row["handle_id"], name, row["type"] or "-", row["status"], created, host, label)
         print(layout.format(*values))
         if row["error"] is not None:
             print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
@@ -1337,10 +1357,12 @@ async def report_all(registry: SessionRegistry) -> list[dict[str, Any]]:
 
     async def report(handle_id: str) -> dict[str, Any]:
         """Return one row, with the error in it, so that one session can't hide the others."""
-        record, status = get_record(registry, handle_id), statuses[handle_id]
-        row = session_row(handle_id, record, status) | {"jobs": None, "forwards": None}
+        status = statuses[handle_id]
+        row = session_row(registry, handle_id, status) | {"jobs": None, "forwards": None}
         try:
-            if status is SessionStatus.ACTIVE and not has_resources(record):
+            if status is SessionStatus.ACTIVE and not has_resources(
+                get_record(registry, handle_id)
+            ):
                 with await rebuild_session(registry, handle_id) as session:
                     row |= await session_contents(session, slots)
             elif status is SessionStatus.VANISHED:
@@ -1390,7 +1412,7 @@ async def show_status(file: RegistryFile, args: argparse.Namespace) -> int:
         with await open_jobs(file, args.handle) as session:
             ended = isinstance(session, EndedSession)
             status = SessionStatus.VANISHED if ended else SessionStatus.ACTIVE
-            row = session_row(args.handle, get_record(registry, args.handle), status)
+            row = session_row(registry, args.handle, status)
             rows = [row | await session_contents(session)]
     if args.json:
         print(json.dumps(rows if args.handle is None else rows[0], indent=2))

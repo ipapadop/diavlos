@@ -51,6 +51,19 @@ Several processes can use one file:
 - If another process holds the lock for longer than `lock_timeout`, by default 2 seconds, the change
   raises `RegistryLockError`.
 
+A record that this version of Diavlos cannot read does not affect the other sessions. It can come from
+another version, or from a custom backend that is not registered. Diavlos keeps it in the file as it
+is, and does not act on its session:
+
+- `registry.unreadable` maps its handle to the reason. `registry.data` and `list_sessions()` do not
+  have it.
+- `session_status()` returns `UNUSABLE`, and `get_session()` returns `None`.
+- `terminate_session()` and `cleanup_session()` raise `RegistryDataError`, and `reconcile()` reports it
+  in `failed`.
+
+To use or end such a session, use the version that created it, or register its backend before you
+load the file.
+
 These limits apply:
 
 - A change blocks the event loop while it waits for the lock and until the file is on disk. This
@@ -114,7 +127,8 @@ A handle names host paths that cleanup removes. It must therefore have 1 to 40 c
 letter, a digit, `_`, `.`, or `-`, and it must start with a letter or digit. Generated handles are
 UUIDs.
 
-The constructor and `set_session()` raise `RegistryDataError` if a record breaks these rules.
+The constructor and `set_session()` raise `RegistryDataError` if a record breaks these rules. The
+constructor of `FileSessionRegistry` [keeps such a record](#save-to-a-file) instead.
 `SessionRegistry.validate(data)` does the same check without building a registry.
 
 ### Lifecycle states
@@ -177,7 +191,7 @@ For a session on another host, `session_status()` and `get_session()` both raise
 
 `get_session()` never releases a session, so records whose runtime is gone accumulate. `reconcile()`
 sweeps the whole registry. It probes the runtimes concurrently and releases the resources of each
-session whose runtime is gone or whose record cannot be read. Then it reports what it found:
+session whose runtime is gone or whose data cannot be used. Then it reports what it found:
 
 ```python
 report = await diavlos.reconcile()
@@ -191,11 +205,13 @@ print(report.active, report.released, report.incomplete, report.failed)
 | `incomplete` | The handles of incomplete records, which the sweep did not change. |
 | `failed` | The exception for each handle that could not be probed or released. |
 
-A failure on one handle does not stop the sweep. In these two cases, Diavlos always keeps the record
-and reports the handle in `failed`:
+A failure on one handle does not stop the sweep. In these cases, Diavlos always keeps the record and
+reports the handle in `failed`:
 
 - The session is on another host. The exception is a `SessionHostError`. If you use several hosts,
   call `reconcile()` on the `Diavlos` object of each host.
+- `FileSessionRegistry` [cannot read the record](#save-to-a-file). The exception is a
+  `RegistryDataError`.
 - The handle is not a safe path component. The exception is a `RegistryDataError`, and Diavlos never
   releases such a record.
 

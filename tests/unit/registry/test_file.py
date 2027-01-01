@@ -24,6 +24,7 @@ from diavlos import (
     SessionFactory,
     SessionRegistry,
     SessionSetupError,
+    SessionStatus,
     SessionType,
 )
 from diavlos.command import Command
@@ -365,3 +366,35 @@ asyncio.run(diavlos.create_session("tmux", session_name="build", workspace="/w")
 
     assert any("kill-session" in command for command in transport.commands)
     assert FileSessionRegistry(path).data == {"sessions": {}}
+
+
+async def test_an_unreadable_record_is_reported_and_kept(
+    path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    for handle_id in ("h", "later"):
+        _add(FileSessionRegistry(path), handle_id)
+    data = json.loads(path.read_text())
+    data["sessions"]["later"]["type"] = "later"
+    path.write_text(json.dumps(data))
+
+    registry = FileSessionRegistry(path)
+    diavlos = Diavlos(ScriptedTransport(), SessionFactory(), registry)
+
+    assert registry.list_sessions() == ["h"]
+    assert registry.unreadable == {"later": "session 'later' has unknown type 'later'"}
+    assert await diavlos.session_status("later") is SessionStatus.UNUSABLE
+    assert "has unknown type 'later'" in caplog.text
+    assert await diavlos.get_session("later") is None
+    for release in (diavlos.terminate_session, diavlos.cleanup_session):
+        with pytest.raises(RegistryDataError, match="has unknown type 'later'"):
+            await release("later")
+    with pytest.raises(RegistryConflictError):
+        _add(registry, "later")
+    report = await diavlos.reconcile(cleanup_incomplete=True)
+    assert report.active == ["h"]
+    assert report.released == []
+    assert isinstance(report.failed["later"], RegistryDataError)
+
+    registry.delete_session("h")
+    assert json.loads(path.read_text())["sessions"] == {"later": data["sessions"]["later"]}
+    assert list((await diavlos.reconcile()).failed) == ["later"]

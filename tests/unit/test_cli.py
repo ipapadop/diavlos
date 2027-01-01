@@ -2078,3 +2078,55 @@ def test_other_broken_pipe_is_reported(
     assert _run(file, "interrupt", "h") == cli.FAILURE
 
     assert "Broken pipe" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"newfield": 1}, "must have exactly"),
+        ({"type": "later"}, "has unknown type 'later'"),
+        ({"schema_version": 99}, "has unsupported schema_version"),
+    ],
+)
+def test_an_unreadable_record_affects_only_its_own_session(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    hosts[None] = _host("healthy", "unread")
+    for handle_id in ("healthy", "unread"):
+        _add(file.read(), handle_id)
+    data = json.loads(file.path.read_text())
+    data["sessions"]["unread"] |= change
+    file.path.write_text(json.dumps(data))
+
+    assert _run(file, "list", "--json") == 0
+    rows = {row["handle_id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["healthy"]["status"] == "active"
+    assert rows["unread"]["status"] == "unusable"
+    assert reason in rows["unread"]["error"]
+    assert _run(file, "status", "--json") == 0
+    assert {row["handle_id"]: row["status"] for row in json.loads(capsys.readouterr().out)} == {
+        "healthy": "active",
+        "unread": "unusable",
+    }
+    assert _run(file, "list") == 0
+    printed = capsys.readouterr()
+    assert re.search(r"^unread +- +- +unusable +- +- +-$", printed.out, re.MULTILINE)
+    assert reason in printed.err
+    assert _run(file, "status") == 0
+    assert reason in capsys.readouterr().out
+
+    # The start of the handle finds it too, so that the error names the cause.
+    for arguments in (["exec", "unre", "true"], ["terminate", "unread"], ["inspect", "unread"]):
+        assert _run(file, *arguments) == cli.FAILURE
+        error = capsys.readouterr().err
+        assert error.startswith("diavlos-cli: The record of session 'unread' can't be used: ")
+        assert reason in error
+
+    assert _run(file, "reconcile", "--incomplete") == 0
+    assert "unread: unusable, kept\n" in capsys.readouterr().out
+    assert _run(file, "terminate", "healthy") == 0
+    assert json.loads(file.path.read_text())["sessions"] == {"unread": data["sessions"]["unread"]}

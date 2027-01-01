@@ -13,7 +13,7 @@ from typing import Any, ClassVar, cast
 
 from diavlos.exceptions import RegistryConflictError, RegistryDataError, RegistryLockError
 from diavlos.registry.registry import SessionRegistry
-from diavlos.registry.schema import SessionRecordState, validate_session_data
+from diavlos.registry.schema import SessionRecordState, validate_entry, validate_session_data
 
 
 class FileSessionRegistry(SessionRegistry):
@@ -25,6 +25,9 @@ class FileSessionRegistry(SessionRegistry):
     `user_data` of a session and the rest of its record are compared separately. A session that
     another process removed can still be released. This registry doesn't show the changes of
     other processes: build another one to see them.
+
+    A record that this version can't read, such as one of a later version, doesn't affect the other
+    sessions. It stays in the file as it is, and `unreadable` gives the reason.
 
     A change blocks the event loop until the file is on disk. It also waits for the lock, which
     other registries hold only while they save.
@@ -48,12 +51,22 @@ class FileSessionRegistry(SessionRegistry):
             lock_timeout: The number of seconds that a change waits for the lock.
 
         Raises:
-            RegistryDataError: If the file doesn't hold a valid registry.
+            RegistryDataError: If the file isn't JSON, or doesn't have the shape of a registry.
         """
         self.path = Path(path).expanduser().resolve()
         self.lock_timeout = lock_timeout
         data = self._load()
+        unreadable: dict[str, str] = {}
+        for handle_id, record in data["sessions"].items():
+            try:
+                validate_entry(handle_id, record)
+            except RegistryDataError as exc:
+                unreadable[handle_id] = str(exc)
+        for handle_id in unreadable:
+            del data["sessions"][handle_id]
         super().__init__(data)
+        self.unreadable = unreadable
+        # Without the unreadable records, so that a new session can't replace one.
         self._known: dict[str, tuple[str, str]] = {
             handle_id: _parts(record) for handle_id, record in data["sessions"].items()
         }
@@ -72,7 +85,7 @@ class FileSessionRegistry(SessionRegistry):
             RegistryLockError: If another process holds the lock for too long.
         """
         # Encoded and decoded, so that it equals what a later load returns, such as a list for a
-        # tuple. Checked in that form, because one bad record keeps the whole file from loading.
+        # tuple. Checked in that form, because a later load would find a bad record unreadable.
         saved = None if record is None else json.loads(json.dumps(record))
         if saved is not None:
             validate_session_data(handle_id, saved["type"], saved["data"])

@@ -110,6 +110,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- One record that this version of Diavlos cannot read no longer blocks every session in the file.
+  `diavlos-cli list` shows it as `unusable` with the reason, and `FileSessionRegistry.unreadable` names it.
+  Diavlos does not change the record or act on its session. Before, every command failed. See
+  [Records that cannot be read](docs/cli.md#records-that-cannot-be-read).
 - `exec_cmd()` in a tmux, screen, or dtach session survives a lost SSH connection. It tries again
   for up to a minute, but not after its timeout, and returns the result. Before, it failed at once,
   and the result was lost. If it gives up, the `TransportError` says that the command may still run

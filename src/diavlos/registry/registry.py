@@ -32,12 +32,16 @@ class SessionRegistry:
     Attributes:
         data: The registry contents, shaped as `{"sessions": {handle_id: {"schema_version", "type",
             "state", "data", "user_data"}}}`.
+        unreadable: The reason for each handle whose stored record this version can't read. `data`
+            doesn't hold these records. Only `FileSessionRegistry` has any, because this class
+            refuses them.
     """
 
     _UNSET: ClassVar[Any] = object()
     """Sentinel for an omitted `user_data` argument, because `None` is a valid value."""
 
     data: dict[str, Any]
+    unreadable: dict[str, str]
 
     def __init__(
         self,
@@ -62,6 +66,7 @@ class SessionRegistry:
         else:
             validate_registry_data(data)
         self.data = data
+        self.unreadable = {}
         self._on_change = on_change
         self._resource_locks: dict[str, ResourceLock] = {}
 
