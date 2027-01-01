@@ -6,6 +6,7 @@
 - [Get the result after a lost connection](#get-the-result-after-a-lost-connection)
 - [Stop a command that hangs](#stop-a-command-that-hangs)
 - [Find your sessions again](#find-your-sessions-again)
+- [Find sessions after the registry is lost](#find-sessions-after-the-registry-is-lost)
 
 ## Errors
 
@@ -22,7 +23,7 @@ so check stderr to tell the two apart:
 | 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
 | 1 | `diavlos-cli: Could not get the result of the command, which may still run ...` | The host was unreachable for a minute, until the timeout, or when the command started | [Get the result](#get-the-result-after-a-lost-connection). Do not run the command again first |
-| 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
+| 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json`. If it lacks a session that you created, see [below](#find-sessions-after-the-registry-is-lost) |
 | 1 | `diavlos-cli: Can't read the record: ...` | The session is `unusable`, and nothing was done | See [Find your sessions again](#find-your-sessions-again) |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
 | 1 | `diavlos-cli: exec does not forward standard input ...` | You sent data to the input of `exec`, so the command did not run | Put the pipe inside the line, or send the data with `push` |
@@ -74,6 +75,21 @@ status, time of creation, and label of each session. `diavlos-cli inspect HANDLE
 **Caution:** `diavlos-cli reconcile` releases every vanished session in the registry file, not only
 yours. To keep your sessions apart, set `DIAVLOS_REGISTRY` to a file of your own, and use the same
 value in every call. Use a registry file from one machine only.
+
+## Find sessions after the registry is lost
+
+If the registry file is gone, for example because your container was replaced, the sessions still
+run. Find them on their host, and end one by its whole handle:
+
+```shell
+diavlos-cli list --unrecorded --host user@host
+diavlos-cli terminate --unrecorded --host user@host HANDLE
+```
+
+Without `--host`, both look on this machine. **Caution:** The list also shows sessions that are in the
+registry of another agent or of the user. End only one that you created, for example because its handle
+is in your notes. Otherwise, ask the user. You cannot run commands in such a session; you can only end
+it, which deletes the output of its jobs.
 
 More: [durable jobs](https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md#durable-jobs),
 [registry file](https://github.com/ipapadop/diavlos/blob/main/docs/cli.md#registry-file).

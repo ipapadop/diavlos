@@ -10,7 +10,7 @@ from typing import Any, ClassVar, TypeVar
 from diavlos.concurrency import call_in_thread
 from diavlos.registry import SessionRegistry
 from diavlos.registry.schema import validate_handle_id
-from diavlos.runtime.runtime import RuntimeStatus
+from diavlos.runtime.runtime import Runtime, RuntimeStatus
 from diavlos.session_type import SessionType, session_type_name
 from diavlos.transport import Transport
 
@@ -122,6 +122,21 @@ class SessionFactory:
         session_class = await cls._get_session_class(session_type_val)
         logger.debug("Rebuilding session %r from its record", data.get("handle_id"))
         return await session_class.from_registry_data(data, transport, registry)
+
+    @classmethod
+    async def runtime_class(cls, session_type: str) -> type[Runtime]:
+        """Return the runtime class of a session type.
+
+        Args:
+            session_type: The name of the session type.
+
+        Returns:
+            The class.
+
+        Raises:
+            ValueError: If no class is registered for the session type.
+        """
+        return (await cls._get_session_class(session_type)).runtime_class
 
     @classmethod
     async def runtime_status(

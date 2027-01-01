@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from diavlos.command import Command, enter_directory
-from diavlos.exceptions import SessionSetupError
-from diavlos.host_fallbacks import timeout_fallback
+from diavlos.exceptions import SessionSetupError, TransportError
+from diavlos.host_fallbacks import has_program, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import OwnedResource, ResourceState
@@ -20,7 +20,7 @@ from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import Terminal
-from .runtime import Runtime, RuntimeStatus, seconds_for_each
+from .runtime import MarkedRuntime, Runtime, RuntimeStatus, seconds_for_each
 
 OWNER_OPTION = "@diavlos-handle"
 """tmux user option that tags a session with the handle of the record owning it."""
@@ -425,6 +425,47 @@ class TmuxRuntime(Runtime):
             SessionSetupError: If the inspection result can't be interpreted.
         """
         return await cls._inspect(connection, locator)
+
+    @classmethod
+    async def find_marked(cls, transport: Transport, host: str | None) -> list[MarkedRuntime]:
+        """Find the tmux sessions that have `OWNER_OPTION`.
+
+        Args:
+            transport: The transport reaching the destination host.
+            host: Not used; the transport reaches the tmux server.
+
+        Returns:
+            The sessions; empty if tmux isn't installed or has no server.
+
+        Raises:
+            SessionSetupError: If tmux fails or doesn't answer in time.
+        """
+        fields = f"#{{{OWNER_OPTION}}} #{{session_name}}"
+        # tmux exits with 1 if it has no server.
+        listing = (
+            f"{shlex.join([cls.executable, 'list-sessions', '-F', fields])} 2>/dev/null "
+            '|| [ "$?" -eq 1 ]'
+        )
+        command = f"if {has_program(cls.executable)}; then {cls.bounded(listing)}; fi"
+        try:
+            output = await transport.run(command)
+        except TransportError as exc:
+            msg = "tmux could not list its sessions"
+            raise SessionSetupError(msg) from exc
+        found: list[MarkedRuntime] = []
+        for line in output.splitlines():
+            handle_id, _, name = line.partition(" ")
+            if not handle_id:
+                continue
+            problem = None
+            try:
+                cls.validate_session_name(name)
+            except SessionSetupError as exc:
+                # No command could target it, so it would look absent, and not be ended.
+                problem = str(exc)
+            data = {"session_name": name, "workspace": ""}
+            found.append(MarkedRuntime(handle_id, name, data, problem))
+        return found
 
     @classmethod
     async def has_pane(cls, connection: TmuxConnection, locator: str) -> bool:

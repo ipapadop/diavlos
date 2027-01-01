@@ -269,6 +269,77 @@ session by its handle, which needs no `Session` object:
 await diavlos.terminate_session(handle_id)
 ```
 
+## Lost registry
+
+If the registry is lost, for example because the container or virtual machine of the caller was
+replaced, its sessions do not end. They go on with their jobs and files, and never expire. An empty
+registry names none of them, so `list_sessions()` and `reconcile()` do not find them.
+
+Diavlos can find such sessions on their host by what it marks, and end them one at a time:
+
+```python
+report = await diavlos.find_unrecorded_sessions()
+for session in report.sessions:
+    print(session.handle_id, session.session_type, session.name, session.status)
+
+await diavlos.terminate_unrecorded_session(handle_id)
+```
+
+**Caution:** Another registry can hold the record of a session that this search finds, for example
+that of another agent. End only a session that you know is yours. For this reason,
+`terminate_unrecorded_session()` needs the whole handle, and nothing ends several sessions at once.
+It refuses a session that has a record in the registry of the `Diavlos` object.
+
+In the shell, use [`diavlos-cli list --unrecorded`](cli.md#sessions-without-a-record).
+
+### What the search finds
+
+| Session | Found by |
+|---|---|
+| tmux | The session option `@diavlos-handle` |
+| Docker | The container label `diavlos.handle` |
+| dtach, screen | The [session root](architecture.md#session-root) `diavlos-session-<handle>`, in `/tmp` |
+| A session of any type that has ended | Its session root, if it is left |
+
+- A session root can be in [a directory that you chose](sessions.md#directory-of-the-session-root). To
+  search that directory too, pass `session_root_parent`. Without it, a dtach session there is not
+  found, and the root of a tmux or Docker session there stays.
+- `session_type` and `status` are `None` if only a session root is left that does not tell its type.
+  The session can have ended, but it can also belong to a custom backend, or run where the search does
+  not look, for example under another `TMUX_TMPDIR`.
+- `not_searched` has the reason for each type that could not be searched, such as Docker without a
+  daemon.
+- `problem` has the reason if Diavlos refuses to end the session, for example because two tmux
+  sessions have the same handle.
+
+### What the release leaves
+
+`terminate_unrecorded_session()` ends the runtime and its child processes, as `terminate_session()`
+does, and deletes the session root with the output of the jobs. The marks do not tell the rest, so
+it stays:
+
+- **Mounts.** If anything is mounted in the session root, the session ends, but the root stays, and
+  the method raises `SessionCleanupError` with its path. Unmount it, then call the method again. A
+  mount of a tmux, screen, or dtach session is at the target that you chose. To find it, look for a
+  source that starts with `diavlos-` in the output of `mount` on the session host.
+- **Forwards.** A tunnel runs on the machine of the caller, and ends with it.
+- **Processes that outlived the terminal** of a session that had already ended.
+- **The stop timeout** of the session is not known, so the default applies.
+
+### End a session by hand
+
+If you cannot run Diavlos, use these commands on the session host. Replace `HANDLE`, `NAME`, and `ID`.
+First check that nothing is mounted in the session root, with `mount | grep HANDLE`.
+
+| Type | Find | End |
+|---|---|---|
+| tmux | `tmux list-sessions -F '#{@diavlos-handle} #{session_name}'` | `tmux kill-session -t '=NAME'` |
+| Docker | `docker ps -a --filter label=diavlos.handle --format '{{.ID}} {{.Label "diavlos.handle"}}'` | `docker rm -f ID` |
+| screen | `ls /tmp/diavlos-session-*/screen` | `SCREENDIR=/tmp/diavlos-session-HANDLE/screen screen -S NAME -X quit` |
+| dtach | `pgrep -af 'dtach -n .*/diavlos-session-'` | `pkill -f 'dtach -n /tmp/diavlos-session-HANDLE/'` |
+
+Then delete the session root, `/tmp/diavlos-session-HANDLE`.
+
 ## Related pages
 
 - [Sessions](sessions.md): create, use, and end a session.

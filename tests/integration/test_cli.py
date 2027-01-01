@@ -240,3 +240,48 @@ async def test_a_stalled_host_delays_only_its_own_sessions(
         assert (status, "the command was not started" in error) == (cli.FAILURE, True)
         # `ssh` itself gives up only after `CONNECT_TIMEOUT_SECONDS`.
         assert time.monotonic() - started < cli.CONNECT_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("tmux", marks=pytest.mark.tmux),
+        pytest.param("screen", marks=pytest.mark.screen),
+        pytest.param("dtach", marks=pytest.mark.dtach),
+        pytest.param("docker", marks=pytest.mark.docker),
+    ],
+)
+async def test_session_is_ended_after_its_registry_is_lost(
+    request: pytest.FixtureRequest, backend: str, tmp_path: Path
+) -> None:
+    name = f"diavlos-{uuid.uuid4().hex[:16]}"
+    if backend == "docker":
+        request.getfixturevalue("docker_client")
+        args = [request.getfixturevalue("docker_image"), "--name", name]
+    else:
+        request.getfixturevalue(f"local_{backend}_transport")
+        args = ([name] if backend != "dtach" else []) + [str(tmp_path)]
+    registry, lost = tmp_path / "sessions.json", tmp_path / "other.json"
+    run = support.run_cli
+    status, output, error = await run(registry, "create", backend, *args)
+    assert status == 0, error
+    handle = output.strip()
+    try:
+        status, output, error = await run(registry, "start", handle, "sleep 300")
+        assert status == 0, error
+        status, output, error = await run(lost, "list", "--unrecorded", "--json")
+        assert status == 0, error
+        rows = {row["handle_id"]: row for row in json.loads(output)}
+        assert rows[handle]["type"] == backend
+        assert rows[handle]["status"] == "active"
+        assert rows[handle]["name"] == (None if backend == "dtach" else name)
+
+        status, output, error = await run(lost, "terminate", "--unrecorded", handle)
+        assert status == 0, error
+        assert not Path(f"/tmp/diavlos-session-{handle}").exists()
+        _, output, _ = await run(lost, "list", "--unrecorded", "--json")
+        assert handle not in output
+    finally:
+        # The record is still there, and its release does nothing if all is gone.
+        status, _, error = await run(registry, "terminate", handle)
+        assert status == 0, error

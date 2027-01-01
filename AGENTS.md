@@ -37,7 +37,8 @@ These rules protect the resources of users. The architecture page gives the reas
   only after the resource is released.
 - **Release from the record.** A release uses only what the record holds. It acts only on a resource
   that the record proves Diavlos created. Examples are a mount with the recorded tag and a tmux
-  session with the recorded handle.
+  session with the recorded handle. The only exception is a [session without a
+  record](docs/architecture.md#sessions-without-a-record), which the caller must name by its handle.
 - **One record shape.** The registry accepts only the shape that the current code writes, and
   refuses anything else. Do not add code paths, defaults, or fields for records of an earlier
   version.

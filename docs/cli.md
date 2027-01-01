@@ -31,7 +31,7 @@ go before `COMMAND`:
 | `create screen` | `NAME WORKSPACE` | `--host HOST`, `--label TEXT` | Creates a [screen session](sessions.md#screen) that starts in `WORKSPACE`, which must exist, and prints its handle |
 | `create dtach` | `WORKSPACE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--keep-log` | Creates a dtach session and prints its handle. The session records `WORKSPACE` but does not enter it. `--keep-log` keeps a log of the output |
 | `create docker` | `IMAGE` | `--host HOST`, `--label TEXT`, [`--session-root-parent DIR`](#directory-of-the-session-files), `--name NAME`, `--forward [LOCAL_PORT:]PORT`, [container options](#container-options) | Creates a container from `IMAGE` and prints the handle of its session. `--name` names the container. `--forward` declares a [port forward](#port-forwards), and can be repeated |
-| `list` | | `--json` | Lists the sessions with their name, status, time of creation, and [label](#labels). `--json` prints JSON |
+| `list` | | `--json`, [`--unrecorded`](#sessions-without-a-record) | Lists the sessions with their name, status, time of creation, and [label](#labels). `--json` prints JSON |
 | `status` | `[HANDLE]` | `--json` | Shows a session with its [jobs](#jobs) and [forwards](#port-forwards). Without `HANDLE`, it shows all sessions, but leaves out the jobs and forwards of a running session that has mounts or forwards, because opening it would restore them. `--json` prints JSON |
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
@@ -55,7 +55,7 @@ go before `COMMAND`:
 | `mount` | `HANDLE SOURCE TARGET` | `--read-write`, [connection options](#mounts) | [Mounts](#mounts) a directory of this machine in a session |
 | `mounts` | `HANDLE` | `--json` | Lists the mounts of a session. `--json` prints JSON |
 | `remove-mount` | `HANDLE TARGET` | | Unmounts a directory |
-| `terminate` | `HANDLE` | `--keep-children` | Ends a session in any state and releases everything that it owns. `--keep-children` leaves the processes that outlive the terminal running, also if Diavlos cannot kill them |
+| `terminate` | `HANDLE` | `--keep-children`, [`--unrecorded`](#sessions-without-a-record) | Ends a session in any state and releases everything that it owns. `--keep-children` leaves the processes that outlive the terminal running, also if Diavlos cannot kill them |
 | `reconcile` | | `--dry-run`, `--incomplete` | Releases what is left of the sessions that no longer run |
 
 ### Hosts
@@ -395,6 +395,33 @@ sessions](sshfs-mounts.md#docker-sessions) for what the Docker host needs.
 
 [Reconciliation](registry.md#reconciliation) describes `reconcile()` in the library. That method
 also releases a session whose data cannot be used, but `diavlos-cli reconcile` keeps it.
+
+### Sessions without a record
+
+If the registry file is lost, its sessions go on, but no command finds them by their handle. To find
+them on their host and end them, use `--unrecorded`:
+
+```shell
+diavlos-cli list --unrecorded --host user@host
+diavlos-cli terminate --unrecorded --host user@host HANDLE
+```
+
+**Caution:** The list shows every session of your user on the host that the registry file does not
+name. Another registry file can name it, for example that of another agent. End only a session that
+you know is yours.
+
+- `--host HOST` names the host. Without it, the commands look on this machine.
+- `--session-root-parent DIR` also searches `DIR` for the files of the sessions. Give it if you
+  [created them with it](#directory-of-the-session-files).
+- `terminate --unrecorded` takes only the whole handle, not a name or a short handle.
+- The status `unknown` means that only a directory is left, which does not tell what ran there.
+- With `--json`, `list --unrecorded` prints objects with the keys `handle_id`, `name`, `type`, `host`,
+  `status`, `error`, and `session_root`.
+- If a type could not be searched, `list` says so on stderr, and still exits with 0.
+
+Mounts and forwards of the session are not released. If anything is mounted in the directory of the
+session, `terminate` ends the session, keeps the directory, prints its path, and exits with 1. See
+[Lost registry](registry.md#lost-registry).
 
 ### What the command line does not do
 

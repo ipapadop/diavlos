@@ -263,6 +263,25 @@ information, and such a session can still be created.
 
 See [Ending a session](sessions.md#ending-a-session).
 
+### Sessions without a record
+
+`unrecorded.py` finds and ends sessions that no record names, as after the registry is lost. It is the
+one exception to the release from the record, and has rules of its own:
+
+- **A mark is not a proof of ownership.** Another registry can hold the record. So a search only
+  reads, and a release needs the whole handle from the caller. Nothing releases all that is found.
+- **The release goes through a record.** It builds one from the marks, in a `SessionRegistry` of its
+  own, and releases that as any other. The registry of the caller does not change. After a crash, the
+  next search finds what is left.
+- **The record says that the session root is released**, so that this release leaves it. Diavlos then
+  removes the root only if the mount table of the host names nothing in it, because no record tells
+  what was mounted. It removes the mount points with `rmdir`.
+- **Doubt stops the release.** If several things have one handle, or a name cannot be targeted, Diavlos
+  refuses before it changes anything.
+
+`Runtime.find_marked()` finds the runtimes that carry a handle. dtach and screen have no mark, so
+their session roots lead to them.
+
 ### macOS hosts
 
 A command tests for the program or file that it needs, not for the system, and only the session host
@@ -611,7 +630,7 @@ or of the lock.
 | Path | Purpose |
 |---|---|
 | `__init__.py` | Public API. Imports `DockerSession` on first use and adds the `NullHandler` for logging. |
-| `diavlos.py` | `Diavlos`, the entry point, with `check_tools()`, `session_status()`, and the `reconcile()` sweep over every record. |
+| `diavlos.py` | `Diavlos`, the entry point, with `check_tools()`, `session_status()`, the `reconcile()` sweep over every record, and the calls for [sessions without a record](#sessions-without-a-record). |
 | `automatic.py` | Automatic creation: the candidates, their order, and the rule for the next type. See [Automatic creation](#automatic-creation). |
 | `automatic_request.py` | `AutomaticRequest`, which each session class maps to the arguments of its `create()`. Imports only models, because `session/session.py` needs it. |
 | `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
@@ -627,6 +646,7 @@ or of the lock.
 | `symlinks.py` | Refuses a copy that would follow a symlink out of what it copies: a push of a directory, and a pull from a container. |
 | `session_type.py` | The built-in session types, and the rule for the name of a session type. |
 | `tool_check.py` | `check_host`, the one command that checks the shell tools and the workspace on a host. |
+| `unrecorded.py` | Finds and ends the sessions that no record names. See [Sessions without a record](#sessions-without-a-record). |
 | `tools.py` | `Feature` and `ToolStatus`. Imports nothing from the package, so that runtimes can use it. |
 | `py.typed` | Marks the package as typed. |
 

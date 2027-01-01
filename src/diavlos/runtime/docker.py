@@ -34,7 +34,7 @@ from .docker_network import (
     require_gateway_listener,
     runs_in_virtual_machine,
 )
-from .runtime import Runtime, RuntimeStatus, recorded_stop_timeout
+from .runtime import MarkedRuntime, Runtime, RuntimeStatus, recorded_stop_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -482,6 +482,37 @@ class DockerRuntime(Runtime):
         return await call_in_thread(inspect)
 
     @classmethod
+    async def find_marked(cls, transport: Transport, host: str | None) -> list[MarkedRuntime]:
+        """Find the containers that have `OWNER_LABEL`, also those that have exited.
+
+        Args:
+            transport: Not used; Docker is reached through its SDK.
+            host: The host string, such as `user@address`, or `None` for the local daemon.
+
+        Returns:
+            The containers.
+
+        Raises:
+            SessionSetupError: If the daemon can't be reached, or doesn't answer in time.
+        """
+        status = await cls.check_service(host)
+        if status.reason is not None:
+            raise SessionSetupError(status.reason)
+        client = await open_client(host)
+
+        def find() -> list[MarkedRuntime]:
+            try:
+                with daemon_errors(SessionSetupError, "Could not list the containers"):
+                    containers = client.containers.list(
+                        all=True, filters={"label": OWNER_LABEL}, ignore_removed=True
+                    )
+                return [_marked(container) for container in containers]
+            finally:
+                close_client(client)
+
+        return await call_in_thread(find)
+
+    @classmethod
     async def kill(
         cls, connection: docker.DockerClient, locator: str, *, stop_timeout: int | None = None
     ) -> None:
@@ -581,6 +612,20 @@ class DockerRuntime(Runtime):
                 find = partial(owned_container, connection, reference, handle_id)
                 await cls._remove(find, stop_timeout)
         cls.persist(registry, handle_id, runtime.released())
+
+
+def _marked(container: Container) -> MarkedRuntime:
+    """Return what a labelled container says about its session."""
+    config: dict[str, Any] = container.attrs.get("Config") or {}
+    labels: dict[str, str] = config.get("Labels") or {}
+    name = str(container.name)
+    data = {
+        "container_id": str(container.id),
+        "image": str(config.get("Image") or ""),
+        "stop_timeout": STOP_TIMEOUT_SECONDS,
+        "runtime": OwnedResource(name, ResourceState.OWNED).to_dict(DockerRuntime.locator_key),
+    }
+    return MarkedRuntime(labels.get(OWNER_LABEL, ""), name, data)
 
 
 def owned_container(
