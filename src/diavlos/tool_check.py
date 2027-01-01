@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from diavlos.command import enter_directory
 from diavlos.exceptions import TransportError
 from diavlos.host_fallbacks import has_timeout, timeout_fallback
-from diavlos.runtime.runtime import Runtime, seconds_for_each
+from diavlos.runtime.runtime import TIMED_OUT_STATUSES, Runtime, seconds_for_each
 from diavlos.tools import ToolStatus
 from diavlos.transport import Transport
 
@@ -23,8 +23,8 @@ TOOL_SECONDS = 5
 _TOOL_MARKER = "__DIAVLOS_TOOL__"
 _EXIT_MARKER = "__DIAVLOS_EXIT__"
 _WORKSPACE_MARKER = "__DIAVLOS_WORKSPACE__"
-_TIMED_OUT_STATUSES = frozenset({124, 137, 143})
-"""The statuses of a time limit: of `timeout`, and of a command ended by `SIGKILL` or `SIGTERM`."""
+_TIMED_OUT_STATUSES = TIMED_OUT_STATUSES | {137}
+"""The statuses of a time limit, and of a command that `SIGKILL` ended."""
 _NOT_RUN = -1
 """Stands for the status of a snippet that was not run, because nothing can limit its time."""
 

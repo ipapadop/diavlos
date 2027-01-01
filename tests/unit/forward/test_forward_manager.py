@@ -18,6 +18,7 @@ from diavlos.exceptions import (
     ForwardSetupError,
     RegistryConflictError,
     RegistryDataError,
+    RegistryLockError,
     TransportError,
 )
 from diavlos.forward import ForwardHealth, ForwardManager
@@ -544,6 +545,35 @@ async def test_remove_needs_a_record_that_can_be_saved() -> None:
     assert not any("-O exit" in command for command in runner.commands)
 
 
+@pytest.mark.parametrize("failing_save", [2, 3])
+async def test_start_that_cannot_be_saved_closes_its_tunnels(failing_save: int) -> None:
+    """A tunnel must not stay open after a call that raised, whichever save failed."""
+    saves = 0
+
+    def refuse_once(_data: dict[str, Any]) -> None:
+        nonlocal saves
+        saves += 1
+        if saves == failing_save:
+            msg = "locked"
+            raise RegistryLockError(msg)
+
+    runner = FakeRunner()
+    source = tmux_registry()
+    _record(source, _forward(9000, state=ResourceState.OWNED))
+    registry = SessionRegistry(source.data, on_change=refuse_once)
+    manager = _manager(registry=registry, runner=runner)
+
+    with pytest.raises(RegistryLockError):
+        await manager.start([_forward(9001), _forward(9002)])
+
+    started = {port for port in (9001, 9002) if f"fwd-h-{port} -f" in "\n".join(runner.commands)}
+    closed = {
+        port for port in (9001, 9002) if f"fwd-h-{port} -O exit" in "\n".join(runner.commands)
+    }
+    assert started == closed == ({9001} if failing_save == 2 else {9001, 9002})
+    assert [tunnel.local_port for tunnel in manager.items] == [9000]
+
+
 async def test_remove_failure_keeps_record() -> None:
     """Remove keeps recording a forward it could not close."""
     runner = FakeRunner()
@@ -777,12 +807,12 @@ async def test_unfinished_rollback_log(
     _fail_on(runner, "fwd-h-9002 -f", "fwd-h-9001 -O exit")
     persist = manager._persist
 
-    def refuse_released(tunnels: Any) -> None:
-        if any(tunnel.state is ResourceState.RELEASED for tunnel in tunnels):
+    def refuse_in_rollback(tunnels: Any) -> None:
+        if any("-O exit" in command for command in runner.commands):
             raise OSError(SENSITIVE)
         persist(tunnels)
 
-    monkeypatch.setattr(manager, "_persist", refuse_released)
+    monkeypatch.setattr(manager, "_persist", refuse_in_rollback)
 
     with pytest.raises(ForwardSetupError, match="Could not forward local port 9002"):
         await manager.start([_forward(9001), _forward(9002)])

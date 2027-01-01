@@ -61,6 +61,13 @@ def recorded_stop_timeout(data: dict[str, Any]) -> int | None:
         raise SessionSetupError(str(exc)) from exc
 
 
+TIMED_OUT_STATUSES = frozenset({124, 143})
+"""The statuses with which `timeout` reports that the time ran out: 143 is that of BusyBox."""
+
+TIMED_OUT_PATTERN = "|".join(map(str, sorted(TIMED_OUT_STATUSES)))
+"""The same as a pattern of a shell `case`."""
+
+
 def seconds_for_each(transport: Transport, waits: int = 1, *, most: int) -> int:
     """Return the limit of each wait in a command, so that all of them fit the limit of the command.
 

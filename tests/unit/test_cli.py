@@ -9,6 +9,7 @@ import json
 import os
 import pty
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -57,10 +58,12 @@ from diavlos import (
     SyncMapping,
     ToolStatus,
     TransportError,
+    UnrecordedSession,
     cli,
 )
 from diavlos.concurrency import settled, was_abandoned
 from diavlos.registry import SessionRecordState, SessionRegistry
+from diavlos.runtime.runtime import RuntimeStatus
 from tests.unit.fakes import PerSessionTransport, tmux_data
 from tests.waiting import wait_until
 
@@ -2178,3 +2181,78 @@ def test_the_handle_of_an_unreadable_record_is_escaped(
         assert r"x\x1b[2J\ny\ud800" in printed.out
         assert "\x1b" not in printed.out + printed.err
         assert "\ud800" not in printed.out + printed.err
+
+
+def _main_process(
+    file: cli.RegistryFile, body: str, *, redirect: str = "", **environment: str
+) -> subprocess.CompletedProcess[str]:
+    """Run `list` with another body, in a process whose output has a buffer."""
+    script = (
+        "import sys; from diavlos import cli\n"
+        f"async def command(*_):\n    {body}\n"
+        "cli.list_sessions = command\n"
+        "sys.exit(cli.main(sys.argv[1:]))"
+    )
+    inherited = {key: value for key, value in os.environ.items() if key != "PYTHONUNBUFFERED"}
+    command = shlex.join([sys.executable, "-c", script, "--registry", str(file.path), "list"])
+    return subprocess.run(
+        ["bash", "-c", f"{command} {redirect}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=inherited | environment,
+    )
+
+
+def test_failure_after_the_reader_is_gone(file: cli.RegistryFile) -> None:
+    done = _main_process(
+        file,
+        "import time; print('x'); time.sleep(0.5); raise ValueError('late')",
+        redirect="| true; exit ${PIPESTATUS[0]}",
+    )
+
+    assert (done.returncode, done.stderr) == (cli.BROKEN_PIPE, "diavlos-cli: late\n")
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="/dev/full missing")
+def test_full_output_is_reported_once(file: cli.RegistryFile) -> None:
+    done = _main_process(file, "print('x'); return 0", redirect="> /dev/full")
+
+    assert done.returncode == cli.FAILURE
+    assert len(done.stderr.splitlines()) == 1
+
+
+def test_closed_standard_output(file: cli.RegistryFile) -> None:
+    """A command that took effect must not fail because nobody wants its output."""
+    done = _main_process(file, "print('x'); return 0", redirect=">&-")
+
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_output_that_the_locale_cannot_print(file: cli.RegistryFile) -> None:
+    done = _main_process(file, "print('h\\u00e9'); return 0", PYTHONIOENCODING="ascii")
+
+    assert (done.returncode, done.stdout) == (0, "h\\xe9\n")
+
+
+def test_unknown_home_directory(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["--registry", "~no-such-user/sessions.json", "list"]) == cli.FAILURE
+
+    assert "--registry" in capsys.readouterr().err
+
+
+def test_name_of_a_container_without_one() -> None:
+    assert cli.session_name({"type": "docker", "data": {"runtime": {}}}) is None
+
+
+def test_terminate_unrecorded_deletes_the_output(
+    file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The output is in files of its own, which can outlive the registry."""
+    kept = file.save_output("lost", "stdout", "private")
+    ended = UnrecordedSession("lost", "tmux", "n", RuntimeStatus.PRESENT, "/tmp/root")
+    monkeypatch.setattr(Diavlos, "terminate_unrecorded_session", AsyncMock(return_value=ended))
+
+    assert _run(file, "terminate", "--unrecorded", "lost") == 0
+
+    assert not kept.exists()

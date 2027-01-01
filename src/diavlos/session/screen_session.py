@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A Diavlos session backed by a GNU Screen session."""
 
+import asyncio
 import logging
 import secrets
 import shlex
@@ -15,9 +16,8 @@ from diavlos.registry import SessionRegistry
 from diavlos.registry.records import SessionResourceData
 from diavlos.runtime.screen import (
     ScreenRuntime,
-    chunk_stuff,
-    escape_stuff,
     screen_command,
+    stuff_chunks,
 )
 from diavlos.session.lifecycle import create_session
 from diavlos.session_type import SessionType
@@ -29,12 +29,16 @@ from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
 
-_CHUNKS_IN_A_CALL = 20
+_CHUNKS_IN_A_CALL = 5
 """Chunks of a line that one call types, so that the call fits in the 128 KiB that Linux allows for
 an argument."""
 
 _CAPTURE_POLLS = 30
 """Tenths of a second that screen has to write what a window shows."""
+
+_WITHOUT_EMPTY_END = r"sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'"
+"""Prints a file without the empty lines at its end. screen writes the whole height of the window,
+so these would otherwise take the place of the output."""
 
 _NO_SHELL = "__DIAVLOS_NO_SHELL__"
 """What the host prints if the shell of the session has ended."""
@@ -109,6 +113,7 @@ class ScreenSession(SpooledSession):
         )
         self.session_name = session_name
         self.workspace = workspace
+        self._typing = asyncio.Lock()
 
     @classmethod
     async def from_registry_data(
@@ -244,7 +249,7 @@ class ScreenSession(SpooledSession):
         return f"Command sent to screen session: {self.session_name}"
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:
-        """Capture the recent output of the screen session.
+        """Capture the recent output of the screen session, without the empty rows after it.
 
         Args:
             lines: The maximum number of trailing lines to return.
@@ -254,8 +259,7 @@ class ScreenSession(SpooledSession):
 
         Raises:
             ValueError: If `lines` isn't positive.
-            SessionExecutionError: If the output can't be read.
-            TransportError: If the screen session is gone or screen fails.
+            SessionExecutionError: If the session is gone, or the output can't be read.
         """
         count = self._capture_lines(lines)
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
@@ -271,7 +275,7 @@ class ScreenSession(SpooledSession):
             f"{hardcopy} && {{ screen_polls=0; "
             f'until [ -s {quoted} ] || [ "$screen_polls" -ge {_CAPTURE_POLLS} ]; do '
             "sleep 0.1; screen_polls=$((screen_polls + 1)); done; "
-            f"sleep 0.1; tail -n {count} -- {quoted}; }}; "
+            f"sleep 0.1; [ -s {quoted} ] && {_WITHOUT_EMPTY_END} {quoted} | tail -n {count}; }}; "
             f'screen_status=$?; rm -f -- {quoted}; exit "$screen_status"'
         )
         try:
@@ -299,8 +303,10 @@ class ScreenSession(SpooledSession):
         r"""Type one line into the screen session's shell and press Enter.
 
         Screen `stuff` expands `$`, `^`, and `\\`, so those characters are escaped. Long lines are
-        split into chunks because screen drops oversized `stuff` payloads silently. screen also
-        reports success for a window that is gone or has no shell, so the shell is checked first.
+        split into chunks because screen drops oversized `stuff` payloads silently. Lines that this
+        object sends at the same time wait for each other, because the chunks of two lines would
+        otherwise mix. screen also reports success for a window that is gone or has no shell, so
+        the shell is checked first.
 
         Args:
             line: The shell line to send.
@@ -312,19 +318,19 @@ class ScreenSession(SpooledSession):
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
         # One screen call for each chunk: `-X` takes everything after it as one command, so two
-        # `stuff` payloads in one call type nothing while screen still exits 0. The Enter key rides
-        # with the last one.
-        chunks = [escape_stuff(chunk) for chunk in chunk_stuff(line)] or [""]
-        chunks[-1] += "\r"
+        # `stuff` payloads in one call type nothing while screen still exits 0. The Enter key is a
+        # part of the text, so that a line which fits in one chunk arrives at once.
+        chunks = stuff_chunks(f"{line}\r")
         condition = runtime.shell_condition(screen_dir)
-        for start in range(0, len(chunks), _CHUNKS_IN_A_CALL):
-            batch = chunks[start : start + _CHUNKS_IN_A_CALL]
-            typed = runtime.window_command(
-                screen_dir, self.session_name, *(("stuff", chunk) for chunk in batch)
-            )
-            output = await self.transport.run(
-                f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"
-            )
-            if output.strip() == _NO_SHELL:
-                msg = "Session ended before it took a line: its shell is gone"
-                raise SessionExecutionError(msg)
+        async with self._typing:
+            for start in range(0, len(chunks), _CHUNKS_IN_A_CALL):
+                batch = chunks[start : start + _CHUNKS_IN_A_CALL]
+                typed = runtime.window_command(
+                    screen_dir, self.session_name, *(("stuff", chunk) for chunk in batch)
+                )
+                output = await self.transport.run(
+                    f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"
+                )
+                if output.strip() == _NO_SHELL:
+                    msg = "Session ended before it took a line: its shell is gone"
+                    raise SessionExecutionError(msg)

@@ -20,7 +20,14 @@ from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import Terminal
-from .runtime import MarkedRuntime, Runtime, RuntimeStatus, seconds_for_each
+from .runtime import (
+    TIMED_OUT_PATTERN,
+    TIMED_OUT_STATUSES,
+    MarkedRuntime,
+    Runtime,
+    RuntimeStatus,
+    seconds_for_each,
+)
 
 OWNER_OPTION = "@diavlos-handle"
 """tmux user option that tags a session with the handle of the record owning it."""
@@ -212,6 +219,7 @@ class TmuxRuntime(Runtime):
         owner: str,
         pane: bool = False,
         replace_shell: bool = False,
+        leave_mode: bool = False,
     ) -> str:
         """Render a tmux command that runs against exactly one owned session or fails.
 
@@ -224,6 +232,8 @@ class TmuxRuntime(Runtime):
                 it is closed. If `False`, targets the session.
             replace_shell: If `True`, tmux takes the place of the shell, so that a signal sent to
                 the shell reaches it.
+            leave_mode: If `True`, first ends a mode of the pane, such as the copy mode in which a
+                person scrolls. The mode would take the keys of `send-keys`. Needs `pane`.
 
         Returns:
             A shell snippet that exits non-zero when no session has exactly that name
@@ -231,6 +241,14 @@ class TmuxRuntime(Runtime):
         """
         variable = cls._pane_variable if pane else f"{cls._resolved_variable}%% *"
         command = shlex.join([cls.executable, subcommand, "-t"])
+        if leave_mode:
+            # In one call, so that nothing comes between. `-X` needs tmux 2.4. An older one reads it
+            # only in a mode, and then fails as it would without it.
+            command = (
+                f"{shlex.quote(cls.executable)} if-shell -F "
+                f"-t \"${{{variable}}}\" '#{{pane_in_mode}}' "
+                f'"send-keys -t ${{{variable}}} -X cancel" \\; {shlex.join([subcommand, "-t"])}'
+            )
         if replace_shell:
             command = f"exec {command}"
         rest = f" {shlex.join(args)}" if args else ""
@@ -267,7 +285,7 @@ class TmuxRuntime(Runtime):
         return (
             f"{timeout_fallback(cls.timeout_executable)}"
             f"{cls._bounded('sh', '-c', command, seconds=seconds)} || "
-            f'{{ tmux_status=$?; [ "$tmux_status" -ne 124 ] || {no_answer}; '
+            f'{{ tmux_status=$?; case "$tmux_status" in {TIMED_OUT_PATTERN}) {no_answer};; esac; '
             '(exit "$tmux_status"); }'
         )
 
@@ -331,7 +349,7 @@ class TmuxRuntime(Runtime):
         if status == "0":
             msg = f"Tmux session {self.session_name!r} already exists"
             raise SessionSetupError(msg)
-        if status == "124":
+        if status in map(str, TIMED_OUT_STATUSES):
             msg = f"The tmux server did not answer within {seconds} seconds"
             raise SessionSetupError(msg)
         if status != "1":

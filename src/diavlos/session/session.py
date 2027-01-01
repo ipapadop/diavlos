@@ -222,8 +222,8 @@ class Session(ABC):
         """Run a command in the session.
 
         Docker runs the command synchronously and returns its output. Backends
-        that only send it to a detached shell, such as tmux and dtach, return a
-        confirmation string instead.
+        that only send it to a detached shell, such as tmux, screen, and dtach,
+        return a confirmation string instead.
 
         Args:
             command: The command string to execute.
@@ -255,16 +255,17 @@ class Session(ABC):
         interpreted. A non-zero exit isn't an error; call `CommandResult.check()` to treat
         it as one.
 
-        `cwd` and `env` apply to this command only. On tmux and dtach, a command given either
-        runs in a subshell, so nothing it changes in its shell outlives it. Without them, it
-        runs in the session's own shell.
+        `cwd` and `env` apply to this command only. On tmux, screen, and dtach, a command
+        given either runs in a subshell, so nothing it changes in its shell outlives it. Without
+        them, it runs in the session's own shell.
 
         Args:
             command: The command string to run.
             cwd: The absolute path of the directory to run the command in. If it can't be entered,
                 the command doesn't run, and the result has a non-zero exit code.
             env: The environment variables to set for the command, over those of the session. Don't
-                put secrets in it: on tmux and dtach, other users of the host can see the values.
+                put secrets in it: on tmux, screen, and dtach, other users of the host can see the
+                values.
             timeout: The number of seconds to wait for the command to finish, or `None` to wait
                 indefinitely.
             max_output_bytes: The most bytes of each output stream to return, or `None` for all. Of
@@ -289,8 +290,8 @@ class Session(ABC):
         The job keeps its output and its exit code in the session. Save `Job.id`, and pass it to
         `get_job()` to find the job again, also from another process.
 
-        On tmux and dtach, the job starts with the directory and the exported variables of the
-        session's shell, and changes neither. If the shell runs a foreground command, the job
+        On tmux, screen, and dtach, the job starts with the directory and the exported variables of
+        the session's shell, and changes neither. If the shell runs a foreground command, the job
         starts once that command ends.
 
         Args:
@@ -298,7 +299,8 @@ class Session(ABC):
             cwd: The absolute path of the directory to run the command in. If it can't be entered,
                 the command doesn't run, and the job has a non-zero exit code.
             env: The environment variables to set for the command, over those of the session. Don't
-                put secrets in it: on tmux and dtach, other users of the host can see the values.
+                put secrets in it: on tmux, screen, and dtach, other users of the host can see the
+                values.
 
         Returns:
             The job.
@@ -307,7 +309,7 @@ class Session(ABC):
             ValueError: If `cwd` isn't absolute, or `env` has an invalid variable name.
             SessionStateError: If the session isn't active, for example because it was terminated.
             SessionExecutionError: If the backend has no jobs, a Docker session can't start one, or
-                a tmux or dtach session ends before it takes the job.
+                a tmux, screen, or dtach session ends before it takes the job.
             TransportError: If the job can't be written, or handed to the session's shell.
         """
         validate_command_scope(cwd, env)
@@ -670,7 +672,7 @@ class Session(ABC):
 
         Raises:
             SessionSetupError: If the runtime can't be inspected.
-            TransportError: If the command that inspects a tmux or dtach runtime fails.
+            TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
         """
         return await self.record_runtime_status(self._locating_data(), self.transport)
 
@@ -692,11 +694,12 @@ class Session(ABC):
         are released, and an error from either release propagates unchanged.
 
         Args:
-            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux
-                or dtach session, such as one started with `nohup`. If `False`, leaves them running.
-                A process that started a session of its own, for example with `setsid`, can't be
-                found and keeps running. If the release fails or is cancelled, a retry kills those
-                that are left, unless it passes `False`. A Docker session rejects `False`.
+            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux,
+                screen, or dtach session, such as one started with `nohup`. If `False`, leaves
+                them running. A process that started a session of its own, for example with
+                `setsid`, can't be found and keeps running. If the release fails or is cancelled, a
+                retry kills those that are left, unless it passes `False`. A Docker session rejects
+                `False`.
 
         Raises:
             SessionCleanupError: If any resource can't be released; the record is kept

@@ -641,3 +641,27 @@ async def test_zero_timeout_sends_sigkill(tmp_path: Path, shell: str) -> None:
 
         assert done.returncode == 0, done.stderr
         assert process.wait(timeout=5) == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.usefixtures("fast_stop")
+async def test_kill_with_the_timeout_of_busybox(
+    tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BusyBox reports a limit that ran out with 143, and `SIGKILL` must follow all the same."""
+    program = tmp_path / "timeout"
+    program.write_text(
+        '#!/bin/sh\ntimeout "$@"; status=$?; [ $status -ne 124 ] || exit 143; exit $status\n'
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(DtachRuntime, "timeout_executable", str(program))
+    with _fake_dtach(tmp_path, ignore_term=True) as (socket, process):
+        done = subprocess.run(
+            [shell, "-c", DtachRuntime._kill_command(socket, 1)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert done.returncode == 0, done.stderr
+        assert process.wait(timeout=5) == -signal.SIGKILL

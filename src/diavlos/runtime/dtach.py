@@ -29,7 +29,7 @@ from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
 
 from .process_sessions import with_session_variable
-from .runtime import Runtime, RuntimeStatus
+from .runtime import TIMED_OUT_PATTERN, Runtime, RuntimeStatus
 
 _SKIP_REST = '[ -z "${BASH_SOURCE-}" ] || [ 1 -eq x ] 2>/dev/null'
 """What bash runs before each command after an interrupt. It fails with 2 inside a script."""
@@ -729,7 +729,7 @@ class DtachRuntime(Runtime):
                     "while :; do " + cls._present_command(socket_path),
                     'dtach_rc=$?; if [ "$dtach_rc" -eq 1 ]; then exit 0; fi',
                     # Keep a probe's timeout distinct from the grace deadline's status.
-                    'if [ "$dtach_rc" -eq 124 ]; then exit 125; fi',
+                    f'case "$dtach_rc" in {TIMED_OUT_PATTERN}) exit 125;; esac',
                     'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi',
                     f"sleep {cls._stop_poll_seconds}; done",
                 ]
@@ -741,7 +741,7 @@ class DtachRuntime(Runtime):
                     f"sh -c {shlex.quote(wait)}"
                 ),
                 'dtach_rc=$?; if [ "$dtach_rc" -eq 0 ]; then exit 0; fi',
-                'if [ "$dtach_rc" -ne 124 ]; then exit "$dtach_rc"; fi',
+                f'case "$dtach_rc" in {TIMED_OUT_PATTERN}) ;; *) exit "$dtach_rc";; esac',
             ]
         return "; ".join(
             [

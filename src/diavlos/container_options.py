@@ -19,7 +19,7 @@ class ContainerOptions:
     """How to configure the container of a Docker session.
 
     A field left at `None` isn't sent, so the image or the Docker daemon decides. The options aren't
-     recorded in the registry. `environment` and `extra` can hold secrets, so the `repr` leaves
+    recorded in the registry. `environment` and `extra` can hold secrets, so the `repr` leaves
     them out, but `docker inspect` shows them to anyone who can reach the daemon.
 
     Attributes:

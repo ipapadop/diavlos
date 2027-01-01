@@ -14,6 +14,7 @@ to add its forwardings to the request, so control commands read no ssh_config.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import shlex
@@ -176,27 +177,34 @@ class TunnelManager(ABC, Generic[_T]):
         Raises:
             ForwardSetupError: If any tunnel can't be established; the ones this call already
                 started are released first, and the tunnels the session already owned are left
-                alone.
+                alone. An error from the registry has the same effect, and propagates unchanged.
         """
         async with self._lock:
             ports = {tunnel.local_port for tunnel in tunnels}
             existing = [tunnel for tunnel in self.items if tunnel.local_port not in ports]
             established: list[_T] = []
-            for index, tunnel in enumerate(tunnels):
-                if not tunnel.tunnelled:
-                    established.append(tunnel.in_state(ResourceState.OWNED))
-                    continue
-                acquiring = tunnel.in_state(ResourceState.ACQUIRING)
-                self._persist([*existing, *established, acquiring, *tunnels[index + 1 :]])
-                try:
+            opening: _T | None = None
+            try:
+                for index, tunnel in enumerate(tunnels):
+                    if not tunnel.tunnelled:
+                        established.append(tunnel.in_state(ResourceState.OWNED))
+                        continue
+                    acquiring = tunnel.in_state(ResourceState.ACQUIRING)
+                    self._persist([*existing, *established, acquiring, *tunnels[index + 1 :]])
+                    opening = acquiring
                     opened = await self._open(tunnel)
-                except (Exception, asyncio.CancelledError) as exc:
-                    await settled(self._rollback(existing, established, tunnel))
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
-                    raise ForwardSetupError(self._start_failure(tunnel)) from exc
-                established.append(opened.in_state(ResourceState.OWNED))
-            self._persist([*existing, *established])
+                    opening = None
+                    established.append(opened.in_state(ResourceState.OWNED))
+                self._persist([*existing, *established])
+            except (Exception, asyncio.CancelledError) as exc:
+                # The tunnel that failed is released rather than assumed absent: an `ssh -f` that
+                # reports failure isn't proof that no master survived it.
+                started = established if opening is None else [*established, opening]
+                if started:
+                    await settled(self._rollback(existing, started))
+                if opening is None or isinstance(exc, asyncio.CancelledError):
+                    raise  # If no tunnel failed, the record could not be saved.
+                raise ForwardSetupError(self._start_failure(opening)) from exc
             for tunnel in established:
                 if tunnel.tunnelled:
                     logger.info(
@@ -804,12 +812,11 @@ class TunnelManager(ABC, Generic[_T]):
         Raises:
             ForwardSetupError: If ssh could read the session's host as something else.
         """
-        host = self._require_host() if self.host is not None else "localhost"
         return shlex.join(
             ssh_argv(
                 SSHTransport.executable,
                 ["-F", "/dev/null", "-S", tunnel.control_path, "-O", action, *arguments],
-                host,
+                self._require_host(),
             )
         )
 
@@ -828,10 +835,9 @@ class TunnelManager(ABC, Generic[_T]):
     async def _rollback(
         self,
         existing: Sequence[_T],
-        established: Sequence[_T],
-        failed: _T,
+        started: Sequence[_T],
     ) -> None:
-        """Release the tunnels a failed `start` call established.
+        """Release the tunnels a failed `start` call started.
 
         The record it leaves keeps `existing` and any tunnel that couldn't be closed, so
         the session still owns, and later releases, everything that may be running. No
@@ -840,18 +846,17 @@ class TunnelManager(ABC, Generic[_T]):
 
         Args:
             existing: The tunnels the session owned before the `start` call.
-            established: The tunnels started so far.
-            failed: The tunnel that couldn't be established.
+            started: The tunnels of that call that may run.
         """
-        # The tunnel that failed is released rather than assumed absent: an `ssh -f` that
-        # reports failure isn't proof that no master survived it.
-        current = [*existing, *established, failed.in_state(ResourceState.ACQUIRING)]
+        current = [*existing, *started]
         failures: list[CleanupFailure] = []
         outcome = ""
-        try:
-            # One call for each tunnel, so an error keeps the failures found before it.
-            for index in range(len(existing), len(current)):
+        for index in range(len(existing), len(current)):
+            # A record that can't be saved must not keep the other tunnels open. The last save below
+            # has every change, and reports the error.
+            with contextlib.suppress(Exception):
                 failures += await self._release(current, [index])
+        try:
             self._persist(
                 [
                     tunnel

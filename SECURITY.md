@@ -49,8 +49,9 @@ symlink that leads out of the copy. See [Copying files](docs/sessions.md#copying
 #### A read-only mount does not restrict the mount key
 
 The session host mounts with an SSH key. Unless the caller restricts that key, it gives every
-process of the session user a shell on the caller account. The commands of a tmux or dtach session
-are such processes. See [Restricting the mount key](docs/sshfs-mounts.md#restricting-the-mount-key).
+process of the session user a shell on the caller account. The commands of a tmux, screen, or dtach
+session are such processes. See [Restricting the mount
+key](docs/sshfs-mounts.md#restricting-the-mount-key).
 
 #### A session can forge its own results
 
@@ -159,7 +160,7 @@ The risk depends on the mount point:
 | Mount | At risk | Reason |
 |---|---|---|
 | Staged mount of a Docker session | No | Its point, `<session root>/mounts/<tag>`, is named by its own tag, so no other mount is ever made there. Only the session user can create anything in the session root. |
-| tmux or dtach mount | Yes | The caller chooses its target. |
+| tmux, screen, or dtach mount | Yes | The caller chooses its target. |
 | Late mount of a Docker session | Yes | Its point is `<session root>/mounts/late/<target name>`. The container sees the mount by that name, and a later mount at the same target reuses the point. Only a process of the session user can place a mount there. The container cannot, because it sees the directory that holds the point read-only, unless its options let it mount file systems, as `privileged` does. |
 
 See [Mount identity](docs/sshfs-mounts.md#mount-identity).
