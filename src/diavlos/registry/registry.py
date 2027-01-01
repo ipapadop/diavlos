@@ -45,6 +45,7 @@ class SessionRegistry:
         data: The registry contents, shaped as `{"sessions": {handle_id: {"schema_version", "type",
             "state", "data", "user_data"}}}`.
         unreadable: The stored records that this version can't read, by handle. `data` doesn't hold
+            them, and the methods that read or change one record raise `RegistryDataError` for
             them. Only `FileSessionRegistry` has any, because this class refuses them.
     """
 
@@ -150,7 +151,7 @@ class SessionRegistry:
             SessionStateError: If replacing a record would make an illegal transition.
         """
         validate_session_data(handle_id, session_type, session_data)
-        if (current := self.data["sessions"].get(handle_id)) is not None:
+        if (current := self.get_session(handle_id)) is not None:
             current_state = SessionRecordState(current["state"])
             if state != current_state:
                 validate_state_transition(handle_id, current_state, state)
@@ -213,7 +214,9 @@ class SessionRegistry:
         Raises:
             KeyError: If the session isn't in the registry.
         """
-        return self.data["sessions"][handle_id]["user_data"]
+        if (record := self.get_session(handle_id)) is None:
+            raise KeyError(handle_id)
+        return record["user_data"]
 
     def set_user_data(self, handle_id: str, user_data: object) -> None:
         """Replace the caller data associated with a session.
@@ -225,7 +228,8 @@ class SessionRegistry:
         Raises:
             KeyError: If the session isn't in the registry.
         """
-        record = self.data["sessions"][handle_id]
+        if (record := self.get_session(handle_id)) is None:
+            raise KeyError(handle_id)
         self._commit(handle_id, {**record, "user_data": user_data})
 
     def delete_session(self, handle_id: str) -> None:
@@ -234,7 +238,7 @@ class SessionRegistry:
         Args:
             handle_id: The unique handle identifier for the session.
         """
-        if handle_id in self.data["sessions"]:
+        if self.get_session(handle_id) is not None:
             self._commit(handle_id, None)
         self._resource_locks.pop(handle_id, None)
 
@@ -333,8 +337,7 @@ class SessionRegistry:
         Raises:
             SessionStateError: If the handle isn't registered.
         """
-        sessions: dict[str, dict[str, Any]] = self.data["sessions"]
-        record = sessions.get(handle_id)
+        record = self.get_session(handle_id)
         if record is None:
             message = f"Session {handle_id!r} is not registered"
             raise SessionStateError(message)

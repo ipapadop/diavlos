@@ -58,8 +58,8 @@ is, and does not act on its session:
 - `registry.unreadable` maps its handle to an `UnreadableRecord` with the `reason` and the `record`.
   `registry.data` and `list_sessions()` do not have it.
 - `session_status()` returns `UNUSABLE`, and `get_session()` of `Diavlos` returns `None`.
-- `registry.get_session()`, `terminate_session()`, and `cleanup_session()` raise `RegistryDataError`.
-  For `reconcile()`, see [Reconciliation](#reconciliation).
+- `terminate_session()`, `cleanup_session()`, and the methods of the registry that read or change one
+  record raise `RegistryDataError`. For `reconcile()`, see [Reconciliation](#reconciliation).
 
 To use or end such a session, use the version that created it, or register its backend before you
 load the file.

@@ -65,7 +65,6 @@ class FileSessionRegistry(SessionRegistry):
                 del data["sessions"][handle_id]
         super().__init__(data)
         self.unreadable = unreadable
-        # Without the unreadable records, so that a new session can't replace one.
         self._known: dict[str, tuple[str, str]] = {
             handle_id: _parts(record) for handle_id, record in data["sessions"].items()
         }

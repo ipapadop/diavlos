@@ -2141,17 +2141,17 @@ def test_an_unreadable_record_affects_only_its_own_session(
     assert json.loads(file.path.read_text())["sessions"] == {"unread": record}
 
 
+@pytest.mark.parametrize("names", [[{"terminal": "diavlos-bbbb"}], {"diavlos-bbbb": {}}])
 def test_the_name_of_an_unreadable_record_is_not_guessed(
     file: cli.RegistryFile,
     hosts: dict[str | None, PerSessionTransport],
     capsys: pytest.CaptureFixture[str],
+    names: object,
 ) -> None:
     hosts[None] = _host("aaaa", "bbbb")
     for handle_id in ("aaaa", "bbbb"):
         _add(file.read(), handle_id)
-    later = _change_record(
-        file, "later", {"schema_version": 99, "names": [{"terminal": "diavlos-bbbb"}]}
-    )
+    later = _change_record(file, "later", {"schema_version": 99, "names": names})
 
     assert _run(file, "terminate", "diavlos-bbbb") == cli.FAILURE
     assert "Several sessions match 'diavlos-bbbb'" in capsys.readouterr().err

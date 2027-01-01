@@ -388,13 +388,9 @@ async def test_an_unreadable_record_is_reported_and_kept(
     assert "has unknown type 'later'" in caplog.text
     assert await diavlos.get_session("later") is None
     assert await diavlos.get_ended_session("later") is None
-    with pytest.raises(RegistryDataError, match="has unknown type 'later'"):
-        registry.get_session("later")
     for release in (diavlos.terminate_session, diavlos.cleanup_session):
         with pytest.raises(RegistryDataError, match="has unknown type 'later'"):
             await release("later")
-    with pytest.raises(RegistryConflictError):
-        _add(registry, "later")
     report = await diavlos.reconcile(cleanup_incomplete=True)
     assert report.active == ["h"]
     assert report.released == []
@@ -403,3 +399,25 @@ async def test_an_unreadable_record_is_reported_and_kept(
     registry.delete_session("h")
     assert json.loads(path.read_text())["sessions"] == {"later": data["sessions"]["later"]}
     assert list((await diavlos.reconcile()).failed) == ["later"]
+
+
+@pytest.mark.parametrize("record", [None, {"schema_version": 99}])
+def test_no_change_reaches_an_unreadable_record(path: Path, record: object) -> None:
+    path.parent.mkdir()
+    path.write_text(json.dumps({"sessions": {"h": record}}))
+    content = path.read_bytes()
+    registry = FileSessionRegistry(path)
+
+    for use in (
+        registry.get_session,
+        registry.delete_session,
+        registry.get_user_data,
+        lambda handle_id: registry.set_user_data(handle_id, 1),
+        lambda handle_id: registry.update_session_data(handle_id, {}),
+        lambda handle_id: registry.transition_state(handle_id, SessionRecordState.ACTIVE),
+        lambda handle_id: _add(registry, handle_id),
+    ):
+        with pytest.raises(RegistryDataError, match="Can't read the record: session 'h'"):
+            use("h")
+
+    assert path.read_bytes() == content

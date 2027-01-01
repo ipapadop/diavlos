@@ -450,14 +450,15 @@ def session_name(record: dict[str, Any]) -> str | None:
 
 
 def holds_text(value: object, text: str) -> bool:
-    """Return whether a JSON value is a text, or holds it at any depth.
+    """Return whether a JSON value is a text, or holds it at any depth, also as a key.
 
     Args:
         value: The value.
         text: The text.
     """
     if isinstance(value, dict):
-        value = list(cast("dict[str, object]", value).values())
+        members = cast("dict[str, object]", value)
+        value = [*members, *members.values()]
     if isinstance(value, list):
         return any(holds_text(item, text) for item in cast("list[object]", value))
     return value == text
