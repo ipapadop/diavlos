@@ -485,7 +485,7 @@ class ScreenRuntime(Runtime):
         """Render a condition that holds unless the shell of the session has ended.
 
         Only a child of the screen process counts, because another process can have its ID by now.
-        Without a recorded shell, the condition holds.
+        Without a recorded shell, or without `pgrep` on the host, the condition holds.
 
         Args:
             screen_dir: The private SCREENDIR of the session.
@@ -495,7 +495,8 @@ class ScreenRuntime(Runtime):
         """
         return (
             f"{{ {_read_shell_command(screen_dir)}; "
-            '[ -z "$screen_shell" ] || { '
+            '[ -z "$screen_shell" ] || '
+            f"! command -v {shlex.quote(cls.pgrep_executable)} >/dev/null || {{ "
             f"screen_shells=$( {cls._windows_command(screen_dir)} ) || exit $?; "
             'case "\n$screen_shells\n" in *"\n$screen_shell\n"*) ;; *) false;; esac; }; }'
         )

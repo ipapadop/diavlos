@@ -29,6 +29,10 @@ from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
 
+_CHUNKS_IN_A_CALL = 20
+"""Chunks of a line that one call types, so that the call fits in the 128 KiB that Linux allows for
+an argument."""
+
 _NO_SHELL = "__DIAVLOS_NO_SHELL__"
 """What the host prints if the shell of the session has ended."""
 
@@ -257,7 +261,9 @@ class ScreenSession(SpooledSession):
         hardcopy = runtime.window_command(
             screen_dir, self.session_name, ("hardcopy", "-h", capture_file)
         )
-        command = f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
+        quoted = shlex.quote(capture_file)
+        # screen reports success for a window that is gone, so an earlier capture must not be left.
+        command = f"rm -f -- {quoted}; {hardcopy} && sleep 0.1 && tail -n {count} -- {quoted}"
         try:
             return await self.transport.run(command)
         except Exception as exc:
@@ -300,13 +306,15 @@ class ScreenSession(SpooledSession):
         # with the last one.
         chunks = [escape_stuff(chunk) for chunk in chunk_stuff(line)] or [""]
         chunks[-1] += "\r"
-        typed = runtime.window_command(
-            screen_dir, self.session_name, *(("stuff", chunk) for chunk in chunks)
-        )
         condition = runtime.shell_condition(screen_dir)
-        output = await self.transport.run(
-            f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"
-        )
-        if output.strip() == _NO_SHELL:
-            msg = "Session ended before it took a line: its shell is gone"
-            raise SessionExecutionError(msg)
+        for start in range(0, len(chunks), _CHUNKS_IN_A_CALL):
+            batch = chunks[start : start + _CHUNKS_IN_A_CALL]
+            typed = runtime.window_command(
+                screen_dir, self.session_name, *(("stuff", chunk) for chunk in batch)
+            )
+            output = await self.transport.run(
+                f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"
+            )
+            if output.strip() == _NO_SHELL:
+                msg = "Session ended before it took a line: its shell is gone"
+                raise SessionExecutionError(msg)
