@@ -276,6 +276,8 @@ in `host_fallbacks.py` therefore make the system calls with the Perl that macOS 
 apply:
 
 - The commands use `/proc` if the host has it, so the commands for Linux are the same on every Linux host.
+- Time is measured by a clock that no one can set. In `/proc`, that is the start of a program that starts
+  now, because Android does not let apps read `/proc/uptime`.
 - The programs refuse to run on a host that is not macOS, because the numbers of its system calls
   differ.
 - A program that cannot identify a process fails. Diavlos then reports an error and does not signal

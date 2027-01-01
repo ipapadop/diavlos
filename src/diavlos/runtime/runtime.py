@@ -24,7 +24,9 @@ from diavlos.host_fallbacks import (
     PERL,
     has_program,
     kill_sessions_command,
+    proc_now_command,
     proc_or,
+    proc_tick_rate_command,
     timeout_fallback,
 )
 from diavlos.mount.models import ResolvedMount
@@ -827,12 +829,8 @@ class Runtime(ABC):
         bounded = cls._bounded()
         survived = shlex.quote(f"child processes in sessions {sessions} survived SIGKILL")
 
-        # Elapsed time, not a count of polls, because each poll takes time of its own. It is
-        # in hundredths of a second since the host booted, which no change of its clock moves.
-        now = (
-            "{ read -r child_up child_rest </proc/uptime || exit 1; "
-            'child_now="${child_up%.*}${child_up#*.}"; }'
-        )
+        # Elapsed time, not a count of polls, because each poll takes time of its own.
+        now = proc_now_command("child_now")
 
         # A process that has ended but wasn't reaped still counts for `pgrep`. On a host whose
         # init reaps nothing, as in some containers, it stays forever.
@@ -848,7 +846,8 @@ class Runtime(ABC):
                 f"for child_sid in {sessions}; do "
                 f'{bounded} {shlex.quote(cls.pkill_executable)} -{signal} -s "$child_sid"; '
                 'child_rc=$?; if [ "$child_rc" -gt 1 ]; then exit "$child_rc"; fi; done; '
-                f"{now}; child_end=$((child_now + {seconds * 100})); while :; do child_left=0; "
+                f"{now}; child_end=$((child_now + {seconds} * child_ticks)); "
+                "while :; do child_left=0; "
                 f"for child_sid in {sessions}; do "
                 f'child_pids=$({bounded} {shlex.quote(cls.pgrep_executable)} -s "$child_sid"); '
                 'child_rc=$?; if [ "$child_rc" -gt 1 ]; then exit "$child_rc"; fi; '
@@ -860,6 +859,7 @@ class Runtime(ABC):
 
         # One ID for each call: BusyBox rejects a list, with the status that means no match.
         with_proc = (
+            f"{proc_tick_rate_command('child_ticks')}; "
             f"{signal_and_wait('TERM', stop_seconds)}; "
             f"{signal_and_wait('KILL', cls._child_kill_seconds)}; "
             f"printf '%s\\n' {survived} >&2; exit 1"

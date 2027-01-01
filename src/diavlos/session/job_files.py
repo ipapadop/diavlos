@@ -23,6 +23,7 @@ from diavlos.host_fallbacks import (
     now_command,
     process_table_command,
     record_process_command,
+    tick_rate_command,
 )
 from diavlos.private_directory import owned_root_command
 from diavlos.session.spool import (
@@ -361,16 +362,10 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         "  [ \"$job_found\" != ' ' ]\n"
         "}\n"
     )
-    # Elapsed time, not a count of polls, because each poll reads every process of the host. It is
-    # in hundredths of a second since the host booted, which no change of its clock moves. The
+    # Elapsed time, not a count of polls, because each poll reads every process of the host. The
     # last look at the processes starts after the time has passed, however long a look takes.
-    read_now = now_command(
-        "job_now",
-        with_proc="read -r job_up job_rest </proc/uptime || exit 1; "
-        "job_now=$((${job_up%.*} * 100 + 1${job_up#*.} - 100))",
-    )
     end_processes = (
-        f"read_now() {{ {read_now}; }}\n"
+        f"read_now() {{ {now_command('job_now')}; }}\n"
         "end_processes() {\n"
         "  job_signalled=' ' job_end= job_late=0\n"
         "  while find_processes; do\n"
@@ -380,7 +375,7 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         '      kill -s "$1" -- "-$job_group" 2>/dev/null\n'
         "    done\n"
         '    [ "$job_late" = 0 ] || return 1\n'
-        '    [ -n "$job_end" ] || { read_now; job_end=$((job_now + $2 * 100)); }\n'
+        '    [ -n "$job_end" ] || { read_now; job_end=$((job_now + $2 * job_ticks)); }\n'
         f"    sleep {_POLL_SECONDS}; read_now\n"
         '    [ "$job_now" -lt "$job_end" ] || job_late=1\n'
         "  done\n"
@@ -397,6 +392,7 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         f'  rm -f -- "$job_dir/cancel"; echo {REFUSED}; exit 0\n'
         "fi\n"
         'job_root=$job_group job_groups=" $job_group "\n'
+        f"{tick_rate_command('job_ticks')}\n"
         f"end_processes TERM {grace_seconds} && exit 0\n"
         f"end_processes KILL {_KILL_SECONDS} && exit 0\n"
         "echo 'diavlos: a process of the job survived SIGKILL' >&2; exit 1"

@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from diavlos.exceptions import TransportError
 from diavlos.runtime.process_sessions import ProcessSessions
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.transport import LocalTransport
+from tests.processes import linux_commands
 from tests.unit.fakes import SHELLS
 
 needs_perl = pytest.mark.skipif(
@@ -282,3 +284,45 @@ def test_mount_sources(tmp_path: Path) -> None:
     for path in (str(tmp_path), f"{tmp_path}/absent/child"):
         absent = sources(path)
         assert (absent.returncode, absent.stdout, absent.stderr) == (1, "", "")
+
+
+@linux_commands
+@pytest.mark.parametrize("shell", SHELLS)
+def test_proc_clock(shell: str) -> None:
+    """The commands that end a session run in the login shell of the user."""
+    now = host_fallbacks.proc_now_command("now")
+    script = (
+        f"{host_fallbacks.proc_tick_rate_command('rate')}; {now}; first=$now; sleep 0.5; {now}; "
+        'echo "$rate" "$((now - first))" "$first"'
+    )
+
+    before = time.clock_gettime(time.CLOCK_BOOTTIME)
+    done = subprocess.run([shell, "-c", script], check=True, capture_output=True, text=True)
+
+    rate, passed, first = map(int, done.stdout.split())
+    assert rate == os.sysconf("SC_CLK_TCK")
+    assert 0.48 <= passed / rate < 2
+    assert abs(first / rate - before) < 2
+    assert done.stderr == ""
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    ("getconf", "rate"), [(None, "100"), ("echo undefined", "100"), ("echo 250", "250")]
+)
+def test_tick_rate(tmp_path: Path, shell: str, getconf: str | None, rate: str) -> None:
+    """A small image can lack `getconf`."""
+    if getconf is not None:
+        (tmp_path / "getconf").write_text(f"#!/bin/sh\n{getconf}\n")
+        (tmp_path / "getconf").chmod(0o700)
+    script = f'{host_fallbacks.proc_tick_rate_command("rate")}; echo "$rate"'
+
+    done = subprocess.run(
+        [str(shutil.which(shell)), "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={"PATH": str(tmp_path)},
+    )
+
+    assert done.stdout == f"{rate}\n"

@@ -351,17 +351,56 @@ def process_table_command(group: str, session: str, table: str, *, with_proc: st
     return _proc_or_set(table, _perl(_PROCESSES + _TABLE, group, session), with_proc)
 
 
-def now_command(now: str, *, with_proc: str) -> str:
-    """Render setting a variable to the time in hundredths of a second, by a clock never set.
+def proc_now_command(now: str) -> str:
+    """Render setting a variable to the time since the host booted, on a host with `/proc`.
+
+    The time is the start of a program that starts now, in clock ticks. No change of the clock of
+    the host moves it. `/proc/uptime` would tell it too, but Android doesn't let apps read that.
 
     Args:
         now: The name of the shell variable.
-        with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
         The shell command, which exits the shell if the clock can't be read.
     """
-    return _proc_or_set(now, _perl(_NOW), with_proc)
+    # The name of the program, the second field, can hold spaces and parentheses, so fields are
+    # counted from after its end. They are cut one by one, because zsh doesn't split a variable.
+    before_start = " ".join(map(str, range(1, 20)))
+    return (
+        f"{now}=$(\\cat /proc/self/stat) || exit 1; {now}=${{{now}##*\\) }}; "
+        f"for {now}_field in {before_start}; do {now}=${{{now}#* }}; done; {now}=${{{now}%% *}}"
+    )
+
+
+def proc_tick_rate_command(rate: str) -> str:
+    """Render setting a variable to the clock ticks in a second, on a host with `/proc`.
+
+    Args:
+        rate: The name of the shell variable. It is 100, as on nearly every host, if the host can't
+            tell: a small image can lack `getconf`.
+    """
+    return f"{rate}=$(getconf CLK_TCK 2>/dev/null); case ${rate} in ''|*[!0-9]*) {rate}=100 ;; esac"
+
+
+def now_command(now: str) -> str:
+    """Render setting a variable to the time in clock ticks, by a clock that is never set.
+
+    Args:
+        now: The name of the shell variable.
+
+    Returns:
+        The shell command, which exits the shell if the clock can't be read.
+    """
+    return _proc_or_set(now, _perl(_NOW), proc_now_command(now))
+
+
+def tick_rate_command(rate: str) -> str:
+    """Render setting a variable to how many ticks of `now_command` a second has.
+
+    Args:
+        rate: The name of the shell variable.
+    """
+    return proc_or(proc_tick_rate_command(rate), f"{rate}=100")  # `_NOW` prints hundredths
 
 
 def _proc_or_set(variable: str, program: str, with_proc: str, then: str = "") -> str:
