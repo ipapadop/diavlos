@@ -319,3 +319,29 @@ async def test_close_lets_a_running_command_finish(
     finally:
         await ssh_transport.run(f"rm -f {marker}")
     assert await asyncio.wait_for(running, 10) == "finished"
+
+
+async def test_ssh_config_for_logins(
+    ssh_transport: SSHTransport, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ssh_config that starts a program in a terminal at each login leaves commands alone."""
+    config = tmp_path / "ssh_config"
+    config.write_text(
+        "Host *\n    RemoteCommand echo login\n    RequestTTY force\n    Include ~/.ssh/config\n"
+    )
+    for program in ("ssh", "scp"):
+        wrapper = tmp_path / program
+        wrapper.write_text(f'#!/bin/sh\nexec {program} -F {shlex.quote(str(config))} "$@"\n')
+        wrapper.chmod(0o700)
+    monkeypatch.setattr(SSHTransport, "executable", str(tmp_path / "ssh"))
+    monkeypatch.setattr(SSHTransport, "scp_executable", str(tmp_path / "scp"))
+    transport = SSHTransport(ssh_transport.host, batch_mode=True, timeout=10, multiplex=False)
+
+    assert await transport.run("echo out; echo err >&2") == "out\n"
+    await transport.interactive("exit 0")
+    remote = (await transport.run("mktemp")).strip()
+    try:
+        await transport.pull(remote, tmp_path / "got")
+    finally:
+        await transport.run(f"rm -f -- {shlex.quote(remote)}")
+    assert (tmp_path / "got").exists()

@@ -111,6 +111,17 @@ All notable changes to this project are documented in this file. The format is b
   host while its original pane is active.
 - A `diavlos-cli` command that needs a session that another command uses now fails at once, instead of
   waiting. See [Commands at the same time](docs/cli.md#commands-at-the-same-time).
+- `exec_cmd()`, `run_cmd()`, `start_job()`, and `interrupt()` raise `SessionExecutionError` if a tmux
+  session has ended, as in screen and dtach sessions. Before, they raised `TransportError`, which now
+  means that the host or tmux failed.
+- The end of a Docker session also deletes the anonymous volumes of its container, such as those that a
+  `VOLUME` of the image makes. Before, they stayed on the host, and nothing named them. Named volumes
+  stay.
+- `SSHTransport` ignores a `RemoteCommand` in your ssh_config, and a `RequestTTY` except for interactive
+  attaches. Before, the first made every command fail, and the second mixed standard error into the
+  output.
+- `diavlos-cli` refuses an empty `WORKSPACE` and an empty source of a mount, which stood for the current
+  directory, and `--source-port 0`, which stood for 22.
 - `Session.session_type` is a property without a setter, so a custom session class that assigns
   `self.session_type` fails with an `AttributeError`. Remove the assignment.
 - `--timeout` of `diavlos-cli exec`, `wait`, and `interrupt` now limits the whole call, with the time to

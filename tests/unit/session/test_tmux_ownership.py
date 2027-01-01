@@ -21,7 +21,7 @@ import pytest
 from diavlos import Diavlos, TmuxSession
 from diavlos.command import Command
 from diavlos.diavlos import SessionStatus
-from diavlos.exceptions import SessionSetupError, TransportError
+from diavlos.exceptions import SessionExecutionError, SessionSetupError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxRuntime
@@ -228,10 +228,14 @@ async def test_same_name_is_never_touched(host: FakeTmuxHost, other_tag: str) ->
     assert await session.runtime_status() is RuntimeStatus.ABSENT
     diavlos = Diavlos(host, SessionFactory(), registry)
     assert await diavlos.session_status("mine") is SessionStatus.VANISHED
-    with pytest.raises(TransportError):
+    with pytest.raises(SessionExecutionError, match="ended"):
         await session.run_cmd("true")
-    with pytest.raises(TransportError):
+    with pytest.raises(SessionExecutionError, match="ended"):
         await session.exec_cmd("true", timeout=1)
+    with pytest.raises(SessionExecutionError, match="ended"):
+        await session.start_job("true")
+    with pytest.raises(SessionExecutionError, match="ended"):
+        await session.interrupt(timeout=1)
     with pytest.raises(TransportError):
         await session.capture_output()
     with pytest.raises(TransportError):

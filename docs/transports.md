@@ -134,6 +134,8 @@ and dtach command and every Docker file copy goes through them. They pass these 
 | `ForwardAgent=no` | Commands never get your agent. |
 | `ForwardX11=no` | Commands never get your X11 display. |
 | `PermitLocalCommand=no` | No `LocalCommand` runs. |
+| `RemoteCommand=none` | A `RemoteCommand` that you configured does not run. `ssh` would refuse every other command next to it. |
+| `RequestTTY=no` | The host allocates no terminal, which would mix standard error into the output. |
 | `ServerAliveInterval=15`, `ServerAliveCountMax=3` | A call fails about a minute after its connection died. These values replace those of your ssh_config. |
 
 A Docker session runs its commands through the SSH connection of the Docker SDK instead.
@@ -143,8 +145,9 @@ A Docker session runs its commands through the SSH connection of the Docker SDK 
 > **Caution:** If your ssh_config forwards your agent to the host, the remote user and root can sign
 > with your keys for as long as the interactive master is open.
 
-`interactive()` uses your ssh_config unchanged, including `ForwardAgent`, because you drive it. For
-this reason, it has a master of its own.
+`interactive()` uses your ssh_config, including `ForwardAgent`, because you drive it. For this reason,
+it has a master of its own. Only a `RemoteCommand` is ignored, because `ssh` refuses it next to the
+command that attaches.
 
 A forwarded agent and the port forwards that your ssh_config sets stay open as long as that master.
 It runs during the attach and for 60 seconds after the attach ends. `close()` ends an idle master at

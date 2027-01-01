@@ -803,7 +803,7 @@ def host_workspace(workspace: str, host: str | None) -> str:
         The workspace, made absolute if the host is the local machine.
 
     Raises:
-        ValueError: If the workspace on a remote host is relative.
+        ValueError: If the workspace is empty, or relative on a remote host.
     """
     if host is None:
         return absolute_path(workspace)
@@ -906,7 +906,14 @@ def absolute_path(path: str) -> str:
 
     Returns:
         The absolute path, with any symbolic link or `..` in it kept.
+
+    Raises:
+        ValueError: If the path is empty, as that of an unset variable. It would become the working
+            directory.
     """
+    if not path:
+        msg = "A path must not be empty; use . for the current directory"
+        raise ValueError(msg)
     return str(Path(path).absolute())
 
 
@@ -973,13 +980,14 @@ def mount_config(args: argparse.Namespace) -> SSHFSConfig | None:
         ValueError: If an option has no effect without a source host.
     """
     if args.source_host is None:
-        if args.source_port or args.identity_file or args.known_hosts_file or args.sshfs_option:
+        has_port = args.source_port is not None
+        if has_port or args.identity_file or args.known_hosts_file or args.sshfs_option:
             msg = "The options for the connection of a mount need --source-host"
             raise ValueError(msg)
         return None
     return SSHFSConfig(
         source_host=args.source_host,
-        port=args.source_port or 22,
+        port=22 if args.source_port is None else args.source_port,
         identity_file=args.identity_file,
         known_hosts_file=args.known_hosts_file,
         options=tuple(args.sshfs_option),

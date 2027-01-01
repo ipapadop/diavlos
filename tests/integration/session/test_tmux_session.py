@@ -331,7 +331,7 @@ async def test_name_prefix_is_not_targeted(
     await tmux("kill-session -t", session_name)
 
     assert await session.runtime_status() is RuntimeStatus.ABSENT
-    with pytest.raises(TransportError):
+    with pytest.raises(SessionExecutionError, match="ended"):
         await session.run_cmd("true")
     with pytest.raises(TransportError):
         await session.capture_output()
@@ -393,7 +393,7 @@ async def test_untagged_session_is_spared(
     )
 
     assert await rebuilt.runtime_status() is RuntimeStatus.ABSENT
-    with pytest.raises(TransportError):
+    with pytest.raises(SessionExecutionError, match="ended"):
         await rebuilt.run_cmd("true")
     with pytest.raises(TransportError):
         await rebuilt.capture_output()
@@ -513,7 +513,7 @@ async def test_closed_original_pane(
 
     with pytest.raises(SessionExecutionError, match="ended"):
         await session.exec_cmd("exit", timeout=20)
-    with pytest.raises(TransportError, match="original pane"):
+    with pytest.raises(SessionExecutionError, match="ended"):
         await session.exec_cmd("true", timeout=20)
 
     assert await session.runtime_status() is RuntimeStatus.ABSENT

@@ -698,7 +698,7 @@ async def test_terminate_order(mounted_docker) -> None:
 
     assert registry.events == ["unmount"]
     container.stop.assert_called_once_with(timeout=1)
-    container.remove.assert_called_once_with()
+    container.remove.assert_called_once_with(v=True)
     assert registry.get_session("new-handle") is None
 
 
@@ -770,7 +770,7 @@ async def test_cleanup_removes_named_container(mounted_docker) -> None:
     await DockerSession.cleanup_record("h", record, MagicMock(), registry)
 
     client.containers.get.assert_called_once_with("diavlos-h")
-    container.remove.assert_called_once_with()
+    container.remove.assert_called_once_with(v=True)
     assert registry.get_session("h") is None
 
 
