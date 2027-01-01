@@ -449,11 +449,26 @@ def session_name(record: dict[str, Any]) -> str | None:
     return data["runtime"]["name"]
 
 
+def holds_text(value: object, text: str) -> bool:
+    """Return whether a JSON value is a text, or holds it at any depth.
+
+    Args:
+        value: The value.
+        text: The text.
+    """
+    if isinstance(value, dict):
+        value = list(cast("dict[str, object]", value).values())
+    if isinstance(value, list):
+        return any(holds_text(item, text) for item in cast("list[object]", value))
+    return value == text
+
+
 def resolve_handle(registry: SessionRegistry, reference: str) -> str:
     """Return the handle of the session that a user named.
 
     A session is never guessed: all sessions that match by name or by prefix count together, so
-    that `terminate` can't end one of several.
+    that `terminate` can't end one of several. A record that can't be read matches if it holds the
+    name anywhere, because another version can store the name in another place.
 
     Args:
         registry: The registry to search.
@@ -469,7 +484,8 @@ def resolve_handle(registry: SessionRegistry, reference: str) -> str:
     if reference in handles or reference in registry.unreadable:
         return reference
     names = {handle_id: session_name(get_record(registry, handle_id)) for handle_id in handles}
-    names |= dict.fromkeys(registry.unreadable)
+    for handle_id, unreadable in registry.unreadable.items():
+        names[handle_id] = reference if holds_text(unreadable.record, reference) else None
     matches = [
         handle_id
         for handle_id, name in names.items()
@@ -999,7 +1015,7 @@ def session_row(
             "type": None,
             "host": None,
             "status": SessionStatus.UNUSABLE.value,
-            "error": registry.unreadable[handle_id],
+            "error": registry.unreadable[handle_id].reason,
             "created_at": None,
             "label": None,
         }
@@ -1044,10 +1060,12 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
         )
         # Without a type, the record can't be read, so the host isn't known.
         host = row["host"] or ("local" if row["type"] else "-")
-        values = (row["handle_id"], name, row["type"] or "-", row["status"], created, host, label)
+        # The handle of a record that can't be read can be any text.
+        handle_id = printable(row["handle_id"])
+        values = (handle_id, name, row["type"] or "-", row["status"], created, host, label)
         print(layout.format(*values))
         if row["error"] is not None:
-            print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
+            print(f"{handle_id}: {printable_lines(row['error'])}", file=sys.stderr)
     return 0
 
 
@@ -1818,7 +1836,7 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
             report_error(status, handle_id)
             exit_status = FAILURE
         elif status not in releasable:
-            print(f"{handle_id}: {status}, kept")
+            print(f"{printable(handle_id)}: {status}, kept")
         elif args.dry_run:
             print(f"{handle_id}: {status}, would be released")
         else:

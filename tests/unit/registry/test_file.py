@@ -381,7 +381,9 @@ async def test_an_unreadable_record_is_reported_and_kept(
     diavlos = Diavlos(ScriptedTransport(), SessionFactory(), registry)
 
     assert registry.list_sessions() == ["h"]
-    assert registry.unreadable == {"later": "session 'later' has unknown type 'later'"}
+    assert registry.unreadable == {
+        "later": ("session 'later' has unknown type 'later'", data["sessions"]["later"])
+    }
     assert await diavlos.session_status("later") is SessionStatus.UNUSABLE
     assert "has unknown type 'later'" in caplog.text
     assert await diavlos.get_session("later") is None

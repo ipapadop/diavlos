@@ -468,8 +468,8 @@ class Diavlos:
             raise ValueError(msg)
 
         failed: dict[str, Exception] = {
-            handle_id: RegistryDataError(f"Can't read the record: {reason}")
-            for handle_id, reason in self.registry.unreadable.items()
+            handle_id: RegistryDataError(f"Can't read the record: {unreadable.reason}")
+            for handle_id, unreadable in self.registry.unreadable.items()
         }
         report = ReconcileReport([], [], [], failed)
         handle_ids = self.registry.list_sessions(include_incomplete=True)

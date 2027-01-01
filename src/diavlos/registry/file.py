@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from diavlos.exceptions import RegistryConflictError, RegistryDataError, RegistryLockError
-from diavlos.registry.registry import SessionRegistry
+from diavlos.registry.registry import SessionRegistry, UnreadableRecord
 from diavlos.registry.schema import SessionRecordState, validate_entry, validate_session_data
 
 
@@ -27,7 +27,7 @@ class FileSessionRegistry(SessionRegistry):
     other processes: build another one to see them.
 
     A record that this version can't read, such as one of a later version, doesn't affect the other
-    sessions. It stays in the file as it is, and `unreadable` gives the reason.
+    sessions. It stays in the file as it is, and `unreadable` holds it with the reason.
 
     A change blocks the event loop until the file is on disk. It also waits for the lock, which
     other registries hold only while they save.
@@ -56,12 +56,12 @@ class FileSessionRegistry(SessionRegistry):
         self.path = Path(path).expanduser().resolve()
         self.lock_timeout = lock_timeout
         data = self._load()
-        unreadable: dict[str, str] = {}
+        unreadable: dict[str, UnreadableRecord] = {}
         for handle_id, record in list(data["sessions"].items()):
             try:
                 validate_entry(handle_id, record)
             except RegistryDataError as exc:
-                unreadable[handle_id] = str(exc)
+                unreadable[handle_id] = UnreadableRecord(str(exc), record)
                 del data["sessions"][handle_id]
         super().__init__(data)
         self.unreadable = unreadable

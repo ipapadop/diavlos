@@ -2130,3 +2130,45 @@ def test_an_unreadable_record_affects_only_its_own_session(
     assert "unread: unusable, kept\n" in capsys.readouterr().out
     assert _run(file, "terminate", "healthy") == 0
     assert json.loads(file.path.read_text())["sessions"] == {"unread": data["sessions"]["unread"]}
+
+
+def test_the_name_of_an_unreadable_record_is_not_guessed(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts[None] = _host("aaaa", "bbbb")
+    for handle_id in ("aaaa", "bbbb"):
+        _add(file.read(), handle_id)
+    data = json.loads(file.path.read_text())
+    later = {"schema_version": 99, "names": [{"terminal": "diavlos-bbbb"}]}
+    data["sessions"]["later"] = later
+    file.path.write_text(json.dumps(data))
+
+    assert _run(file, "terminate", "diavlos-bbbb") == cli.FAILURE
+    assert "Several sessions match 'diavlos-bbbb'" in capsys.readouterr().err
+    assert _run(file, "terminate", "diavlos-aaaa") == 0
+    assert _run(file, "terminate", "bbbb") == 0
+    capsys.readouterr()
+    assert _run(file, "terminate", "diavlos-bbbb") == cli.FAILURE
+    assert "Can't read the record: session 'later'" in capsys.readouterr().err
+    assert json.loads(file.path.read_text())["sessions"] == {"later": later}
+
+
+def test_the_handle_of_an_unreadable_record_is_escaped(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts[None] = _host("h")
+    _add(file.read(), "h")
+    data = json.loads(file.path.read_text())
+    data["sessions"]["x\x1b[2J\ny\ud800"] = {}
+    file.path.write_text(json.dumps(data))
+
+    for arguments in (["list"], ["status"], ["reconcile", "--dry-run"]):
+        assert _run(file, *arguments) == 0
+        printed = capsys.readouterr()
+        assert r"x\x1b[2J\ny\ud800" in printed.out
+        assert "\x1b" not in printed.out + printed.err
+        assert "\ud800" not in printed.out + printed.err

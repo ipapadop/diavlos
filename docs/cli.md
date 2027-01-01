@@ -421,7 +421,8 @@ machine its own `DIAVLOS_REGISTRY`.
 Another version of Diavlos can write records that this version cannot read. `list` and `status` then
 show the session as `unusable` with the reason, and with `--json`, its `name`, `type`, and `host` are
 `null`. Commands that name the session fail, and `reconcile` keeps it. The other sessions work as usual,
-and no command changes the record.
+and no command changes the record. If you give a name that the record holds, the command does nothing,
+because the name can belong to that session. Use a handle instead.
 
 End such a session with the version that created it. Before you upgrade to a version whose
 [changelog](../CHANGELOG.md) says that the records changed, end all sessions, because Diavlos does not

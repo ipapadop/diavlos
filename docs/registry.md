@@ -55,8 +55,8 @@ A record that this version of Diavlos cannot read does not affect the other sess
 another version, or from a custom backend that is not registered. Diavlos keeps it in the file as it
 is, and does not act on its session:
 
-- `registry.unreadable` maps its handle to the reason. `registry.data` and `list_sessions()` do not
-  have it.
+- `registry.unreadable` maps its handle to an `UnreadableRecord` with the `reason` and the `record`.
+  `registry.data` and `list_sessions()` do not have it.
 - `session_status()` returns `UNUSABLE`, and `get_session()` of `Diavlos` returns `None`.
 - `registry.get_session()`, `terminate_session()`, and `cleanup_session()` raise `RegistryDataError`,
   and `reconcile()` reports it in `failed`.

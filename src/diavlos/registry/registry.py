@@ -2,7 +2,7 @@
 """In-memory registry of session metadata."""
 
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from diavlos.exceptions import RegistryDataError, SessionStateError
 from diavlos.registry.resource_lock import ResourceLock
@@ -15,6 +15,18 @@ from diavlos.registry.schema import (
     validate_state_transition,
 )
 from diavlos.session_type import session_type_name
+
+
+class UnreadableRecord(NamedTuple):
+    """A stored record that this version can't read.
+
+    Attributes:
+        reason: Why the record can't be read.
+        record: The record as it is stored, which can have any shape.
+    """
+
+    reason: str
+    record: object
 
 
 class SessionRegistry:
@@ -32,16 +44,15 @@ class SessionRegistry:
     Attributes:
         data: The registry contents, shaped as `{"sessions": {handle_id: {"schema_version", "type",
             "state", "data", "user_data"}}}`.
-        unreadable: The reason for each handle whose stored record this version can't read. `data`
-            doesn't hold these records. Only `FileSessionRegistry` has any, because this class
-            refuses them.
+        unreadable: The stored records that this version can't read, by handle. `data` doesn't hold
+            them. Only `FileSessionRegistry` has any, because this class refuses them.
     """
 
     _UNSET: ClassVar[Any] = object()
     """Sentinel for an omitted `user_data` argument, because `None` is a valid value."""
 
     data: dict[str, Any]
-    unreadable: dict[str, str]
+    unreadable: dict[str, UnreadableRecord]
 
     def __init__(
         self,
@@ -170,7 +181,7 @@ class SessionRegistry:
             RegistryDataError: If the handle is in `unreadable`.
         """
         if handle_id in self.unreadable:
-            msg = f"Can't read the record: {self.unreadable[handle_id]}"
+            msg = f"Can't read the record: {self.unreadable[handle_id].reason}"
             raise RegistryDataError(msg)
         sessions: dict[str, dict[str, Any]] = self.data["sessions"]
         return sessions.get(handle_id)
