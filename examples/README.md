@@ -60,6 +60,7 @@ To continue the example, leave its shell:
 | Session | How to leave |
 |---|---|
 | tmux | Press `Ctrl-b`, then `d`. |
+| screen | Press `Ctrl-a`, then `d`. |
 | dtach | Press `Ctrl-\`. |
 | Docker | Run `exit`. |
 

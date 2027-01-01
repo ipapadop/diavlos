@@ -73,7 +73,7 @@ def _run_interactive(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> N
     asyncio.run(example_interactive.main())
 
 
-@pytest.mark.parametrize("session_type", ["docker", "dtach", "tmux"])
+@pytest.mark.parametrize("session_type", ["docker", "dtach", "screen", "tmux"])
 @pytest.mark.parametrize(
     ("host_arguments", "expected_host"),
     [([], "this machine"), (["--host", "remote"], "remote")],
