@@ -729,7 +729,7 @@ class DtachRuntime(Runtime):
                     "while :; do " + cls._present_command(socket_path),
                     'dtach_rc=$?; if [ "$dtach_rc" -eq 1 ]; then exit 0; fi',
                     # Keep a probe's timeout distinct from the grace deadline's status.
-                    f'case "$dtach_rc" in {TIMED_OUT_PATTERN}) exit 125;; esac',
+                    f'case "$dtach_rc" in {TIMED_OUT_PATTERN} exit 125;; esac',
                     'if [ "$dtach_rc" -ne 0 ]; then exit "$dtach_rc"; fi',
                     f"sleep {cls._stop_poll_seconds}; done",
                 ]
@@ -741,7 +741,7 @@ class DtachRuntime(Runtime):
                     f"sh -c {shlex.quote(wait)}"
                 ),
                 'dtach_rc=$?; if [ "$dtach_rc" -eq 0 ]; then exit 0; fi',
-                f'case "$dtach_rc" in {TIMED_OUT_PATTERN}) ;; *) exit "$dtach_rc";; esac',
+                f'case "$dtach_rc" in {TIMED_OUT_PATTERN} ;; (*) exit "$dtach_rc";; esac',
             ]
         return "; ".join(
             [

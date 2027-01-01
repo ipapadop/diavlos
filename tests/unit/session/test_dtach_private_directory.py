@@ -30,6 +30,7 @@ from diavlos.exceptions import (
     SessionSetupError,
     TransportError,
 )
+from diavlos.host_fallbacks import timeout_fallback
 from diavlos.private_directory import private_directory_command
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.registry.schema import MAX_HANDLE_ID_LENGTH
@@ -651,7 +652,8 @@ async def test_kill_with_the_timeout_of_busybox(
     """BusyBox reports a limit that ran out with 143, and `SIGKILL` must follow all the same."""
     program = tmp_path / "timeout"
     program.write_text(
-        '#!/bin/sh\ntimeout "$@"; status=$?; [ $status -ne 124 ] || exit 143; exit $status\n'
+        f'#!/bin/sh\n{timeout_fallback("timeout")}timeout "$@"; status=$?; '
+        "[ $status -ne 124 ] || exit 143; exit $status\n"
     )
     program.chmod(0o755)
     monkeypatch.setattr(DtachRuntime, "timeout_executable", str(program))

@@ -285,7 +285,7 @@ class TmuxRuntime(Runtime):
         return (
             f"{timeout_fallback(cls.timeout_executable)}"
             f"{cls._bounded('sh', '-c', command, seconds=seconds)} || "
-            f'{{ tmux_status=$?; case "$tmux_status" in {TIMED_OUT_PATTERN}) {no_answer};; esac; '
+            f'{{ tmux_status=$?; case "$tmux_status" in {TIMED_OUT_PATTERN} {no_answer};; esac; '
             '(exit "$tmux_status"); }'
         )
 

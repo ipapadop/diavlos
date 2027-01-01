@@ -217,7 +217,9 @@ async def test_capture_ends_with_the_output(
     )
     await session.exec_cmd("printf 'first\\n\\nlast\\n' > /dev/tty", timeout=20)
 
-    captured = (await session.capture_output(lines=4)).splitlines()
+    # The prompt after the output takes more than one row if the path is long.
+    captured = (await session.capture_output(lines=6)).splitlines()
 
-    assert captured[:3] == ["first", "", "last"]
-    assert len(captured) == 4
+    assert captured[-1]
+    start = captured.index("first")
+    assert captured[start : start + 3] == ["first", "", "last"]
