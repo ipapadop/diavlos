@@ -297,7 +297,7 @@ def record_process_command(pid: str, *, with_proc: str) -> str:
     others. The second line is the ID of the boot.
 
     Args:
-        pid: Shell text for the process ID.
+        pid: The shell text for the process ID.
         with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
@@ -312,7 +312,7 @@ def match_process_command(pid: str, boot: str, stat: str, *, with_proc: str) -> 
     The process has the format of `record_process_command`, and is empty if it has ended.
 
     Args:
-        pid: Shell text for the process ID.
+        pid: The shell text for the process ID.
         boot: The name of the shell variable for the boot.
         stat: The name of the shell variable for the process.
         with_proc: The shell text that does the same on a host with `/proc`.
@@ -328,7 +328,7 @@ def catches_interrupt_command(pid: str, *, with_proc: str) -> str:
     """Render a shell test for a process that catches `SIGINT`.
 
     Args:
-        pid: Shell text for the process ID.
+        pid: The shell text for the process ID.
         with_proc: The shell text that does the same on a host with `/proc`.
 
     Returns:
@@ -341,8 +341,8 @@ def process_table_command(group: str, session: str, table: str, *, with_proc: st
     """Render setting a variable to ` <process>:<parent>:<group>` for each process that runs.
 
     Args:
-        group: Shell text for a process group. Its members in another session are left out.
-        session: Shell text for the session of that group.
+        group: The shell text for a process group. Its members in another session are left out.
+        session: The shell text for the session of that group.
         table: The name of the shell variable.
         with_proc: The shell text that does the same on a host with `/proc`.
 

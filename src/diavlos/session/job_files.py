@@ -237,7 +237,7 @@ def launch_line(paths: JobPaths) -> str:
     `cancel_command`. It is tried in a subshell first, because without a terminal it ends a zsh that
     runs it. The check of the file keeps `.` from ending a shell such as dash if the job was removed
     before the line ran. The leading space keeps the line out of the history of a shell that
-    ignores such lines. The `:` at the end takes words that a terminal could not clear.
+    ignores such lines. The `:` at the end takes words that a terminal couldn't clear.
 
     Args:
         paths: The files of the job.
@@ -437,7 +437,7 @@ def list_command(parent: PurePosixPath) -> str:
         The shell command.
     """
     # The command file is written once, so its time is the one at which the job was made.
-    # The text is not quoted, which joins the lines that base64 wraps it into.
+    # The text isn't quoted, which joins the lines that base64 wraps it into.
     return posix_command(
         f"cd {shlex.quote(str(parent))} 2>/dev/null || exit 0\n"
         f"{_KEEP_FILES}"

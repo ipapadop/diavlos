@@ -2,7 +2,7 @@
 """Configure the container of a Docker session.
 
 This example starts a local container with an environment, a directory, a user, and limits. It
-needs a Docker daemon on this machine. Docker pulls the image if it is not present.
+needs a Docker daemon on this machine. Docker pulls the image if it isn't present.
 
 `docs/sessions.md` describes each field of `ContainerOptions`.
 """
@@ -25,7 +25,7 @@ async def main() -> None:
 
     diavlos = Diavlos(LocalTransport(), SessionFactory())
     options = ContainerOptions(
-        # `docker inspect` shows these values, so do not put a secret here.
+        # `docker inspect` shows these values, so don't put a secret here.
         environment={"GREETING": "hello"},
         working_dir="/tmp",
         user="1000:1000",
@@ -46,7 +46,7 @@ async def main() -> None:
         )
         try:
             print("\n--- Step 2: Reading the configuration from inside ---")
-            # On Docker, exec_cmd() runs a shell, but run_cmd() does not.
+            # On Docker, exec_cmd() runs a shell, but run_cmd() doesn't.
             result = await session.exec_cmd(
                 'echo "$GREETING from $PWD as user $(id -u)" | tee greeting.txt', timeout=30
             )

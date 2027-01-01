@@ -74,7 +74,7 @@ class SessionLifecycle:
 
         Args:
             handle_id: The preallocated session handle.
-            session_type: The backend type that will own the runtime.
+            session_type: The backend type that owns the runtime.
             session_data: The complete validated provisional ownership data.
         """
         self.registry.set_session(
@@ -488,7 +488,7 @@ async def _preflight(runtime: Runtime) -> None:
     step: SetupStep = "preflight"
     try:
         await runtime.preflight()
-        # `/tmp` is not checked, because its safety is up to the host and not to the caller.
+        # `/tmp` isn't checked, because its safety is up to the host and not to the caller.
         if runtime.session_root_parent is not None:
             step = "session_root"
             await check_session_root_parent(runtime.transport, runtime.session_root_parent)

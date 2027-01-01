@@ -25,7 +25,7 @@ class AutomaticRequest:
         mount_config: The SSHFS configuration of the mounts, or `None`.
         forwards: The ports of the session to make reachable on the caller's machine.
         reverse_forwards: The ports of the caller's machine to make reachable from the session.
-        session_root_parent: The normalized absolute directory on the host that will hold the
+        session_root_parent: The normalized absolute directory on the host that holds the
             session root, or `None` for `/tmp`.
     """
 

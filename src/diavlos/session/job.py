@@ -123,6 +123,11 @@ class JobHost(ABC):
 
         Args:
             paths: The files of the job.
+
+        Raises:
+            SessionExecutionError: If the backend can't start the job, or the session ended before
+                it took the job.
+            TransportError: If the job can't be handed to the shell of the session.
         """
 
     @abstractmethod
@@ -349,7 +354,7 @@ class Job:
         """Look at the job once.
 
         Returns:
-            What was found.
+            The status, the exit code, and the output sizes of the job.
 
         Raises:
             SessionExecutionError: If the files of the job no longer exist, or if the file of the
@@ -385,7 +390,8 @@ class Job:
 
         Args:
             sizes: The number of bytes in each file.
-            tail: How many bytes before the end to start, or `None` for the start of the file.
+            tail: The number of bytes before the end to start at, or `None` for the start of the
+                file.
 
         Returns:
             The readers.
@@ -404,7 +410,7 @@ class Job:
 
         Args:
             reader: The position in the file.
-            end: Where to stop, because a process that the job left behind can still write.
+            end: The offset to stop at, because a process that the job left behind can still write.
 
         Returns:
             The bytes, at least one.

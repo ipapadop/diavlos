@@ -100,7 +100,7 @@ class DtachStartCommand(Command):
     """Command to start a dtach session whose shell reads commands from a FIFO.
 
     Attributes:
-        socket: The path the dtach socket will use.
+        socket: The path the dtach socket uses.
         fifo: The path of the FIFO the shell reads commands from.
         shell: The shell the dtach process runs.
         log: The file that all output is also appended to, or `None` for no log. `tee` still sends
@@ -204,7 +204,7 @@ class DtachRuntime(Runtime):
                 otherwise.
             stop_timeout: The number of seconds the process has to exit on `SIGTERM` before it is
                 sent `SIGKILL`, recorded so that every later release uses them.
-            session_root_parent: The directory that will hold the session root, or `None` for
+            session_root_parent: The directory that holds the session root, or `None` for
                 `/tmp`.
             enter_workspace: `True` if the shell starts in `workspace`; `False` otherwise. It isn't
                 recorded, because only the creation needs it.
@@ -254,7 +254,7 @@ class DtachRuntime(Runtime):
         """Read the output of the snippet from `check_command`.
 
         Args:
-            output: What the snippet printed.
+            output: The output of the snippet.
 
         Returns:
             The status of dtach.
@@ -323,7 +323,7 @@ class DtachRuntime(Runtime):
             handle_id: The preallocated session handle.
 
         Returns:
-            The session data naming the process this creation will own, by its socket.
+            The session data naming the process this creation owns, by its socket.
         """
         self._handle_id = handle_id
         return {

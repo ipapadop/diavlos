@@ -67,7 +67,14 @@ class Row:
 
 
 def events(lines: Iterable[str]) -> list[dict[str, Any]]:
-    """Read the events of a transcript, without a last line that the agent did not finish."""
+    """Read the events of a transcript, without a last line that the agent didn't finish.
+
+    Args:
+        lines: The lines of the transcript.
+
+    Raises:
+        json.JSONDecodeError: If a line other than the last one isn't valid JSON.
+    """
     lines = list(lines)
     found: list[dict[str, Any]] = []
     for number, line in enumerate(lines, 1):
@@ -80,7 +87,7 @@ def events(lines: Iterable[str]) -> list[dict[str, Any]]:
 
 
 def failure(result: dict[str, Any]) -> str:
-    """Say why an agent did not end by itself, or return an empty string.
+    """Say why an agent didn't end by itself, or return an empty string.
 
     Args:
         result: The last event of the transcript, or nothing if the agent was stopped before it.
@@ -154,7 +161,7 @@ def read(path: Path) -> list[Row]:
 
 
 def append(path: Path, rows: Iterable[Row]) -> None:
-    """Add results to a file, which is created if it does not exist.
+    """Add results to a file, which is created if it doesn't exist.
 
     Args:
         path: The file.
@@ -228,7 +235,7 @@ def _table(title: str, groups: dict[tuple[str, str], dict[int, list[Row]]]) -> s
             return "-"
         return f"{statistics.median(numbers):,.0f} ({min(numbers):,.0f} to {max(numbers):,.0f})"
 
-    # An agent that gave up early is not cheap, so only correct runs count.
+    # An agent that gave up early isn't cheap, so only correct runs count.
     correct = {
         key: {run: rows for run, rows in runs.items() if not any(row.problems for row in rows)}
         for key, runs in groups.items()

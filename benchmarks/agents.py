@@ -22,7 +22,7 @@ AGENT = (
     "--setting-sources=",
     "--no-session-persistence",
 )
-"""An agent that does not see the settings of the user. Each program adds the tools."""
+"""An agent that doesn't see the settings of the user. Each program adds the tools."""
 
 
 def environment(sockets: Path) -> dict[str, str]:
@@ -38,7 +38,12 @@ def environment(sockets: Path) -> dict[str, str]:
 
 
 def limits(max_usd: float, model: str | None) -> list[str]:
-    """Return the options for the budget and the model of an agent."""
+    """Return the options for the budget and the model of an agent.
+
+    Args:
+        max_usd: The budget of the agent, in US dollars.
+        model: The model, or `None` for the default of the agent.
+    """
     return [f"--max-budget-usd={max_usd}", *([f"--model={model}"] if model else [])]
 
 
@@ -79,8 +84,8 @@ def run_agent(
         transcript: The file for the transcript.
         directory: The directory that the agent starts in.
         variables: The environment of the agent.
-        seconds: Kill the agent after this time.
-        kill_at: Kill the agent a moment after this event.
+        seconds: The number of seconds after which the agent is killed.
+        kill_at: The event that has the agent killed a moment later, or `None` for none.
     """
     deadline = time.monotonic() + seconds
     with prompt.open() as text, transcript.open("w") as output:

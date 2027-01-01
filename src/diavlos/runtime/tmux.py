@@ -44,7 +44,7 @@ class TmuxNewSessionCommand(Command):
     """Command to create a new detached tmux session, tagged with its owner.
 
     Attributes:
-        session_name: The name the tmux session will use.
+        session_name: The name the tmux session uses.
         workspace: The working directory the tmux session starts in.
         executable: The tmux program, taken from `TmuxRuntime` when not given.
         owner: The handle the session is tagged with; keyword-only.
@@ -152,10 +152,10 @@ class TmuxRuntime(NamedRuntime):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_name: The name the tmux session will use.
+            session_name: The name the tmux session uses.
             workspace: The working directory the tmux session starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
-            session_root_parent: The directory that will hold the session root, or `None` for
+            session_root_parent: The directory that holds the session root, or `None` for
                 `/tmp`.
 
         Raises:
@@ -278,7 +278,7 @@ class TmuxRuntime(NamedRuntime):
 
         Args:
             command: The shell text, such as `targeted_command()` returns.
-            seconds: The limit, or `None` for that of a probe.
+            seconds: The limit in seconds, or `None` for that of a probe.
 
         Returns:
             Shell text that fails, and says why, if the time runs out.
@@ -305,7 +305,7 @@ class TmuxRuntime(NamedRuntime):
         """Read the output of the snippet from `check_command`.
 
         Args:
-            output: What the snippet printed.
+            output: The output of the snippet.
 
         Returns:
             The status of tmux.
@@ -370,7 +370,7 @@ class TmuxRuntime(NamedRuntime):
         )
         seconds = self._start_timeout_seconds
         if (limit := self.transport.call_time_limit()) is not None:
-            # Just less, so that a hung tmux is told apart from a host that does not answer.
+            # Just less, so that a hung tmux is told apart from a host that doesn't answer.
             seconds = max(1, min(seconds, int(limit) - self._answer_seconds))
         await self.transport.run(self.bounded(start.render(), seconds))
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
@@ -527,7 +527,8 @@ class TmuxRuntime(NamedRuntime):
             condition: An optional shell test of the resolved session. One that fails it is absent.
 
         Returns:
-            Whether the session is present or absent.
+            `RuntimeStatus.PRESENT` if the session exists and passes the condition;
+            `RuntimeStatus.ABSENT` otherwise.
 
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.

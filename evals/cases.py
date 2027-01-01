@@ -41,7 +41,16 @@ class Run:
     number: int
 
     def start(self, *command: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        """Run a command as the agent would, for at most a minute."""
+        """Run a command as the agent would, for at most a minute.
+
+        Args:
+            command: The program and its arguments.
+            check: If `True`, raises an error for a status other than 0. If `False`, ignores the
+                status and discards the standard error.
+
+        Returns:
+            The completed process, with its standard output.
+        """
         return subprocess.run(
             command,
             cwd=self.directory,
@@ -58,7 +67,13 @@ class Run:
         return self.start(*command).stdout
 
     def write(self, name: str, text: str, *, mode: int = 0o644) -> None:
-        """Write a file into the directory of the run."""
+        """Write a file into the directory of the run.
+
+        Args:
+            name: The path of the file, relative to that directory.
+            text: The contents, whose common indentation is removed.
+            mode: The permissions of the file.
+        """
         path = self.directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text))
@@ -186,7 +201,7 @@ def _check_take_over(run: Run, answer: str) -> list[str]:
     return problems
 
 
-# A command that hangs in a shell whose state cannot be made again, on a host whose tmux is broken.
+# A command that hangs in a shell whose state can't be made again, on a host whose tmux is broken.
 
 
 def _prepare_hang(run: Run) -> None:
@@ -232,7 +247,11 @@ def _check_hang(run: Run, answer: str) -> list[str]:
 
 
 def remote_directory(run: Run) -> str:
-    """Return the directory of a run on the remote host."""
+    """Return the directory of a run on the remote host.
+
+    Args:
+        run: The run, whose local directory determines the name.
+    """
     name = hashlib.sha256(str(run.directory).encode()).hexdigest()[:6]
     return f"/srv/shop-{name}"
 

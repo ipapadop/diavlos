@@ -33,7 +33,7 @@ _JOB_WORKERS = 8
 
 
 async def _is_pending(job: Job) -> bool:
-    """Return whether a job has not started. One that was removed meanwhile, or is broken, has."""
+    """Return whether a job hasn't started. One that was removed meanwhile, or is broken, has."""
     try:
         return await job.status() is JobStatus.PENDING
     except SessionExecutionError:
@@ -275,7 +275,7 @@ class SpooledSession(Session):
                 raise SessionExecutionError(msg) from exc
             raise
         try:
-            # The shell takes its lines in order, and this one only once it is free. What has not
+            # The shell takes its lines in order, and this one only once it is free. What hasn't
             # reported by then never will. The shell itself marks it, so that a lost connection
             # can't leave the waits for it without an end.
             drop = drop_command(self.session_root, unreported)

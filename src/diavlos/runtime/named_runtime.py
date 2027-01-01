@@ -32,10 +32,10 @@ class NamedRuntime(Runtime):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_name: The name the runtime will use.
+            session_name: The name the runtime uses.
             workspace: The working directory the runtime starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
-            session_root_parent: The directory that will hold the session root, or `None` for
+            session_root_parent: The directory that holds the session root, or `None` for
                 `/tmp`.
 
         Raises:
@@ -62,7 +62,7 @@ class NamedRuntime(Runtime):
             handle_id: The preallocated session handle.
 
         Returns:
-            The session data naming the runtime this creation will own.
+            The session data naming the runtime this creation owns.
         """
         return {
             "handle_id": handle_id,

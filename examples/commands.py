@@ -4,7 +4,7 @@
 This example uses a local tmux session and shows these calls:
 
 - `exec_cmd()` waits for a command and returns its exit code and output.
-- `run_cmd()` types a command into the shell of the session and does not wait for it.
+- `run_cmd()` types a command into the shell of the session and doesn't wait for it.
 - `capture_output()` returns the text that an attached terminal shows.
 
 `docs/sessions.md` describes how these calls differ on each session type.
@@ -34,7 +34,7 @@ async def run_commands(session: Session, workspace: str) -> None:
         workspace: The absolute path of a directory on the session host.
     """
     print("\n--- Step 2: Typing a command and reading the terminal ---")
-    # run_cmd() does not wait, so read the terminal until the result is there.
+    # run_cmd() doesn't wait, so read the terminal until the result is there.
     print(await session.run_cmd("echo $((6 * 7))"))
     for _ in range(100):
         output = await session.capture_output()

@@ -214,7 +214,7 @@ def _wrapper_line(paths: SpoolPaths) -> str:
     because the spool files already exist, and a shell with `noclobber` set refuses
     `>` onto an existing file. The line starts with a space, which keeps it out of the history of
     a shell that ignores such lines, as bash does with `HISTCONTROL=ignorespace`. The `:` at its end
-    takes words that a terminal could not clear after the cursor as its arguments.
+    takes words that a terminal couldn't clear after the cursor as its arguments.
 
     Args:
         paths: The spool files of the command.
@@ -756,7 +756,7 @@ async def send_in_time(
 
     Args:
         sending: The call that hands over the line. It is cancelled if this one gives up.
-        what: What the line runs, for the error.
+        what: A description of what the line runs, for the error.
         is_alive: An optional check for whether the session can still answer.
         timeout: The number of seconds that `deadline` allowed, for the error.
         deadline: The `time.monotonic()` value to wait until, or `None` to wait for as long as the
@@ -765,6 +765,7 @@ async def send_in_time(
     Raises:
         SessionTimeoutError: If the session doesn't take the line before `deadline`.
         SessionExecutionError: If the session ends before it takes the line.
+        TransportError: If the line can't be handed over, and the session isn't known to have ended.
     """
     task = asyncio.ensure_future(sending)
     try:
@@ -886,7 +887,7 @@ def _collect_command(
     Args:
         paths: The spool files for this command.
         sentinel: The per-command marker separating the three fields.
-        waiting: What to run on the host first.
+        waiting: The shell text to run on the host first.
         max_output_bytes: The most bytes of each stream to read, or `None` for all.
 
     Returns:
@@ -916,7 +917,7 @@ def _read_result(
     """Read what `_collect_command()` printed for a command that has finished.
 
     Args:
-        output: What it printed.
+        output: The output of that command.
         sentinel: The per-command marker separating the three fields.
         command: The command that was waited on.
         max_output_bytes: The most bytes of each stream to return, or `None` for all.
@@ -982,7 +983,7 @@ async def _collect(
         paths: The spool files for this command.
         sentinel: The per-command marker separating the three fields.
         command: The command being waited on.
-        waiting: What to run on the host first, from `_wait_command()`.
+        waiting: The shell text to run on the host first, from `_wait_command()`.
         max_output_bytes: The most bytes of each stream to read, or `None` for all.
 
     Returns:
@@ -1074,7 +1075,7 @@ def _decoded(output: str, limit: int | None) -> tuple[str, int]:
     """Return the text and the size of an output file, from what `_read_command()` printed.
 
     Args:
-        output: What the command printed.
+        output: The output of that command.
         limit: The limit that the command was rendered with.
 
     Returns:
