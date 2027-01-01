@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from diavlos import Diavlos
 from diavlos.exceptions import (
     SessionExecutionError,
     SessionSetupError,
@@ -476,14 +477,16 @@ async def test_work_stays_in_the_original_pane(
     await session.interrupt(timeout=10)
 
 
+@pytest.mark.parametrize("release", ["terminate", "reconcile"])
 @pytest.mark.local
 async def test_closed_original_pane(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,
     isolated_registry: SessionRegistry,
     monkeypatch: pytest.MonkeyPatch,
+    release: str,
 ) -> None:
-    """The other pane keeps the tmux session, but Diavlos doesn't use it."""
+    """The other pane keeps the tmux session, but the session of Diavlos has ended."""
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.2)
     session = await _session(request, local_tmux_transport, isolated_registry)
     await local_tmux_transport.run(f"tmux split-window -t ={session.session_name}:")
@@ -493,9 +496,33 @@ async def test_closed_original_pane(
     with pytest.raises(TransportError, match="original pane"):
         await session.exec_cmd("true", timeout=20)
 
-    assert await session.runtime_status() is RuntimeStatus.PRESENT
-    await session.terminate()
-    assert isolated_registry.list_sessions() == []
+    assert await session.runtime_status() is RuntimeStatus.ABSENT
+    await local_tmux_transport.run(f"tmux has-session -t ={session.session_name}")
+    diavlos = Diavlos(local_tmux_transport, SessionFactory(), isolated_registry)
+    if release == "terminate":
+        await diavlos.terminate_session(session.handle_id)
+    else:
+        assert (await diavlos.reconcile()).released == [session.handle_id]
+
+    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    with pytest.raises(TransportError):
+        await local_tmux_transport.run(f"tmux has-session -t ={session.session_name}")
+
+
+@pytest.mark.local
+async def test_unrecorded_pane(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """Nothing shows that the shell has ended, so the session is kept."""
+    session = await _session(request, local_tmux_transport, isolated_registry)
+    await local_tmux_transport.run(f"tmux set-option -u -t ={session.session_name}: @diavlos-pane")
+    diavlos = Diavlos(local_tmux_transport, SessionFactory(), isolated_registry)
+
+    assert (await diavlos.reconcile()).active == [session.handle_id]
+    with pytest.raises(TransportError, match="not recorded"):
+        await session.exec_cmd("true", timeout=20)
 
 
 @pytest.mark.local

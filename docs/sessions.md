@@ -377,7 +377,8 @@ result later, start a [durable job](#durable-jobs).
 In a tmux session, Diavlos types its line into the first pane of the session:
 
 - **Another pane or window does not matter.** Diavlos keeps to the first pane, also if another one is
-  active. If a user closes the first pane, commands fail, although the tmux session goes on.
+  active. When the shell in the first pane has ended, the session has ended, and commands fail.
+  `terminate()` and `reconcile()` then also end the other panes and windows.
 - **Text that a user typed without Enter is deleted**, so that it does not run. This also applies to
   `run_cmd()` and `start_job()`.
 - **A result always belongs to your command.** If the shell ran something else in its place,

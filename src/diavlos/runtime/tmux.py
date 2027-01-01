@@ -410,39 +410,36 @@ class TmuxRuntime(Runtime):
 
     @classmethod
     async def probe(cls, connection: TmuxConnection, locator: str) -> RuntimeStatus:
-        """Inspect tmux through a bounded positive-sentinel command.
+        """Inspect tmux and the original pane through a bounded positive-sentinel command.
 
-        A session with the name but another tag, or none, is absent.
+        A session with the name but another tag, or none, is absent. One without a recorded pane is
+        present, because nothing shows that its shell has ended.
 
         Args:
             connection: The transport and owner tag from `connect`.
             locator: The name of the tmux session.
 
         Returns:
-            `RuntimeStatus.PRESENT` if the tmux session exists; `RuntimeStatus.ABSENT` otherwise.
+            `RuntimeStatus.PRESENT` if the tmux session exists and its original pane hasn't ended;
+            `RuntimeStatus.ABSENT` otherwise.
 
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        return await cls._inspect(connection, locator)
+        return await cls._inspect(connection, locator, cls._pane_condition())
 
     @classmethod
-    async def has_pane(cls, connection: TmuxConnection, locator: str) -> bool:
-        """Return whether the original pane of a session is open.
+    async def needs_kill(cls, connection: TmuxConnection, locator: str) -> bool:
+        """Return whether the tmux session exists, which can outlive its original pane.
 
         Args:
             connection: The transport and owner tag from `connect`.
             locator: The name of the tmux session.
 
-        Returns:
-            `False` if the pane is closed, its process has ended, or the session is absent;
-            `True` otherwise.
-
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
-        pane_is_open = f'[ -n "$({cls._find_pane()})" ]'
-        return await cls._inspect(connection, locator, pane_is_open) is RuntimeStatus.PRESENT
+        return await cls._inspect(connection, locator) is RuntimeStatus.PRESENT
 
     @classmethod
     async def kill(
@@ -485,7 +482,8 @@ class TmuxRuntime(Runtime):
         """
         connection = await cls.connect(data, transport)
         locator = cls.recorded_locator(data)
-        if await cls.probe(connection, locator) is RuntimeStatus.ABSENT:
+        # Not `probe`: other panes can outlive the original one.
+        if not await cls.needs_kill(connection, locator):
             return []
         # Checked first, because the processes can't be found once tmux is gone.
         needed = (cls.pgrep_executable, cls.pkill_executable)
@@ -583,11 +581,34 @@ class TmuxRuntime(Runtime):
         Returns:
             The shell command; it prints nothing if the pane is closed or its process has ended.
         """
+        return rf"{cls._list_panes()} | sed -n 's/^\(%[0-9]*\) \1 0$/\1/p'"
+
+    @classmethod
+    def _list_panes(cls, prefix: str = "") -> str:
+        """Render printing the recorded pane, the own ID, and the state of each pane.
+
+        Args:
+            prefix: The command words placed before the tmux program, such as a timeout.
+
+        Returns:
+            The shell command. The first field of a line is empty if no pane is recorded.
+        """
         fields = shlex.quote(f"#{{{PANE_OPTION}}} #{{pane_id}} #{{pane_dead}}")
+        program = f"{prefix} {shlex.quote(cls.executable)}".lstrip()
+        return f'{program} list-panes -s -t "${{{cls._resolved_variable}%% *}}" -F {fields}'
+
+    @classmethod
+    def _pane_condition(cls) -> str:
+        """Render a condition that holds unless the original pane of the resolved session has ended.
+
+        Returns:
+            The shell condition. It exits the shell with an error if tmux doesn't answer.
+        """
+        # As for the session itself, a status of 1 means that it is gone.
         return (
-            f"{shlex.quote(cls.executable)} list-panes -s "
-            f'-t "${{{cls._resolved_variable}%% *}}" -F {fields} '
-            r"| sed -n 's/^\(%[0-9]*\) \1 0$/\1/p'"
+            f"{{ tmux_panes=$({cls._list_panes(cls._bounded())} 2>/dev/null) || "
+            '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; }; '
+            "printf '%s\\n' \"$tmux_panes\" | grep -q -e '^ %' -e '^\\(%[0-9]*\\) \\1 0$'; }"
         )
 
     @classmethod
