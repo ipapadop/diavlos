@@ -291,9 +291,9 @@ apply:
 - **tmux**: When Diavlos creates a tmux session, it tags the session with its handle in the user
   option `@diavlos-handle`. Every command acts only on the session with the recorded name and that
   tag. Another pane can outlive the first one. `probe()` therefore reports the session as gone if the
-  recorded pane is closed or dead. A session that names no pane counts as running, because nothing
-  shows that its shell has ended. `needs_kill()` ignores the pane, so that a release still ends the
-  tmux session.
+  recorded pane is closed or dead. A pane that a user moved to another tmux session is neither. A
+  session that names no pane counts as running, because nothing shows that its shell has ended.
+  `needs_kill()` ignores the pane, so that a release still ends the tmux session.
 - **dtach**: A dtach session keeps its socket, its FIFO, and its optional output log in
   `<session root>/dtach`. This path comes from the session root. The session owns that directory and its
   process. The check for that process and the signals to it ignore the processes of other users, even

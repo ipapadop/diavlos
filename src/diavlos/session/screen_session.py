@@ -33,6 +33,9 @@ _CHUNKS_IN_A_CALL = 20
 """Chunks of a line that one call types, so that the call fits in the 128 KiB that Linux allows for
 an argument."""
 
+_CAPTURE_POLLS = 30
+"""Tenths of a second that screen has to write what a window shows."""
+
 _NO_SHELL = "__DIAVLOS_NO_SHELL__"
 """What the host prints if the shell of the session has ended."""
 
@@ -257,13 +260,20 @@ class ScreenSession(SpooledSession):
         count = self._capture_lines(lines)
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
-        capture_file = f"{screen_dir}/hardcopy"
+        # A name of its own, so that no other capture reads or removes the file.
+        capture_file = f"{screen_dir}/hardcopy-{secrets.token_hex(4)}"
         hardcopy = runtime.window_command(
             screen_dir, self.session_name, ("hardcopy", "-h", capture_file)
         )
         quoted = shlex.quote(capture_file)
-        # screen reports success for a window that is gone, so an earlier capture must not be left.
-        command = f"rm -f -- {quoted}; {hardcopy} && sleep 0.1 && tail -n {count} -- {quoted}"
+        # screen writes the file after the command has returned, or never if the window is gone.
+        command = (
+            f"{hardcopy} && {{ screen_polls=0; "
+            f'until [ -s {quoted} ] || [ "$screen_polls" -ge {_CAPTURE_POLLS} ]; do '
+            "sleep 0.1; screen_polls=$((screen_polls + 1)); done; "
+            f"sleep 0.1; tail -n {count} -- {quoted}; }}; "
+            f'screen_status=$?; rm -f -- {quoted}; exit "$screen_status"'
+        )
         try:
             return await self.transport.run(command)
         except Exception as exc:

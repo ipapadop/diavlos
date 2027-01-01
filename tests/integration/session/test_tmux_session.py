@@ -510,6 +510,30 @@ async def test_closed_original_pane(
 
 
 @pytest.mark.local
+async def test_moved_original_pane(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """The shell still runs in another tmux session, so a user can bring it back."""
+    session = await _session(request, local_tmux_transport, isolated_registry)
+    other, _ = support.tmux_names(request, local_tmux_transport)
+    target = f"={session.session_name}:"
+    pane = (await session.exec_cmd("echo $TMUX_PANE", timeout=20)).stdout.strip()
+    await local_tmux_transport.run(f"tmux new-session -d -s {other}")
+    await local_tmux_transport.run(f"tmux split-window -t {target}")
+    await local_tmux_transport.run(f"tmux join-pane -d -s {pane} -t ={other}:")
+    diavlos = Diavlos(local_tmux_transport, SessionFactory(), isolated_registry)
+
+    assert (await diavlos.reconcile()).active == [session.handle_id]
+    with pytest.raises(TransportError, match="original pane"):
+        await session.exec_cmd("true", timeout=20)
+
+    await local_tmux_transport.run(f"tmux join-pane -d -s {pane} -t {target}")
+    assert (await session.exec_cmd("echo back", timeout=20)).stdout == "back\n"
+
+
+@pytest.mark.local
 async def test_unrecorded_pane(
     request: pytest.FixtureRequest,
     local_tmux_transport: Transport,

@@ -581,34 +581,30 @@ class TmuxRuntime(Runtime):
         Returns:
             The shell command; it prints nothing if the pane is closed or its process has ended.
         """
-        return rf"{cls._list_panes()} | sed -n 's/^\(%[0-9]*\) \1 0$/\1/p'"
-
-    @classmethod
-    def _list_panes(cls, prefix: str = "") -> str:
-        """Render printing the recorded pane, the own ID, and the state of each pane.
-
-        Args:
-            prefix: The command words placed before the tmux program, such as a timeout.
-
-        Returns:
-            The shell command. The first field of a line is empty if no pane is recorded.
-        """
         fields = shlex.quote(f"#{{{PANE_OPTION}}} #{{pane_id}} #{{pane_dead}}")
-        program = f"{prefix} {shlex.quote(cls.executable)}".lstrip()
-        return f'{program} list-panes -s -t "${{{cls._resolved_variable}%% *}}" -F {fields}'
+        return (
+            f"{shlex.quote(cls.executable)} list-panes -s "
+            f'-t "${{{cls._resolved_variable}%% *}}" -F {fields} '
+            r"| sed -n 's/^\(%[0-9]*\) \1 0$/\1/p'"
+        )
 
     @classmethod
     def _pane_condition(cls) -> str:
         """Render a condition that holds unless the original pane of the resolved session has ended.
 
+        It looks on the whole server, because a user can move the pane to another tmux session.
+
         Returns:
             The shell condition. It exits the shell with an error if tmux doesn't answer.
         """
+        program = f"{cls._bounded()} {shlex.quote(cls.executable)}"
         # As for the session itself, a status of 1 means that it is gone.
         return (
-            f"{{ tmux_panes=$({cls._list_panes(cls._bounded())} 2>/dev/null) || "
-            '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; }; '
-            "printf '%s\\n' \"$tmux_panes\" | grep -q -e '^ %' -e '^\\(%[0-9]*\\) \\1 0$'; }"
+            f'{{ {cls._pane_variable}=$({program} show-options -qv -t "${{{cls._resolved_variable}'
+            f'%% *}}" {PANE_OPTION} 2>/dev/null) && {{ [ -z "${cls._pane_variable}" ] || {{ '
+            f"tmux_panes=$({program} list-panes -a -F '#{{pane_id}} #{{pane_dead}}' 2>/dev/null) "
+            f'&& printf \'%s\\n\' "$tmux_panes" | grep -qx -e "${cls._pane_variable} 0"; }}; }} || '
+            '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; false; }; }'
         )
 
     @classmethod

@@ -353,6 +353,30 @@ async def test_capture_of_a_closed_window(tmp_path: Path, monkeypatch: pytest.Mo
         await diavlos.terminate_session(session.handle_id)
 
 
+@needs_screen
+async def test_capture_waits_for_a_slow_screen(
+    tmp_path: Path, short_session_root_parent: Path
+) -> None:
+    """`screen -X` returns before screen acts, and captures at the same time share no file."""
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    found = subprocess.check_output(["pgrep", "-f", f"SCREEN -S {name} "], text=True)
+    server = int(found.split()[0])
+    try:
+        await session.exec_cmd("echo shown > /dev/tty", timeout=30)
+        os.kill(server, signal.SIGSTOP)
+        captures = asyncio.gather(*(session.capture_output() for _ in range(5)))
+        await asyncio.sleep(0.5)
+        os.kill(server, signal.SIGCONT)
+
+        assert all("shown" in output for output in await captures)
+        assert list(short_session_root_parent.glob("*/screen/hardcopy*")) == []
+    finally:
+        os.kill(server, signal.SIGCONT)
+        await session.terminate()
+
+
 async def test_long_line_fits_in_the_arguments_of_a_process(
     mock_transport: MagicMock, screen_session: ScreenSession
 ) -> None:

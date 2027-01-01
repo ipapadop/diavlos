@@ -984,10 +984,11 @@ async def test_probe_other_name() -> None:
         "if diavlos_tmux_session=$(timeout 5 tmux display-message -p -t '=$0:' "
         "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null); "
         "then if [ \"${diavlos_tmux_session#* }\" = '$0 h' ] && "
-        '{ tmux_panes=$(timeout 5 tmux list-panes -s -t "${diavlos_tmux_session%% *}" '
-        "-F '#{@diavlos-pane} #{pane_id} #{pane_dead}' 2>/dev/null) || "
-        '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; }; '
-        "printf '%s\\n' \"$tmux_panes\" | grep -q -e '^ %' -e '^\\(%[0-9]*\\) \\1 0$'; }; "
+        '{ diavlos_tmux_pane=$(timeout 5 tmux show-options -qv -t "${diavlos_tmux_session%% *}" '
+        '@diavlos-pane 2>/dev/null) && { [ -z "$diavlos_tmux_pane" ] || { '
+        "tmux_panes=$(timeout 5 tmux list-panes -a -F '#{pane_id} #{pane_dead}' 2>/dev/null) && "
+        'printf \'%s\\n\' "$tmux_panes" | grep -qx -e "$diavlos_tmux_pane 0"; }; } || '
+        '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; false; }; }; '
         "then printf '__DIAVLOS_TMUX_PRESENT__\\n'; "
         "else printf '__DIAVLOS_TMUX_ABSENT__\\n'; fi; "
         'else tmux_status=$?; if [ "$tmux_status" -eq 1 ]; '
