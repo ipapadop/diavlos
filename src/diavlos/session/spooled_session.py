@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
-from diavlos.command import CommandResult, validate_command_scope
+from diavlos.command import CommandResult, validate_command_scope, validate_output_limit
 from diavlos.concurrency import map_bounded
 from diavlos.exceptions import SessionExecutionError, SessionTimeoutError
 from diavlos.runtime.runtime import RuntimeStatus
@@ -165,6 +165,7 @@ class SpooledSession(Session):
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        max_output_bytes: int | None = None,
     ) -> CommandResult:
         """Run a command in the session's shell and wait for its exit code.
 
@@ -177,12 +178,15 @@ class SpooledSession(Session):
             env: The environment variables to set for the command, in a subshell.
             timeout: The number of seconds to wait for the command to finish, or `None` to wait
                 indefinitely.
+            max_output_bytes: The most bytes of each output stream to return, or `None` for all. Of
+                a longer one, the result has the end, and its full size.
 
         Returns:
             The command's exit code and captured output.
 
         Raises:
-            ValueError: If `cwd` isn't absolute, or `env` has an invalid variable name.
+            ValueError: If `cwd` isn't absolute, `env` has an invalid variable name, or
+                `max_output_bytes` is negative.
             SessionTimeoutError: If the command doesn't finish before `timeout` elapses. The command
                 keeps running, unless the message says that it wasn't started because other work
                 held the session, or that the session didn't take it.
@@ -192,6 +196,7 @@ class SpooledSession(Session):
             TransportError: If the command can't be sent, or its result can't be read in full.
         """
         validate_command_scope(cwd, env)
+        validate_output_limit(max_output_bytes, "max_output_bytes")
         logger.debug("Running a command in session %r", self.handle_id)
 
         return await run_spooled(
@@ -202,6 +207,7 @@ class SpooledSession(Session):
             cwd=cwd,
             env=env,
             timeout=timeout,
+            max_output_bytes=max_output_bytes,
             is_alive=self._is_alive,
             setup_guard=self._while_active(timeout),
             line_command=self._line_command,

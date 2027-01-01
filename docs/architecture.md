@@ -350,6 +350,8 @@ Each call to the host costs round trips, so `exec_cmd()` makes few of them:
   directory of the command as read, and the caller can repeat it. A later read removes the
   directories that were marked some time ago. A removal in a call of its own would make each command
   slower by the time of a call, so only a large result is removed in that way.
+- **The host cuts a long output.** If the caller limits the output, the call that reads the result sends
+  only the size and the end of each file.
 - **One call starts the command.** tmux takes a line at once, so the call that writes the spool also
   types the line. A time limit keeps a tmux that hangs from holding the resource lock. A dtach FIFO
   can block, so its line is sent on its own, outside the resource lock.
@@ -625,7 +627,7 @@ or of the lock.
 | `automatic.py` | Automatic creation: the candidates, their order, and the rule for the next type. See [Automatic creation](#automatic-creation). |
 | `automatic_request.py` | `AutomaticRequest`, which each session class maps to the arguments of its `create()`. Imports only models, because `session/session.py` needs it. |
 | `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
-| `command.py` | Command rendering, the `cd` that enters exactly one directory, and what an `exec_cmd()` call reports: the `CommandResult`, or the partial output. |
+| `command.py` | Command rendering, the `cd` that enters exactly one directory, and what an `exec_cmd()` call reports: the `CommandResult`, the partial output, or the end of a limited one. |
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |

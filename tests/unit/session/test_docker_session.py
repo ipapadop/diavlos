@@ -1048,6 +1048,24 @@ async def test_exec_cmd_without_exit_code() -> None:
         await _exec_session(client).exec_cmd("true")
 
 
+async def test_exec_cmd_returns_the_end() -> None:
+    client = exec_client(3, (b"first ", b"err"), (b"last", None))
+
+    result = await _exec_session(client).exec_cmd("make", max_output_bytes=4)
+
+    assert (result.exit_code, result.stdout, result.stderr) == (3, "last", "err")
+    assert (result.stdout_size, result.stderr_size, result.truncated) == (10, 3, True)
+
+
+async def test_exec_cmd_rejects_a_negative_limit() -> None:
+    client = exec_client(0)
+
+    with pytest.raises(ValueError, match="must not be negative"):
+        await _exec_session(client).exec_cmd("true", max_output_bytes=-1)
+
+    client.api.exec_create.assert_not_called()
+
+
 async def test_exec_cmd_timeout() -> None:
     """A timeout reports that Diavlos stopped waiting, not that the work was stopped."""
     client = exec_client(0, (b"partial ", None), (b"out", b"partial err"), ends=False)
