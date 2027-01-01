@@ -37,7 +37,12 @@ from pathlib import PurePosixPath
 
 from diavlos.command import CommandResult, end_text, limited_result, partial_limit
 from diavlos.concurrency import settled, within
-from diavlos.exceptions import SessionExecutionError, SessionTimeoutError, TransportError
+from diavlos.exceptions import (
+    DiavlosError,
+    SessionExecutionError,
+    SessionTimeoutError,
+    TransportError,
+)
 from diavlos.private_directory import private_directory_command
 from diavlos.session_root import SPOOL_DIRECTORY
 from diavlos.transport import Transport
@@ -311,6 +316,9 @@ async def run_spooled(
         except TransportError as exc:
             cause = exc.__cause__
             not_started = isinstance(cause, OSError) and cause.errno in _NOT_STARTED
+            if await session_ended(exc, is_alive, deadline):
+                msg = f"Session ended before it took the command: {command}"
+                raise SessionExecutionError(msg) from exc
             if hand_over is None or not_started or exc.exit_code is not None:
                 raise
             raise _connection_lost(paths, command, exc) from exc
@@ -669,6 +677,30 @@ def _wait_command(exit_code: str, waited: float, wait: float) -> str:
     )
 
 
+async def session_ended(
+    failure: TransportError,
+    is_alive: Callable[[], Awaitable[bool]] | None,
+    deadline: float | None = None,
+) -> bool:
+    """Return whether a command on the host failed because the session has ended.
+
+    Args:
+        failure: The failure of the command.
+        is_alive: An optional check for whether the session can still answer.
+        deadline: The `time.monotonic()` value that limits the check, or `None` for no limit.
+
+    Returns:
+        `True` if the host answered and the session is gone; `False` if the session still runs, or
+        if that isn't known.
+    """
+    if failure.exit_code is None or is_alive is None:
+        return False
+    try:
+        return not await within(is_alive(), call_limit(deadline))
+    except (DiavlosError, TimeoutError):
+        return False
+
+
 async def send_in_time(
     sending: Awaitable[None],
     what: str,
@@ -702,7 +734,13 @@ async def send_in_time(
                 pause = min(pause, max(deadline - time.monotonic(), 0))
             await asyncio.wait([task], timeout=pause)
             if task.done():
-                task.result()
+                try:
+                    task.result()
+                except TransportError as exc:
+                    if await session_ended(exc, is_alive, deadline):
+                        msg = f"Session ended before it took {what}"
+                        raise SessionExecutionError(msg) from exc
+                    raise
                 return
             alive = True
             late = deadline is not None and time.monotonic() >= deadline

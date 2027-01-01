@@ -33,6 +33,7 @@ from diavlos.session.spool import (
     _wait_command,
     drop_command,
     run_spooled,
+    send_in_time,
     unreported_commands,
 )
 from diavlos.session_root import session_root_path
@@ -1323,3 +1324,19 @@ async def test_line_stays_out_of_history(local_session_root, tmp_path) -> None:
     await run_spooled(LocalTransport(), send, session_root=_root(), command="true")
 
     assert history.read_text() == "echo typed\n"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "alive"), [(1, True), (None, False), (1, TransportError("no answer"))]
+)
+async def test_other_failures_are_not_the_end_of_the_session(
+    exit_code: int | None, alive: object
+) -> None:
+    """Only a host that answered can tell that the session is gone."""
+    failure = TransportError("failed", exit_code=exit_code)
+    is_alive = AsyncMock(side_effect=[alive])
+
+    with pytest.raises(TransportError) as caught:
+        await send_in_time(AsyncMock(side_effect=failure)(), "the command: true", is_alive)
+
+    assert caught.value is failure

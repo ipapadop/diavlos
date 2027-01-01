@@ -316,3 +316,34 @@ async def test_refused_container_cleanup(
 
     assert docker_client.containers.list(all=True, filters={"name": name}) == []
     assert isolated_registry.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.local
+async def test_anonymous_volumes_go_with_the_container(
+    docker_client: docker.DockerClient,
+    docker_image: str,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """Nothing else names an anonymous volume, but a named one can hold data to keep."""
+    named = docker_client.volumes.create(f"diavlos-integration-{uuid.uuid4().hex}")
+    try:
+        mounts = [
+            docker.types.Mount("/anonymous", None),
+            docker.types.Mount("/named", named.name),
+        ]
+        session = await DockerSession.create(
+            LocalTransport(),
+            isolated_registry,
+            image=docker_image,
+            options=ContainerOptions(extra={"mounts": mounts}),
+        )
+        attached = docker_client.containers.get(session.container_id).attrs["Mounts"]
+        names = {mount["Destination"]: mount["Name"] for mount in attached}
+
+        await session.terminate()
+
+        with pytest.raises(docker.errors.NotFound):
+            docker_client.volumes.get(names["/anonymous"])
+        assert docker_client.volumes.get(named.name).name == names["/named"]
+    finally:
+        named.remove(force=True)

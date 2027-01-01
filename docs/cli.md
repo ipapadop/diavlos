@@ -61,7 +61,8 @@ go before `COMMAND`:
 ### Hosts
 
 `--host` names an SSH host, such as `user@address`. Without this option, the session host is the
-local machine. On a remote host, `WORKSPACE` must be an absolute path.
+local machine. On a remote host, `WORKSPACE` must be an absolute path. An empty path is refused, so
+that an unset variable does not stand for the current directory.
 
 To use only IPv4 or IPv6, see [Address family](transports.md#address-family).
 
@@ -379,7 +380,7 @@ them:
 | Option | Effect |
 |---|---|
 | `--source-host HOST` | Names this machine as the session host reaches it, such as `user@address` |
-| `--source-port PORT` | Sets the SSH port. The default is 22 |
+| `--source-port PORT` | Sets the SSH port, from 1 to 65535. The default is 22 |
 | `--identity-file PATH`, `--known-hosts-file PATH` | Name files on the session host, not on this machine |
 | `--sshfs-option NAME[=VALUE]` | Passes an option to SSHFS. It can be repeated |
 

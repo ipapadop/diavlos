@@ -391,9 +391,9 @@ In a tmux session, Diavlos types its line into the first pane of the session:
   `exec_cmd()` raises `SessionExecutionError`.
 
 If the session did not take the command in that time, the message of the exception says so. The
-command may then never run. If the session has ended, `exec_cmd()`, `run_cmd()`, and `start_job()`
-raise `SessionExecutionError`. If a command of `exec_cmd()` ended it, `stdout` and `stderr` of the
-exception hold the end of what that command had written.
+command may then never run. If the session has ended, `exec_cmd()`, `run_cmd()`, `start_job()`,
+and `interrupt()` raise `SessionExecutionError`. If a command of `exec_cmd()` ended it, `stdout` and
+`stderr` of the exception hold the end of what that command had written.
 
 The timeout also covers a host that stops answering. Diavlos gives each call to the host at least
 five seconds, so that a slow connection is not mistaken for a silent one. On a silent host, the
@@ -833,7 +833,9 @@ The transfers run concurrently, so they can finish in any order. To run them in 
 ## Ending a session
 
 `terminate()` ends the runtime and every process that it can find in it, and releases the mounts and
-forwards of the session. It removes the session root last:
+forwards of the session. It removes the session root last. The anonymous volumes of a container, such
+as those that a `VOLUME` of the image makes, are deleted with it. To keep data, use a named volume or a
+mount:
 
 ```python
 await session.terminate()
