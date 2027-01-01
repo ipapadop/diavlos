@@ -134,6 +134,11 @@ who set the tag:
 - tmux reads a server, window, or pane option of that name before the option of the session. It
   reads a global session option when the session has none.
 
+`terminate_unrecorded_session()` and `diavlos-cli terminate --unrecorded` have no recorded name to
+compare. They act on the one tmux session or container with the handle that the caller gives, and
+refuse if several have it. They delete a session root only if it belongs to the session user. See [Lost
+registry](docs/registry.md#lost-registry).
+
 #### A mount tag does not prove who made a mount
 
 Diavlos gives each mount a random source name, `diavlos-<32 hex digits>`. It unmounts a recorded

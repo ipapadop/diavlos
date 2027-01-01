@@ -24,6 +24,12 @@ from .session_type import SessionType
 from .tool_check import check_host
 from .tools import Feature, ToolStatus
 from .transport import SSHTransport, Transport
+from .unrecorded import (
+    UnrecordedReport,
+    UnrecordedSession,
+    find_unrecorded,
+    terminate_unrecorded,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -572,6 +578,87 @@ class Diavlos:
             await self.factory.cleanup(
                 handle_id, record, self.transport, self.registry, kill_children=kill_children
             )
+
+    async def find_unrecorded_sessions(
+        self, *, session_root_parent: str | None = None
+    ) -> UnrecordedReport:
+        """Find the sessions on the host of this instance that the registry doesn't name.
+
+        After a registry is lost, its sessions go on. This method finds them by what Diavlos marks:
+        tmux sessions and containers with a handle, and the session roots, which also lead to dtach
+        and screen sessions. It only reads.
+
+        Another registry can hold the record of a session that this method returns, for example
+        that of another agent. A `FileSessionRegistry` also doesn't know the sessions that another
+        process recorded after it was built.
+
+        Args:
+            session_root_parent: A directory to search for session roots besides `/tmp`: the one
+                that the sessions were created with.
+
+        Returns:
+            The sessions, and the types that couldn't be searched.
+
+        Raises:
+            SessionSetupError: If `session_root_parent` doesn't exist or isn't safe.
+            TransportError: If the command that lists the session roots fails.
+            ValueError: If `session_root_parent` isn't a usable absolute path.
+        """
+        recorded = {
+            *self.registry.list_sessions(include_incomplete=True),
+            *self.registry.unreadable,
+        }
+        return await find_unrecorded(
+            self.transport, self.factory, self.host, recorded, session_root_parent
+        )
+
+    async def terminate_unrecorded_session(
+        self,
+        handle_id: str,
+        *,
+        session_root_parent: str | None = None,
+        kill_children: bool = True,
+    ) -> UnrecordedSession:
+        """End a session that the registry doesn't name, and remove its session root.
+
+        Only the caller can know that the session is theirs, because its record can be in another
+        registry. The forwards and mounts of the session aren't known, so they stay. If anything is
+        mounted in the session root, the session ends, but the root stays too.
+
+        Args:
+            handle_id: The whole handle of the session.
+            session_root_parent: A directory to search for the session root besides `/tmp`: the one
+                that the session was created with.
+            kill_children: If `True`, also kills the processes that outlive the terminal. If
+                `False`, leaves them running.
+
+        Returns:
+            What was found before the session was ended. If its `session_root` is `None`, no root
+            was found, and one in another directory stays.
+
+        Raises:
+            RegistryDataError: If the handle isn't a safe path component, or the registry has a
+                record for it that can't be read.
+            SessionCleanupError: If the runtime or the root can't be released. No record is made,
+                so call this method again to retry.
+            SessionSetupError: If `session_root_parent` doesn't exist or isn't safe.
+            SessionStateError: If the registry has a record of the session, the host has no such
+                session, or it can't be ended safely.
+            TransportError: If the command that lists the session roots fails.
+            ValueError: If `session_root_parent` is invalid, or `kill_children` is `False` for a
+                Docker session.
+        """
+        if self.registry.get_session(handle_id) is not None:
+            msg = f"Session {handle_id!r} has a record; end it with terminate_session()"
+            raise SessionStateError(msg)
+        return await terminate_unrecorded(
+            handle_id,
+            self.transport,
+            self.factory,
+            self.host,
+            session_root_parent,
+            kill_children=kill_children,
+        )
 
     def _check_record_host(self, record: dict[str, Any]) -> None:
         """Check that a recorded session is on a host this instance reaches.

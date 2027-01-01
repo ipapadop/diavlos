@@ -710,6 +710,7 @@ class ScreenRuntime(Runtime):
             f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds} "
             f"{shlex.quote(cls.executable)} -ls {shlex.quote(locator)}"
         )
+        stays = shlex.quote(f"screen session did not exit: {locator}")
         return (
             "screen_polls=0; "
             # A status of 1 means that no session matches. Any other one, such as that of a time
@@ -718,7 +719,7 @@ class ScreenRuntime(Runtime):
             '[ "$screen_status" -eq 1 ] || exit "$screen_status"; false; }; do '
             "case \"$screen_listing\" in *'(Dead'*) break;; esac; "
             'if [ "$screen_polls" -ge 20 ]; then '
-            f"echo 'screen session did not exit: {locator}' >&2; exit 1; fi; "
+            f"printf '%s\\n' {stays} >&2; exit 1; fi; "
             "sleep 0.1; screen_polls=$((screen_polls + 1)); done"
         )
 

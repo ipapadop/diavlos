@@ -60,6 +60,7 @@ from diavlos import (
     NoUsableToolError,
     ResourceState,
     ReverseForwardSpec,
+    RuntimeStatus,
     Session,
     SessionCleanupError,
     SessionExecutionError,
@@ -1043,6 +1044,9 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
+    if args.unrecorded:
+        return await list_unrecorded(file, args)
+    require_unrecorded(args)
     registry = file.read()
     rows = [
         session_row(registry, handle_id, status)
@@ -1065,6 +1069,94 @@ async def list_sessions(file: RegistryFile, args: argparse.Namespace) -> int:
         print(layout.format(*values))
         if row["error"] is not None:
             print(f"{handle_id}: {printable_lines(row['error'])}", file=sys.stderr)
+    return 0
+
+
+def require_unrecorded(args: argparse.Namespace) -> None:
+    """Refuse the options that only a command with `--unrecorded` uses.
+
+    Args:
+        args: The parsed arguments, without `--unrecorded`.
+
+    Raises:
+        ValueError: If one of them is given.
+    """
+    if given := search_options(args):
+        msg = f"{given[0]} needs --unrecorded"
+        raise ValueError(msg)
+
+
+def search_options(args: argparse.Namespace) -> list[str]:
+    """Return the options that say where to search, as they were given.
+
+    Args:
+        args: The parsed arguments of a command that has `add_unrecorded_options`.
+
+    Returns:
+        Each option, followed by its value.
+    """
+    values = {"--host": args.host, "--session-root-parent": args.session_root_parent}
+    return [
+        word for option, value in values.items() if value is not None for word in (option, value)
+    ]
+
+
+async def list_unrecorded(file: RegistryFile, args: argparse.Namespace) -> int:
+    """Print the sessions on one host that the registry file doesn't name.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status, which is 0 also if a session type couldn't be searched.
+    """
+    report = await connect(file.read(), args.host).find_unrecorded_sessions(
+        session_root_parent=args.session_root_parent
+    )
+    # Another command may have recorded a session since. It does so before the session exists.
+    registry = file.read()
+    recorded = {*registry.list_sessions(include_incomplete=True), *registry.unreadable}
+    statuses = {
+        RuntimeStatus.PRESENT: SessionStatus.ACTIVE,
+        RuntimeStatus.ABSENT: SessionStatus.VANISHED,
+        None: SessionStatus.UNKNOWN,
+    }
+    rows = [
+        {
+            "handle_id": session.handle_id,
+            "name": session.name,
+            "type": session.session_type,
+            "host": args.host,
+            "status": statuses[session.status].value,
+            "error": session.problem,
+            "session_root": session.session_root,
+        }
+        for session in report.sessions
+        if session.handle_id not in recorded
+    ]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        layout = "{:<36}  {:<16}  {:<6}  {:<8}  {:<20}  {}"
+        print(layout.format("HANDLE", "NAME", "TYPE", "STATUS", "HOST", "DIRECTORY"))
+        for row in rows:
+            name, kind, root = (
+                printable(row[key] or "-") for key in ("name", "type", "session_root")
+            )
+            host = row["host"] or "local"
+            print(layout.format(row["handle_id"], name, kind, row["status"], host, root))
+            if row["error"] is not None:
+                print(f"{row['handle_id']}: {printable_lines(row['error'])}", file=sys.stderr)
+    for session_type, reason in report.not_searched.items():
+        print(f"{session_type} was not searched: {printable_lines(reason)}", file=sys.stderr)
+    if rows:
+        print(
+            f"{file.path} does not name these sessions. They can belong to another registry, such "
+            "as that of another agent. To end one that is yours: "
+            "diavlos-cli terminate --unrecorded HANDLE",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1799,11 +1891,53 @@ async def terminate(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status.
     """
+    if args.unrecorded:
+        return await terminate_unrecorded(file, args)
+    require_unrecorded(args)
     async with file.session(args.handle) as registry:
         await connect_to(registry, args.handle).terminate_session(
             args.handle, kill_children=not args.keep_children
         )
         await asyncio.to_thread(file.remove_output, args.handle)
+    return 0
+
+
+async def terminate_unrecorded(file: RegistryFile, args: argparse.Namespace) -> int:
+    """End a session that the registry file doesn't name, by its whole handle.
+
+    Args:
+        file: The registry file.
+        args: The parsed arguments.
+
+    Returns:
+        The exit status: nonzero if something of the session is left.
+
+    Raises:
+        SessionStateError: If the file names the session, or the host doesn't have it.
+    """
+    async with file.session(args.handle) as registry:
+        if args.handle in registry.list_sessions(include_incomplete=True):
+            msg = (
+                f"Session {args.handle!r} has a record; "
+                f"end it with: diavlos-cli terminate {args.handle}"
+            )
+            raise SessionStateError(msg)
+        try:
+            session = await connect(registry, args.host).terminate_unrecorded_session(
+                args.handle,
+                session_root_parent=args.session_root_parent,
+                kill_children=not args.keep_children,
+            )
+        except SessionCleanupError as exc:
+            retry = shlex.join(["--unrecorded", *search_options(args), args.handle])
+            report_error(exc, retry=retry)
+            return FAILURE
+    if session.session_root is None:
+        print(
+            f"The session ended, but its directory diavlos-session-{args.handle} was not found. "
+            "If the session was created with --session-root-parent, give that option here too.",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1860,7 +1994,9 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
     return exit_status
 
 
-def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
+def report_error(
+    error: Exception, subject: str = "diavlos-cli", *, retry: str | None = None
+) -> None:
     """Print an error, with the details that its message leaves out.
 
     These are the reason that a forward failed, each failed copy, and each resource that a failed
@@ -1869,6 +2005,7 @@ def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
     Args:
         error: The error.
         subject: The subject of the error.
+        retry: The arguments of `terminate` that retry a failed cleanup; the handle by default.
     """
     if isinstance(error, NoUsableToolError):
         print(f"{subject}: No tool can start the session", file=sys.stderr)
@@ -1897,7 +2034,8 @@ def report_error(error: Exception, subject: str = "diavlos-cli") -> None:
                 file=sys.stderr,
             )
     if isinstance(cleanup, SessionCleanupError):
-        print(f"  to retry: diavlos-cli terminate {cleanup.handle_id}", file=sys.stderr)
+        arguments = cleanup.handle_id if retry is None else retry
+        print(f"  to retry: diavlos-cli terminate {arguments}", file=sys.stderr)
 
 
 def configure_logging(verbosity: int) -> None:
@@ -2015,6 +2153,24 @@ def add_shell_commands(
     )
 
 
+def add_unrecorded_options(parser: argparse.ArgumentParser, purpose: str) -> None:
+    """Add the options that reach the sessions without a record.
+
+    Args:
+        parser: The parser of the command.
+        purpose: What `--unrecorded` does.
+    """
+    parser.add_argument("--unrecorded", action="store_true", help=purpose)
+    parser.add_argument(
+        "--host", help="with --unrecorded: SSH host to search; the default is this machine"
+    )
+    parser.add_argument(
+        "--session-root-parent",
+        metavar="DIR",
+        help="with --unrecorded: directory to search for the files of sessions, besides /tmp",
+    )
+
+
 def add_overview_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     """Add the commands that show all sessions.
 
@@ -2024,6 +2180,7 @@ def add_overview_commands(add_parser: Callable[..., argparse.ArgumentParser]) ->
     command = add_parser("list", help="list the sessions with their status")
     command.set_defaults(run=list_sessions)
     command.add_argument("--json", action="store_true", help="print JSON")
+    add_unrecorded_options(command, "list instead the sessions on a host that no record names")
     summary = "show one session, or all, with the jobs and forwards"
     command = add_parser("status", help=summary, description=f"{summary.capitalize()}.")
     command.set_defaults(run=show_status)
@@ -2476,6 +2633,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="leave the processes running that outlive the terminal, also if they cannot be killed",
     )
+    add_unrecorded_options(command, "end a session that no record names; needs the whole handle")
     command.set_defaults(run=terminate)
 
     command = commands.add_parser("reconcile", help="release sessions that no longer run")
@@ -2575,7 +2733,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.run is execute:
             check_exec_input()
         file = RegistryFile(args.registry)
-        if getattr(args, "handle", None) is not None:
+        # A name or a prefix can only be that of a session with a record.
+        if getattr(args, "handle", None) is not None and not getattr(args, "unrecorded", False):
             args.handle = resolve_handle(file.read(), args.handle)
         status = asyncio.run(args.run(file, args))
         sys.stdout.flush()  # Not left to the exit, which would report a closed pipe itself.

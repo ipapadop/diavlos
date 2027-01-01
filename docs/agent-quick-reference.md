@@ -41,7 +41,9 @@ session, its first 4 or more characters, or the name of the session.
   `remove-reverse-forward`.
 - `diavlos-cli terminate HANDLE` ends the session, its jobs, and all its forwards. You need not close them
   first. It does not find a process that was started with `setsid`. End only the sessions that you
-  created.
+  created. If the registry file is lost, `diavlos-cli list --unrecorded [--host HOST]` finds the
+  sessions, also those of others, and `diavlos-cli terminate --unrecorded [--host HOST] HANDLE` ends
+  one.
 
 Each call of your shell tool makes you read your whole context again, so use few calls and short
 output:

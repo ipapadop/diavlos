@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real processes for the unit and integration tests, on Linux and macOS."""
 
-import os
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -28,12 +28,15 @@ linux_commands = pytest.mark.skipif(
 
 
 def is_running(pid: int) -> bool:
-    """Return whether a process exists."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    """Return whether a process exists and is no zombie.
+
+    A zombie still exists for `kill`, and stays for as long as its parent doesn't reap it. In some
+    containers, the first process never does.
+    """
+    status = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    return status.stdout.strip()[:1] not in {"", "Z"}
 
 
 def session_members(leader: int) -> set[int]:

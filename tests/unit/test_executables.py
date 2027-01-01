@@ -73,7 +73,7 @@ async def test_tmux_probe(
 
     await TmuxRuntime.probe(_connection(transport), "work")
 
-    assert "/usr/bin/timeout 5 /opt/bin/tmux display-message" in _rendered(transport)
+    assert "/usr/bin/timeout 5 /opt/bin/tmux -u display-message" in _rendered(transport)
 
 
 async def test_tmux_session_commands(

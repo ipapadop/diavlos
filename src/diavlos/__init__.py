@@ -54,6 +54,7 @@ from .session import (
 from .session_type import SessionType
 from .tools import Feature, ToolStatus
 from .transport import LocalTransport, SSHTransport, Transport
+from .unrecorded import UnrecordedReport, UnrecordedSession
 
 if TYPE_CHECKING:
     # Typed for checkers only; at runtime `__getattr__` imports it on first use.
@@ -124,6 +125,8 @@ __all__: list[str] = [
     "Transport",
     "TransportError",
     "UnreadableRecord",
+    "UnrecordedReport",
+    "UnrecordedSession",
     "register_session",
     "resolve_manifest",
 ]

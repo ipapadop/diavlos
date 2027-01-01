@@ -55,6 +55,9 @@ All notable changes to this project are documented in this file. The format is b
   command had written. `diavlos-cli exec --timeout` prints it.
 - `diavlos-cli capture`, which prints the recent output of the terminal of a session.
 - `--cwd` and `--env` for `diavlos-cli exec` and `start`.
+- `Diavlos.find_unrecorded_sessions()` and `terminate_unrecorded_session()`, and `--unrecorded` for
+  `diavlos-cli list` and `terminate`, which find and end the sessions that no record names, as after
+  the registry is lost. See [Lost registry](docs/registry.md#lost-registry).
 - `diavlos-cli create --label`. `list` shows the label and the time of creation of each session.
 - `diavlos-cli mount`, `mounts`, and `remove-mount`, which manage the SSHFS mounts of a session. See
   [Mounts](docs/cli.md#mounts).
@@ -115,6 +118,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A tmux session whose name has letters outside ASCII no longer counts as `vanished` on a host without
+  a UTF-8 locale. Before, `reconcile()` then deleted its record and its files, and tmux kept it.
+- A screen session with an apostrophe in its name can be ended.
 - Ending the processes of a session and cancelling a job work on a host that does not let the user
   read `/proc/uptime`, as Android is expected to do. Before, both failed if such processes ran.
 - One record that this version of Diavlos cannot read no longer blocks every session in the file.

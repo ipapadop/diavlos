@@ -741,7 +741,13 @@ async def test_unreadable_file_keeps_spool(local_session_root, name: str) -> Non
         """Run the line, then make one file unreadable."""
         await _shell_line(line)
         (directory,) = spool.iterdir()
-        (directory / name).chmod(0o000)
+        file = directory / name
+        if os.geteuid() == 0 and Path("/proc/self/mem").exists():
+            # The mode doesn't stop root. This regular file fails to be read from its start.
+            file.unlink()
+            file.symlink_to("/proc/self/mem")
+        else:
+            file.chmod(0o000)
 
     with pytest.raises(TransportError):
         await run_spooled(LocalTransport(), send, session_root=_root(), command="printf ok")

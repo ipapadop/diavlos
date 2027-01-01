@@ -13,7 +13,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from diavlos.concurrency import SETTLE_SECONDS
 from diavlos.exceptions import SessionSetupError
@@ -86,6 +86,24 @@ class RuntimeStatus(StrEnum):
 
     PRESENT = "present"
     ABSENT = "absent"
+
+
+class MarkedRuntime(NamedTuple):
+    """A runtime that carries the handle of a session.
+
+    Attributes:
+        handle_id: The text of the mark, which can be anything.
+        name: The name of the runtime, or `None` if it has none.
+        data: The session data that the backend needs to release it.
+        problem: The reason why it can't be released safely, or `None`.
+        status: The status, if the search already tells it; `None` if a probe has to.
+    """
+
+    handle_id: str
+    name: str | None
+    data: dict[str, Any]
+    problem: str | None = None
+    status: RuntimeStatus | None = None
 
 
 class Runtime(ABC):
@@ -463,6 +481,25 @@ class Runtime(ABC):
                 forcibly killed; `None` for the backend's default. A backend that kills at once
                 ignores it.
         """
+
+    @classmethod
+    async def find_marked(cls, transport: Transport, host: str | None) -> list[MarkedRuntime]:
+        """Find every runtime on a host that carries the handle of a Diavlos session.
+
+        It changes nothing, and needs no record. The mark doesn't tell which registry holds the
+        session, if any. Diavlos calls it only for tmux and Docker, not for a custom backend.
+
+        Args:
+            transport: The transport reaching the destination host.
+            host: The host string, such as `user@address`, or `None` for the local machine.
+
+        Returns:
+            The runtimes; always empty in the base class, for a backend that marks none.
+
+        Raises:
+            SessionSetupError: If the backend can't be asked.
+        """
+        return []
 
     @classmethod
     def recorded_locator(cls, data: dict[str, Any]) -> str:
