@@ -139,6 +139,9 @@ All notable changes to this project are documented in this file. The format is b
   the empty rows below it, so the result could be empty.
 - A tmux session takes commands while an attached user scrolls back in it. Before, the copy mode of
   tmux swallowed them, and `exec_cmd()` waited in vain. A command ends the copy mode.
+- Docker sessions over SSH reuse their SSH sessions. Before, nearly every request opened one and kept
+  it, so that sshd, which allows ten by default, could refuse the next one. `exec_cmd()` then failed
+  and lost the result of a command that had run.
 - `exec_cmd()` in a Docker session waits for a command that closes or redirects its own output.
   Before, it failed as soon as the output ended.
 - The `SessionExecutionError` of `run_cmd()` in a Docker session has the `exit_code`.

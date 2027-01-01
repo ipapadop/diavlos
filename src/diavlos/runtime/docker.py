@@ -48,6 +48,9 @@ A shell that runs as PID 1 ignores `SIGTERM`, so stopping such a container waits
 With Docker's own default, each of those releases would wait 10 seconds.
 """
 
+_SSH_URL = "http+docker://ssh"
+"""The address that the SDK gives every daemon that it reaches over SSH."""
+
 CHECK_SECONDS = 10.0
 """The most seconds that the check of the Docker daemon takes."""
 
@@ -66,13 +69,36 @@ def docker_client(host: str | None) -> docker.DockerClient:
             message names the `diavlos[docker-ssh]` extra.
     """
     try:
-        return docker.DockerClient(base_url=f"ssh://{host}") if host else docker.from_env()
+        if not host:
+            return docker.from_env()
+        client = docker.DockerClient(base_url=f"ssh://{host}")
+        _share_connections(client)
     except Exception as exc:
         # The SDK doesn't wrap an SSH connection failure, which paramiko or the OS raises.
         msg = f"Could not reach the Docker daemon for host {host!r}"
         if host and find_spec("paramiko") is None:
             msg += "; a remote daemon needs paramiko: install diavlos[docker-ssh]"
         raise SessionSetupError(msg) from exc
+    return client
+
+
+def _share_connections(client: docker.DockerClient) -> None:
+    """Make the requests of a client over SSH reuse its connections.
+
+    The SDK keeps a pool of connections for each URL, and most requests have a URL of their own.
+    Each would open an SSH session, and up to nine would stay open. sshd refuses more than ten in
+    one connection by default, and a command would then lose its result.
+
+    Args:
+        client: The client of a remote daemon.
+    """
+    adapter = cast("Any", client.api.get_adapter(_SSH_URL))
+    find_pool = adapter.get_connection
+
+    def get_connection(_url: str, proxies: object = None) -> object:
+        return find_pool(_SSH_URL, proxies)
+
+    adapter.get_connection = get_connection
 
 
 async def open_client(host: str | None) -> docker.DockerClient:

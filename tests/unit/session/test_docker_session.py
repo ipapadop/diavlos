@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import docker
 import pytest
+import requests
+from docker.transport.sshconn import SSHHTTPAdapter
 
 from diavlos import (
     ContainerOptions,
@@ -2187,3 +2189,23 @@ async def test_run_cmd_error_has_the_exit_code() -> None:
         await _exec_session(client).run_cmd("false")
 
     assert caught.value.exit_code == 7
+
+
+def test_requests_over_ssh_share_their_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session for each URL would soon reach the limit of sshd."""
+    monkeypatch.setattr(SSHHTTPAdapter, "_create_paramiko_client", MagicMock())
+    monkeypatch.setattr(SSHHTTPAdapter, "_connect", MagicMock())
+    monkeypatch.setattr(docker.APIClient, "_retrieve_server_version", lambda _self: "1.43")
+    client = docker_client("user@host")
+    adapter = client.api.get_adapter(client.api.base_url)
+    adapter.ssh_client = MagicMock()
+
+    first, second = (
+        adapter.get_connection_with_tls_context(
+            requests.Request("GET", f"{client.api.base_url}/v1.43/exec/{name}/json").prepare(),
+            verify=True,
+        )
+        for name in ("a", "b")
+    )
+
+    assert first is second
