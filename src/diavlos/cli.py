@@ -1008,27 +1008,25 @@ def session_row(
     Returns:
         The row. Only the handle, the status, and the error are set if the record can't be read.
     """
-    if handle_id in registry.unreadable:
-        return {
-            "handle_id": handle_id,
-            "name": None,
-            "type": None,
-            "host": None,
-            "status": SessionStatus.UNUSABLE.value,
-            "error": registry.unreadable[handle_id].reason,
-            "created_at": None,
-            "label": None,
-        }
-    record = get_record(registry, handle_id)
     failed = isinstance(status, Exception)
-    created_at, label = session_details(record)
-    return {
+    row: dict[str, Any] = {
         "handle_id": handle_id,
+        "name": None,
+        "type": None,
+        "host": None,
+        "status": "unreachable" if failed else status.value,
+        "error": str(status).strip() if failed else None,
+        "created_at": None,
+        "label": None,
+    }
+    if handle_id in registry.unreadable:
+        return row | {"error": registry.unreadable[handle_id].reason}
+    record = get_record(registry, handle_id)
+    created_at, label = session_details(record)
+    return row | {
         "name": session_name(record),
         "type": record["type"],
         "host": record["data"]["host"],
-        "status": "unreachable" if failed else status.value,
-        "error": str(status).strip() if failed else None,
         "created_at": created_at,
         "label": label,
     }

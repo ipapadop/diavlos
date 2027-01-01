@@ -133,6 +133,17 @@ asyncio.run(main())
             holder.stdin.close()
 
 
+def _change_record(
+    file: cli.RegistryFile, handle_id: str, change: dict[str, Any]
+) -> dict[str, Any]:
+    """Change or add a record as another version could, and return it."""
+    data = json.loads(file.path.read_text())
+    record = data["sessions"].setdefault(handle_id, {})
+    record |= change
+    file.path.write_text(json.dumps(data))
+    return record
+
+
 def _run(file: cli.RegistryFile, *arguments: str) -> int:
     return cli.main(["--registry", str(file.path), *arguments])
 
@@ -2098,9 +2109,7 @@ def test_an_unreadable_record_affects_only_its_own_session(
     hosts[None] = _host("healthy", "unread")
     for handle_id in ("healthy", "unread"):
         _add(file.read(), handle_id)
-    data = json.loads(file.path.read_text())
-    data["sessions"]["unread"] |= change
-    file.path.write_text(json.dumps(data))
+    record = _change_record(file, "unread", change)
 
     assert _run(file, "list", "--json") == 0
     rows = {row["handle_id"]: row for row in json.loads(capsys.readouterr().out)}
@@ -2129,7 +2138,7 @@ def test_an_unreadable_record_affects_only_its_own_session(
     assert _run(file, "reconcile", "--incomplete") == 0
     assert "unread: unusable, kept\n" in capsys.readouterr().out
     assert _run(file, "terminate", "healthy") == 0
-    assert json.loads(file.path.read_text())["sessions"] == {"unread": data["sessions"]["unread"]}
+    assert json.loads(file.path.read_text())["sessions"] == {"unread": record}
 
 
 def test_the_name_of_an_unreadable_record_is_not_guessed(
@@ -2140,10 +2149,9 @@ def test_the_name_of_an_unreadable_record_is_not_guessed(
     hosts[None] = _host("aaaa", "bbbb")
     for handle_id in ("aaaa", "bbbb"):
         _add(file.read(), handle_id)
-    data = json.loads(file.path.read_text())
-    later = {"schema_version": 99, "names": [{"terminal": "diavlos-bbbb"}]}
-    data["sessions"]["later"] = later
-    file.path.write_text(json.dumps(data))
+    later = _change_record(
+        file, "later", {"schema_version": 99, "names": [{"terminal": "diavlos-bbbb"}]}
+    )
 
     assert _run(file, "terminate", "diavlos-bbbb") == cli.FAILURE
     assert "Several sessions match 'diavlos-bbbb'" in capsys.readouterr().err
@@ -2162,9 +2170,7 @@ def test_the_handle_of_an_unreadable_record_is_escaped(
 ) -> None:
     hosts[None] = _host("h")
     _add(file.read(), "h")
-    data = json.loads(file.path.read_text())
-    data["sessions"]["x\x1b[2J\ny\ud800"] = {}
-    file.path.write_text(json.dumps(data))
+    _change_record(file, "x\x1b[2J\ny\ud800", {})
 
     for arguments in (["list"], ["status"], ["reconcile", "--dry-run"]):
         assert _run(file, *arguments) == 0

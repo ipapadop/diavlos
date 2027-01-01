@@ -418,15 +418,17 @@ machine its own `DIAVLOS_REGISTRY`.
 
 ### Records that cannot be read
 
-Another version of Diavlos can write records that this version cannot read. `list` and `status` then
-show the session as `unusable` with the reason, and with `--json`, its `name`, `type`, and `host` are
-`null`. Commands that name the session fail, and `reconcile` keeps it. The other sessions work as usual,
-and no command changes the record. If you give a name that the record holds, the command does nothing,
-because the name can belong to that session. Use a handle instead.
+The file can hold a record that this version of Diavlos cannot read, for example from another version.
+[Save to a file](registry.md#save-to-a-file) describes what happens to it. In `diavlos-cli`:
 
-End such a session with the version that created it. Before you upgrade to a version whose
-[changelog](../CHANGELOG.md) says that the records changed, end all sessions, because Diavlos does not
-convert records.
+- `list` and `status` show the session as `unusable`, with the reason. With `--json`, its `name`, `type`,
+  and `host` are `null`.
+- Commands that name the session fail, and `reconcile` keeps it.
+- If you give a name that the record holds, the command does nothing, because the name can belong to
+  that session. Use a handle instead.
+
+Before you upgrade to a version whose [changelog](../CHANGELOG.md) says that the records changed, end
+all sessions, because Diavlos does not convert records.
 
 ### Commands at the same time
 

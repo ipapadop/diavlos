@@ -467,14 +467,10 @@ class Diavlos:
             msg = "max_workers must be a positive integer"
             raise ValueError(msg)
 
-        failed: dict[str, Exception] = {
-            handle_id: RegistryDataError(f"Can't read the record: {unreadable.reason}")
-            for handle_id, unreadable in self.registry.unreadable.items()
-        }
-        report = ReconcileReport([], [], [], failed)
         handle_ids = self.registry.list_sessions(include_incomplete=True)
+        handle_ids += self.registry.unreadable
         if not handle_ids:
-            return report
+            return ReconcileReport([], [], [], {})
 
         async def probe(handle_id: str) -> SessionStatus | Exception:
             """Return one status, or the error, so that one handle can't abort the sweep."""
@@ -487,6 +483,7 @@ class Diavlos:
             max_workers or self.DEFAULT_RECONCILE_WORKERS, probe, handle_ids
         )
 
+        report = ReconcileReport([], [], [], {})
         stale: list[tuple[str, SessionStatus]] = []
         for handle_id, status in zip(handle_ids, statuses, strict=True):
             if isinstance(status, Exception):
@@ -500,11 +497,11 @@ class Diavlos:
                 stale.append((handle_id, status))
 
         for handle_id, status in stale:
-            record = self.registry.get_session(handle_id)
-            if record is None:
-                continue
-            logger.info("Session %r is %s; trying to release it", handle_id, status)
             try:
+                record = self.registry.get_session(handle_id)
+                if record is None:
+                    continue
+                logger.info("Session %r is %s; trying to release it", handle_id, status)
                 await self.factory.cleanup(handle_id, record, self.transport, self.registry)
             except Exception as exc:
                 report.failed[handle_id] = exc
