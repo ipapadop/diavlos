@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import docker.types
 import pytest
 
 from diavlos import (
@@ -23,11 +24,10 @@ from diavlos import (
     SessionStatus,
     SessionType,
 )
-from diavlos.command import Command
 from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session.job_files import write_job_command
-from diavlos.transport import LocalTransport, SSHTransport, Transport
+from diavlos.transport import SSHTransport, Transport
 from tests import processes, waiting
 
 from .. import support
@@ -245,24 +245,19 @@ async def test_full_disk(request: pytest.FixtureRequest, tmp_path: Path) -> None
 @pytest.mark.docker
 async def test_host_hides_its_uptime(request: pytest.FixtureRequest, tmp_path: Path) -> None:
     """Android lets no app read `/proc/uptime`, and a stop timeout must still hold."""
-    may_mount = ContainerOptions(
-        extra={"cap_add": ["SYS_ADMIN"], "security_opt": ["apparmor=unconfined"]}
+    hidden = ContainerOptions(
+        extra={"mounts": [docker.types.Mount("/proc/uptime", "/dev/null", type="bind")]}
     )
-    _, session = await _create(request, "docker", "local_transport", tmp_path, options=may_mount)
-    hide = ": >/tmp/empty && mount --bind /tmp/empty /proc/uptime && cat /proc/uptime"
-    assert (await session.exec_cmd(hide)).check().stdout == ""
+    _, session = await _create(request, "docker", "local_transport", tmp_path, options=hidden)
+    assert (await session.exec_cmd("cat /proc/uptime")).check().stdout == ""
     stubborn = "trap '' TERM; echo ready; while :; do sleep 0.1; done"
 
     job = await session.start_job(stubborn)
-    await waiting.wait_until(lambda: _has_output(job), description="the job")
+    assert (await anext(job.stream())).text == "ready\n"
     started = time.monotonic()
     await job.cancel()
     assert await job.status() is JobStatus.CANCELLED
     assert 2 <= time.monotonic() - started < 10
-
-    class InContainer(LocalTransport):
-        async def run(self, command: str | Command) -> str:
-            return (await session.exec_cmd(str(command))).check().stdout
 
     leader = (
         await session.exec_cmd(
@@ -271,14 +266,10 @@ async def test_host_hides_its_uptime(request: pytest.FixtureRequest, tmp_path: P
         )
     ).stdout.strip()
     started = time.monotonic()
-    await TmuxRuntime.kill_process_sessions(InContainer(), [int(leader)], 1)
+    await TmuxRuntime.kill_process_sessions(session._job_host(), [int(leader)], 1)
     assert 1 <= time.monotonic() - started < 10
     state = f"sed 's/.*) //; s/ .*//' /proc/{leader}/stat 2>/dev/null"
     assert (await session.exec_cmd(state)).stdout.strip() in {"", "Z"}
-
-
-async def _has_output(job: Job) -> bool:
-    return [part async for part in job.stream(follow=False)] != []
 
 
 @pytest.mark.local

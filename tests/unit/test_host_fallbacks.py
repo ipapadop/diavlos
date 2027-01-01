@@ -291,31 +291,49 @@ def test_mount_sources(tmp_path: Path) -> None:
 def test_proc_clock(shell: str) -> None:
     """The commands that end a session run in the login shell of the user."""
     now = host_fallbacks.proc_now_command("now")
-    script = (
-        f"{host_fallbacks.proc_tick_rate_command('rate')}; {now}; first=$now; sleep 0.5; {now}; "
-        'echo "$rate" "$((now - first))" "$first"'
-    )
+    script = f'{now}; first=$now; sleep 0.2; {now}; echo "$now_rate" "$((now - first))" "$first"'
 
     before = time.clock_gettime(time.CLOCK_BOOTTIME)
     done = subprocess.run([shell, "-c", script], check=True, capture_output=True, text=True)
 
     rate, passed, first = map(int, done.stdout.split())
     assert rate == os.sysconf("SC_CLK_TCK")
-    assert 0.48 <= passed / rate < 2
-    assert abs(first / rate - before) < 2
+    assert 18 <= passed < 200
+    assert abs(first / 100 - before) < 2
     assert done.stderr == ""
 
 
 @pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("start", ["0", "unknown"])
+def test_stopped_proc_clock(tmp_path: Path, shell: str, start: str) -> None:
+    """A wait by a clock that stands still would never end."""
+    fields = " ".join(["S", *["1"] * 18, start, "1"])
+    (tmp_path / "cat").write_text(f"#!/bin/sh\necho '7 (cat) {fields}'\n")
+    (tmp_path / "cat").chmod(0o700)
+    script = f"{host_fallbacks.proc_now_command('now')}; echo went on"
+
+    done = subprocess.run(
+        [str(shutil.which(shell)), "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": str(tmp_path)},
+    )
+
+    assert (done.returncode, done.stdout) == (1, "")
+
+
+@pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize(
-    ("getconf", "rate"), [(None, "100"), ("echo undefined", "100"), ("echo 250", "250")]
+    ("getconf", "rate"),
+    [(None, "100"), ("echo undefined", "100"), ("echo 0", "100"), ("echo 250", "250")],
 )
 def test_tick_rate(tmp_path: Path, shell: str, getconf: str | None, rate: str) -> None:
     """A small image can lack `getconf`."""
     if getconf is not None:
         (tmp_path / "getconf").write_text(f"#!/bin/sh\n{getconf}\n")
         (tmp_path / "getconf").chmod(0o700)
-    script = f'{host_fallbacks.proc_tick_rate_command("rate")}; echo "$rate"'
+    script = f'{host_fallbacks._tick_rate_command("rate")}; echo "$rate"'
 
     done = subprocess.run(
         [str(shutil.which(shell)), "-c", script],

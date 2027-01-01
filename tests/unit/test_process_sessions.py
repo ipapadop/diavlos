@@ -3,7 +3,6 @@
 
 import asyncio
 import os
-import shlex
 import signal
 import subprocess
 import sys
@@ -15,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from diavlos.command import Command
 from diavlos.exceptions import SessionCleanupError, SessionSetupError, TransportError
 from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.runtime.docker import DockerRuntime
@@ -27,7 +25,7 @@ from diavlos.session import TmuxSession
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.processes import end_session, linux_commands
-from tests.unit.fakes import SHELLS, active_record
+from tests.unit.fakes import SHELLS, ShellTransport, active_record
 from tests.waiting import wait_until
 
 _TMUX_DATA = {
@@ -78,11 +76,6 @@ async def test_sigkill_after_stop_timeout(
     stubborn: subprocess.Popen[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shell: str
 ) -> None:
     """A process that ignores SIGTERM is killed after the stop timeout, in any login shell."""
-
-    class LoginShell(LocalTransport):
-        async def run(self, command: str | Command) -> str:
-            return await super().run(shlex.join([shell, "-c", str(command)]))
-
     # A probe takes time of its own, which must not postpone the SIGKILL.
     pgrep = tmp_path / "pgrep"
     pgrep.write_text('#!/bin/sh\nsleep 0.4\nexec pgrep "$@"\n')
@@ -90,7 +83,7 @@ async def test_sigkill_after_stop_timeout(
     monkeypatch.setattr(DtachRuntime, "pgrep_executable", str(pgrep))
     started = time.monotonic()
 
-    await DtachRuntime.kill_process_sessions(LoginShell(), [stubborn.pid], 1)
+    await DtachRuntime.kill_process_sessions(ShellTransport(shell), [stubborn.pid], 1)
 
     assert 1 <= time.monotonic() - started < 4
     # Not reaped until now, as on a host whose init reaps nothing: it is dead all the same.

@@ -4,7 +4,8 @@
 This module only renders text, so it can be imported on every system. The caller can be another
 machine than the session host, so Python can't tell which commands the host needs. The shell tests
 on the host for what a command needs, such as `/proc` or `findmnt`, and runs the replacement only
-without it. The functions render that test too, so that no caller can leave it out. Use `IS_MACOS`
+without it. The functions render that test too, so that no caller can leave it out. The exception
+is `proc_now_command`, for text that already runs only on a host with `/proc`. Use `IS_MACOS`
 only where the replacement itself works on no other system.
 
 `ps` on macOS doesn't report the session of a process, and reports its start only by a clock that
@@ -352,38 +353,44 @@ def process_table_command(group: str, session: str, table: str, *, with_proc: st
 
 
 def proc_now_command(now: str) -> str:
-    """Render setting a variable to the time since the host booted, on a host with `/proc`.
+    """Render `now_command` for shell text that runs only on a host with `/proc`.
 
-    The time is the start of a program that starts now, in clock ticks. No change of the clock of
-    the host moves it. `/proc/uptime` would tell it too, but Android doesn't let apps read that.
+    The time is the start of a program that starts now. `/proc/uptime` would tell it too, but
+    Android doesn't let apps read that.
 
     Args:
-        now: The name of the shell variable.
+        now: The name of the shell variable. The names that it starts are used too.
 
     Returns:
         The shell command, which exits the shell if the clock can't be read.
     """
-    # The name of the program, the second field, can hold spaces and parentheses, so fields are
-    # counted from after its end. They are cut one by one, because zsh doesn't split a variable.
-    before_start = " ".join(map(str, range(1, 20)))
+    # The program is `cat`, whose name holds no space, so the start is the 22nd word. zsh splits
+    # the output of a command, but not a variable. The subshell keeps the arguments of the caller.
+    # A host that tells no start reports 0, and a wait by such a clock would never end.
+    # The ticks are divided first, because some shells count in 32 bits.
+    rate = f"{now}_rate"
     return (
-        f"{now}=$(\\cat /proc/self/stat) || exit 1; {now}=${{{now}##*\\) }}; "
-        f"for {now}_field in {before_start}; do {now}=${{{now}#* }}; done; {now}=${{{now}%% *}}"
+        f'[ -n "${{{rate}-}}" ] || {{ {_tick_rate_command(rate)}; }}; '
+        f'{now}=$(set -- $(\\cat /proc/self/stat); echo "${{22:-0}}"); '
+        f'[ "${now}" -gt 0 ] || exit 1; '
+        f"{now}=$(({now} / {rate} * 100 + {now} % {rate} * 100 / {rate}))"
     )
 
 
-def proc_tick_rate_command(rate: str) -> str:
+def _tick_rate_command(rate: str) -> str:
     """Render setting a variable to the clock ticks in a second, on a host with `/proc`.
 
     Args:
         rate: The name of the shell variable. It is 100, as on nearly every host, if the host can't
             tell: a small image can lack `getconf`.
     """
-    return f"{rate}=$(getconf CLK_TCK 2>/dev/null); case ${rate} in ''|*[!0-9]*) {rate}=100 ;; esac"
+    return (
+        f"{rate}=$(getconf CLK_TCK 2>/dev/null); case ${rate} in ''|0*|*[!0-9]*) {rate}=100 ;; esac"
+    )
 
 
 def now_command(now: str) -> str:
-    """Render setting a variable to the time in clock ticks, by a clock that is never set.
+    """Render setting a variable to the time in hundredths of a second, by a clock never set.
 
     Args:
         now: The name of the shell variable.
@@ -392,15 +399,6 @@ def now_command(now: str) -> str:
         The shell command, which exits the shell if the clock can't be read.
     """
     return _proc_or_set(now, _perl(_NOW), proc_now_command(now))
-
-
-def tick_rate_command(rate: str) -> str:
-    """Render setting a variable to how many ticks of `now_command` a second has.
-
-    Args:
-        rate: The name of the shell variable.
-    """
-    return proc_or(proc_tick_rate_command(rate), f"{rate}=100")  # `_NOW` prints hundredths
 
 
 def _proc_or_set(variable: str, program: str, with_proc: str, then: str = "") -> str:

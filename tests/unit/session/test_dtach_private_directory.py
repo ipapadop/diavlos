@@ -39,7 +39,7 @@ from diavlos.session_root import SESSION_ROOT_FIELD, session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.processes import linux_commands
-from tests.unit.fakes import SHELLS, active_record
+from tests.unit.fakes import SHELLS, ShellTransport, active_record
 
 ROOT = "/tmp/diavlos-session"
 """Prefix of every session root."""
@@ -459,17 +459,6 @@ def matched_by_another_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     pgrep.write_text('#!/bin/sh\n[ "$1" != -f ] || echo 1\npgrep "$@" || [ "$1" = -f ]\n')
     pgrep.chmod(0o755)
     monkeypatch.setattr(DtachRuntime, "pgrep_executable", str(pgrep))
-
-
-class ShellTransport(LocalTransport):
-    """Local transport that runs each command in one given shell."""
-
-    def __init__(self, shell: str) -> None:
-        super().__init__()
-        self.shell = shell
-
-    async def run(self, command: str | Command) -> str:
-        return await super().run(shlex.join([self.shell, "-c", self._resolve(command)]))
 
 
 @linux_commands

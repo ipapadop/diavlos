@@ -20,7 +20,7 @@ from diavlos.registry.resource_lock import ResourceLock
 from diavlos.runtime.dtach import INTERRUPT_TRAP
 from diavlos.session import SessionLifecycle
 from diavlos.session_root import SessionRoot, session_root_path
-from diavlos.transport import Transport
+from diavlos.transport import LocalTransport, Transport
 
 SHELLS = [
     pytest.param(
@@ -28,6 +28,17 @@ SHELLS = [
     )
     for shell in ("bash", "dash", "zsh")
 ]
+
+
+class ShellTransport(LocalTransport):
+    """Local transport that runs each command in one given shell."""
+
+    def __init__(self, shell: str) -> None:
+        super().__init__()
+        self.shell = shell
+
+    async def run(self, command: str | Command) -> str:
+        return await super().run(shlex.join([self.shell, "-c", self._resolve(command)]))
 
 
 class ScriptedTransport:
