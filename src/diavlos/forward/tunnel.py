@@ -253,40 +253,9 @@ class TunnelManager(ABC, Generic[_T]):
             healths = await self.health_all(current)
             failed: list[tuple[int, Exception]] = []
             for index, (tunnel, health) in enumerate(zip(list(current), healths, strict=True)):
-                moved = False
-                try:
-                    target = tunnel if retarget is None else retarget(tunnel)
-                    moved = self._endpoint(target) != self._endpoint(tunnel)
-                    healthy = health is ForwardHealth.HEALTHY and self._proven_open(tunnel)
-                    if not tunnel.tunnelled or (healthy and not moved):
-                        current[index] = target.in_state(ResourceState.OWNED)
-                        continue
-                    # First: without the directory, no master could start, so the tunnel stays open.
-                    # If ssh can't connect again, the tunnel is lost. The old master can't stay
-                    # until the new one runs, because it removes the new socket when it ends.
-                    self._require_private_directory(tunnel)
-                    # Also if no master answered: one that hangs would keep the socket, and the new
-                    # master would run without one, where ssh couldn't close it.
-                    await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
-                    # A master that starts but never gets its forwarding must not stay
-                    # recorded owned, or the next reconcile trusts it.
-                    current[index] = target.in_state(ResourceState.ACQUIRING)
-                    self._persist(current)
-                    opened = await self._open(current[index])
-                except Exception as exc:
-                    if moved or not self._still_runs(tunnel, health):
-                        current[index] = current[index].in_state(ResourceState.ACQUIRING)
-                    failed.append((tunnel.local_port, exc))
-                    continue
-                # Saved with the next change: until then the record only causes another restart.
-                current[index] = opened.in_state(ResourceState.OWNED)
-                logger.info(
-                    "Session %r: %s the %s of local port %d",
-                    self.handle_id,
-                    "moved" if moved else "restored",
-                    self._noun,
-                    tunnel.local_port,
-                )
+                failure = await self._restore(current, index, health, retarget)
+                if failure is not None:
+                    failed.append((tunnel.local_port, failure))
             self._persist(current)
             if len(current) != len(recorded):
                 logger.debug(
@@ -445,6 +414,60 @@ class TunnelManager(ABC, Generic[_T]):
         except BaseException:
             await self._close_unopened(tunnel)
             raise
+
+    async def _restore(
+        self,
+        current: list[_T],
+        index: int,
+        health: ForwardHealth,
+        retarget: Callable[[_T], _T] | None,
+    ) -> Exception | None:
+        """Restart one recorded tunnel for `reconcile()`, unless it works.
+
+        Args:
+            current: The recorded tunnels, updated in place.
+            index: The position of the tunnel.
+            health: The health of its master.
+            retarget: The function that `reconcile()` got.
+
+        Returns:
+            Why the tunnel couldn't be restarted, or `None` if it is open.
+        """
+        tunnel = current[index]
+        moved = False
+        try:
+            target = tunnel if retarget is None else retarget(tunnel)
+            moved = self._endpoint(target) != self._endpoint(tunnel)
+            healthy = health is ForwardHealth.HEALTHY and self._proven_open(tunnel)
+            if not tunnel.tunnelled or (healthy and not moved):
+                current[index] = target.in_state(ResourceState.OWNED)
+                return None
+            # First: without the directory, no master could start, so the tunnel stays open.
+            # If ssh can't connect again, the tunnel is lost. The old master can't stay
+            # until the new one runs, because it removes the new socket when it ends.
+            self._require_private_directory(tunnel)
+            # Also if no master answered: one that hangs would keep the socket, and the new
+            # master would run without one, where ssh couldn't close it.
+            await self._close(tunnel, absent=health is ForwardHealth.ABSENT)
+            # A master that starts but never gets its forwarding must not stay
+            # recorded owned, or the next reconcile trusts it.
+            current[index] = target.in_state(ResourceState.ACQUIRING)
+            self._persist(current)
+            opened = await self._open(current[index])
+        except Exception as exc:
+            if moved or not self._still_runs(tunnel, health):
+                current[index] = current[index].in_state(ResourceState.ACQUIRING)
+            return exc
+        # Saved with the next change: until then the record only causes another restart.
+        current[index] = opened.in_state(ResourceState.OWNED)
+        logger.info(
+            "Session %r: %s the %s of local port %d",
+            self.handle_id,
+            "moved" if moved else "restored",
+            self._noun,
+            tunnel.local_port,
+        )
+        return None
 
     def _require_private_directory(self, tunnel: _T) -> None:
         """Make the directory of a tunnel's control socket if it is gone.

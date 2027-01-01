@@ -369,13 +369,7 @@ class SSHFSProvider(MountProvider):
         )
 
     def _mount_command(self, mount: ResolvedMount) -> str:
-        """Render an SSHFS command with noninteractive, strict host-key checking.
-
-        The option allowlist keeps configured options from naming the host-key options. The
-        destination's ssh_config can't relax them either, because ssh keeps the first value
-        it reads for an option and reads the command line before any config file. A
-        `KnownHostsCommand` or `HostKeyAlias` in that config still applies: sshfs doesn't
-        forward `KnownHostsCommand`, and `HostKeyAlias` has no neutral value.
+        """Render making a mount, and the check that it is at its path afterwards.
 
         Args:
             mount: The resolved mount to create.
@@ -391,6 +385,54 @@ class SSHFSProvider(MountProvider):
         if config is None:
             msg = "An SSHFS provider needs an SSHFSConfig to mount"
             raise MountConfigurationError(msg)
+        arguments = self._sshfs_arguments(config, mount)
+        source = f"{operand_host(config.source_host)}:{mount.spec.source_path}"
+        operands = [source, mount.host_path]
+        # FUSE-T names the mount by its volume name, and ignores `fsname`.
+        bounded = shlex.join(
+            [
+                self.timeout_executable,
+                str(self.connect_timeout_seconds),
+                *arguments,
+                "-o",
+                f"volname={mount.tag}",
+                *operands,
+            ]
+        )
+        # Two targets can be one directory, as on a volume that ignores case. Mounts stacked there
+        # couldn't be told apart again.
+        occupied = shlex.quote(f"diavlos: {mount.host_path} holds a mount or can't be inspected")
+        # A mount that can't be found again couldn't be released, so it is reported now.
+        failure = shlex.quote(f"diavlos: the mount named {mount.tag} isn't at {mount.host_path}")
+        no_fusermount = " && ".join(f"! {has_program(name)}" for name in self._fuse_unmounters())
+        return (
+            f"if {no_fusermount}; then {self._source_query(mount.host_path)} >/dev/null; "
+            f"if [ $? -ne 1 ]; then printf '%s\\n' {occupied} >&2; exit 1; fi; "
+            f"{timeout_fallback(self.timeout_executable)}{bounded} && "
+            f'if [ "$({self._source_query(mount.host_path)})" != {shlex.quote(mount.tag)} ]; '
+            f"then printf '%s\\n' {failure} >&2; exit 1; fi; "
+            f"else {shlex.join([*arguments, *operands])}; fi"
+        )
+
+    def _sshfs_arguments(self, config: SSHFSConfig, mount: ResolvedMount) -> list[str]:
+        """Return the sshfs program and options, with noninteractive, strict host-key checking.
+
+        The option allowlist keeps configured options from naming the host-key options. The
+        destination's ssh_config can't relax them either, because ssh keeps the first value
+        it reads for an option and reads the command line before any config file. A
+        `KnownHostsCommand` or `HostKeyAlias` in that config still applies: sshfs doesn't
+        forward `KnownHostsCommand`, and `HostKeyAlias` has no neutral value.
+
+        Args:
+            config: The SSHFS configuration.
+            mount: The resolved mount to create.
+
+        Returns:
+            The arguments, without the source and the mount point.
+
+        Raises:
+            MountConfigurationError: If a configured SSHFS option isn't supported.
+        """
         arguments = [
             self.executable,
             "-o",
@@ -419,33 +461,7 @@ class SSHFSProvider(MountProvider):
         arguments.extend(("-o", mount.spec.access.value, "-o", f"fsname={mount.tag}"))
         for option in self._validated_sshfs_options(config):
             arguments.extend(("-o", option))
-        source = f"{operand_host(config.source_host)}:{mount.spec.source_path}"
-        operands = [source, mount.host_path]
-        # FUSE-T names the mount by its volume name, and ignores `fsname`.
-        bounded = shlex.join(
-            [
-                self.timeout_executable,
-                str(self.connect_timeout_seconds),
-                *arguments,
-                "-o",
-                f"volname={mount.tag}",
-                *operands,
-            ]
-        )
-        # Two targets can be one directory, as on a volume that ignores case. Mounts stacked there
-        # couldn't be told apart again.
-        occupied = shlex.quote(f"diavlos: {mount.host_path} holds a mount or can't be inspected")
-        # A mount that can't be found again couldn't be released, so it is reported now.
-        failure = shlex.quote(f"diavlos: the mount named {mount.tag} isn't at {mount.host_path}")
-        no_fusermount = " && ".join(f"! {has_program(name)}" for name in self._fuse_unmounters())
-        return (
-            f"if {no_fusermount}; then {self._source_query(mount.host_path)} >/dev/null; "
-            f"if [ $? -ne 1 ]; then printf '%s\\n' {occupied} >&2; exit 1; fi; "
-            f"{timeout_fallback(self.timeout_executable)}{bounded} && "
-            f'if [ "$({self._source_query(mount.host_path)})" != {shlex.quote(mount.tag)} ]; '
-            f"then printf '%s\\n' {failure} >&2; exit 1; fi; "
-            f"else {shlex.join([*arguments, *operands])}; fi"
-        )
+        return arguments
 
     @staticmethod
     def _stop_command(tag: str) -> str:

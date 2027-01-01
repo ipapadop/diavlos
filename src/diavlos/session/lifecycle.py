@@ -5,6 +5,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -20,7 +21,7 @@ from diavlos.exceptions import (
     SetupStep,
 )
 from diavlos.forward.manager import ForwardManager
-from diavlos.forward.models import ForwardSpec, ReverseForwardSpec
+from diavlos.forward.models import ForwardSpec, ResolvedForward, ReverseForwardSpec
 from diavlos.forward.reverse import ReverseForwardManager
 from diavlos.mount import MountSpec, SSHFSConfig
 from diavlos.mount.manager import MountManager
@@ -496,6 +497,95 @@ async def _preflight(runtime: Runtime) -> None:
         raise
 
 
+def _new_lifecycle(runtime: Runtime, handle_id: str) -> SessionLifecycle:
+    """Build the managers of a new session, and the lifecycle that releases them.
+
+    Args:
+        runtime: The backend runtime to start.
+        handle_id: The provisional session handle.
+
+    Returns:
+        The lifecycle, with nothing recorded yet.
+    """
+    transport = runtime.transport
+    registry = runtime.registry
+    return SessionLifecycle(
+        registry,
+        MountManager(transport, registry, handle_id),
+        ForwardManager(runtime.host, registry, handle_id),
+        ReverseForwardManager(
+            runtime.host,
+            registry,
+            handle_id,
+            check=partial(runtime.check_reverse_forward, transport),
+        ),
+        SessionRoot(transport, registry, handle_id, runtime.session_root(handle_id)),
+    )
+
+
+@dataclass(slots=True)
+class _Creation:
+    """The steps of one creation that change the host, and how far they got.
+
+    Attributes:
+        runtime: The backend runtime to start.
+        lifecycle: The lifecycle of the session, whose provisional record exists.
+        handle_id: The provisional session handle.
+        step: The step that runs, which a failure is reported for, or `None` if a failure now says
+            nothing about a step.
+        runtime_attempted: `True` once the runtime may have been started.
+    """
+
+    runtime: Runtime
+    lifecycle: SessionLifecycle
+    handle_id: str
+    step: SetupStep | None = None
+    runtime_attempted: bool = False
+
+    async def run(
+        self,
+        mounts: Sequence[MountSpec],
+        forwards: Sequence[ResolvedForward],
+        reverse_forwards: Sequence[ReverseForwardSpec],
+    ) -> str:
+        """Create the session root, take the mounts, start the runtime, and connect the forwards.
+
+        A failure releases nothing.
+
+        Args:
+            mounts: The declared mounts.
+            forwards: The forwards returned by `bind_forwards`.
+            reverse_forwards: The declared reverse port forwards.
+
+        Returns:
+            The locator of the runtime, whose session is now active.
+        """
+        runtime = self.runtime
+        lifecycle = self.lifecycle
+        # A command that a cancellation stops waiting for can still take effect on the
+        # destination, after a cleanup has looked for what it makes. So each of these steps
+        # ends before a cancellation is raised, as each mount does.
+        self.step = "session_root"
+        await settled(lifecycle.session_root.create())
+        self.step = "mounts"
+        resolved_mounts = await _prepare_mounts(runtime, lifecycle.mount_manager, mounts)
+        # A failure of the registry says nothing about the tool.
+        self.step = None
+        runtime.mark_acquiring(self.handle_id)
+        self.runtime_attempted = True
+        self.step = "runtime"
+        locator = await settled(
+            runtime.acquire(self.handle_id, resolved_mounts), grace=runtime.acquire_grace
+        )
+        self.step = "forwards"
+        if forwards:
+            await lifecycle.forward_manager.start(await runtime.connect_forwards(forwards))
+        await _start_reverse_forwards(runtime, lifecycle.reverse_forward_manager, reverse_forwards)
+        self.step = None
+        lifecycle.activate(self.handle_id, runtime.activation_payload(locator))
+        return locator
+
+
 async def create_session(
     runtime: Runtime,
     *,
@@ -532,8 +622,6 @@ async def create_session(
         SessionSetupError: If preflight or any step fails; its `failed_step` names the step,
             and its `cleanup_error` holds any rollback failure.
     """
-    transport = runtime.transport
-    registry = runtime.registry
     session_type = runtime.session_type
     mounts = list(specs)
     config = validate_mount_config(
@@ -546,18 +634,13 @@ async def create_session(
     await _preflight(runtime)
 
     handle_id = str(uuid.uuid4())
-    mount_manager = MountManager(transport, registry, handle_id)
-    forward_manager = ForwardManager(runtime.host, registry, handle_id)
-    reverse_manager = ReverseForwardManager(
-        runtime.host, registry, handle_id, check=partial(runtime.check_reverse_forward, transport)
-    )
-    session_root = SessionRoot(transport, registry, handle_id, runtime.session_root(handle_id))
-    session_data = _planned_data(runtime, handle_id, session_root, config, mounts)
+    lifecycle = _new_lifecycle(runtime, handle_id)
+    session_data = _planned_data(runtime, handle_id, lifecycle.session_root, config, mounts)
 
     # Local ports are chosen this early because a backend that publishes its own ports,
     # such as Docker, must know them while it creates the runtime.
     resolved_forwards = (
-        forward_manager.resolve(forward_specs, published=runtime.publishes_ports)
+        lifecycle.forward_manager.resolve(forward_specs, published=runtime.publishes_ports)
         if forward_specs
         else []
     )
@@ -565,46 +648,25 @@ async def create_session(
     if resolved_forwards:
         session_data |= {"forwards": [forward.to_dict() for forward in resolved_forwards]}
 
-    lifecycle = SessionLifecycle(
-        registry, mount_manager, forward_manager, reverse_manager, session_root
-    )
     logger.debug("Creating %s session %r (%s)", session_type, handle_id, runtime.locator)
     lifecycle.begin_creation(handle_id, session_type, session_data)
 
-    runtime_attempted = False
-    step: SetupStep | None = "session_root"
+    creation = _Creation(runtime, lifecycle, handle_id)
     try:
-        # A command that a cancellation stops waiting for can still take effect on the
-        # destination, after a cleanup has looked for what it makes. So each of these steps
-        # ends before a cancellation is raised, as each mount does.
-        await settled(session_root.create())
-        step = "mounts"
-        resolved_mounts = await _prepare_mounts(runtime, mount_manager, mounts)
-        # A failure of the registry says nothing about the tool.
-        step = None
-        runtime.mark_acquiring(handle_id)
-        runtime_attempted = True
-        step = "runtime"
-        locator = await settled(
-            runtime.acquire(handle_id, resolved_mounts), grace=runtime.acquire_grace
-        )
-        step = "forwards"
-        if resolved_forwards:
-            await forward_manager.start(await runtime.connect_forwards(resolved_forwards))
-        await _start_reverse_forwards(runtime, reverse_manager, reverse_specs)
-        step = None
-        lifecycle.activate(handle_id, runtime.activation_payload(locator))
+        locator = await creation.run(mounts, resolved_forwards, reverse_specs)
     # A cancellation too: its caller never learns the handle that names what was made. The
     # rollback is bounded by the timeout of the transport. A cancellation that meets it
     # gives it a grace to end, and then leaves the record for `cleanup_session()`.
     except (Exception, asyncio.CancelledError) as exc:
-        release = partial(_release_attempt, runtime, handle_id) if runtime_attempted else None
+        release = (
+            partial(_release_attempt, runtime, handle_id) if creation.runtime_attempted else None
+        )
         cleanup_error = await settled(_roll_back(lifecycle, runtime, handle_id, exc, release))
         if isinstance(exc, asyncio.CancelledError):
             raise
         msg = f"Failed to create {session_type} session {runtime.locator!r}: {exc}"
         raise SessionSetupError(
-            msg, handle_id=handle_id, cleanup_error=cleanup_error, failed_step=step
+            msg, handle_id=handle_id, cleanup_error=cleanup_error, failed_step=creation.step
         ) from exc
     logger.info("Created %s session %r (%s)", session_type, handle_id, locator)
     return handle_id

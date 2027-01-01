@@ -371,33 +371,7 @@ class MountManager:
                         "is named by its tag, so it cannot be made again"
                     )
                     raise MountRecoveryError(msg)
-                try:
-                    health = await self._without_unfinished(provider, mount, probed)
-                    if health is MountHealth.HEALTHY:
-                        self._reconcile_healthy(reconciled, index)
-                        continue
-                    if health is MountHealth.ABSENT:
-                        await self._require_recovery_target(mount)
-                    elif health is MountHealth.STALE:
-                        await provider.unmount(mount.host_path, mount.tag)
-                        await self._require_recovery_empty(mount.host_path)
-                    elif health is MountHealth.FOREIGN:
-                        self._refuse_foreign(mount)
-                    else:
-                        assert_never(health)
-
-                    reconciled[index] = replace(
-                        mount, state=ResourceState.RESTORING, tag=ResolvedMount.new_tag()
-                    )
-                    self._persist_mounts(reconciled)
-                    await settled(provider.mount(reconciled[index]))
-                    reconciled[index] = replace(reconciled[index], state=ResourceState.OWNED)
-                    self._persist_mounts(reconciled)
-                except MountRecoveryError:
-                    raise
-                except Exception as exc:
-                    msg = f"Could not recover mount at {mount.host_path!r}"
-                    raise MountRecoveryError(msg) from exc
+                await self._recover(provider, reconciled, index, probed)
             self._log_reconciled(kept, dropped=len(mounts) - len(kept))
             return reconciled
 
@@ -708,6 +682,54 @@ class MountManager:
                     mount.host_path,
                     health.value,
                 )
+
+    async def _recover(
+        self,
+        provider: MountProvider,
+        mounts: list[ResolvedMount],
+        index: int,
+        probed: MountHealth,
+    ) -> None:
+        """Make one recorded mount again for `reconcile()`, unless it is healthy.
+
+        Args:
+            provider: The provider of the mounts.
+            mounts: The recorded mounts, updated in place.
+            index: The position of the mount.
+            probed: The health of the mount.
+
+        Raises:
+            MountRecoveryError: If the mount can't be inspected or safely restored, or its path
+                holds a mount Diavlos didn't make.
+        """
+        mount = mounts[index]
+        try:
+            health = await self._without_unfinished(provider, mount, probed)
+            if health is MountHealth.HEALTHY:
+                self._reconcile_healthy(mounts, index)
+                return
+            if health is MountHealth.ABSENT:
+                await self._require_recovery_target(mount)
+            elif health is MountHealth.STALE:
+                await provider.unmount(mount.host_path, mount.tag)
+                await self._require_recovery_empty(mount.host_path)
+            elif health is MountHealth.FOREIGN:
+                self._refuse_foreign(mount)
+            else:
+                assert_never(health)
+
+            mounts[index] = replace(
+                mount, state=ResourceState.RESTORING, tag=ResolvedMount.new_tag()
+            )
+            self._persist_mounts(mounts)
+            await settled(provider.mount(mounts[index]))
+            mounts[index] = replace(mounts[index], state=ResourceState.OWNED)
+            self._persist_mounts(mounts)
+        except MountRecoveryError:
+            raise
+        except Exception as exc:
+            msg = f"Could not recover mount at {mount.host_path!r}"
+            raise MountRecoveryError(msg) from exc
 
     async def _drop_interrupted(
         self, mounts: Sequence[ResolvedMount]
