@@ -3,7 +3,7 @@
 
 from .file import FileSessionRegistry
 from .records import SessionResourceData
-from .registry import SessionRegistry
+from .registry import SessionRegistry, UnreadableRecord
 from .resources import OwnedResource
 from .schema import SessionRecordState
 
@@ -13,4 +13,5 @@ __all__: list[str] = [
     "SessionRecordState",
     "SessionRegistry",
     "SessionResourceData",
+    "UnreadableRecord",
 ]

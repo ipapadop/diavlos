@@ -133,6 +133,17 @@ asyncio.run(main())
             holder.stdin.close()
 
 
+def _change_record(
+    file: cli.RegistryFile, handle_id: str, change: dict[str, Any]
+) -> dict[str, Any]:
+    """Change or add a record as another version could, and return it."""
+    data = json.loads(file.path.read_text())
+    record = data["sessions"].setdefault(handle_id, {})
+    record |= change
+    file.path.write_text(json.dumps(data))
+    return record
+
+
 def _run(file: cli.RegistryFile, *arguments: str) -> int:
     return cli.main(["--registry", str(file.path), *arguments])
 
@@ -2078,3 +2089,92 @@ def test_other_broken_pipe_is_reported(
     assert _run(file, "interrupt", "h") == cli.FAILURE
 
     assert "Broken pipe" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"newfield": 1}, "must have exactly"),
+        ({"type": "later"}, "has unknown type 'later'"),
+        ({"schema_version": 99}, "has unsupported schema_version"),
+    ],
+)
+def test_an_unreadable_record_affects_only_its_own_session(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    hosts[None] = _host("healthy", "unread")
+    for handle_id in ("healthy", "unread"):
+        _add(file.read(), handle_id)
+    record = _change_record(file, "unread", change)
+
+    assert _run(file, "list", "--json") == 0
+    rows = {row["handle_id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["healthy"]["status"] == "active"
+    assert rows["unread"]["status"] == "unusable"
+    assert reason in rows["unread"]["error"]
+    assert _run(file, "status", "--json") == 0
+    assert {row["handle_id"]: row["status"] for row in json.loads(capsys.readouterr().out)} == {
+        "healthy": "active",
+        "unread": "unusable",
+    }
+    assert _run(file, "list") == 0
+    printed = capsys.readouterr()
+    assert re.search(r"^unread +- +- +unusable +- +- +-$", printed.out, re.MULTILINE)
+    assert reason in printed.err
+    assert _run(file, "status") == 0
+    assert reason in capsys.readouterr().out
+
+    # The start of the handle finds it too, so that the error names the cause.
+    for arguments in (["exec", "unre", "true"], ["terminate", "unread"], ["inspect", "unread"]):
+        assert _run(file, *arguments) == cli.FAILURE
+        error = capsys.readouterr().err
+        assert error.startswith("diavlos-cli: Can't read the record: session 'unread' ")
+        assert reason in error
+
+    assert _run(file, "reconcile", "--incomplete") == 0
+    assert "unread: unusable, kept\n" in capsys.readouterr().out
+    assert _run(file, "terminate", "healthy") == 0
+    assert json.loads(file.path.read_text())["sessions"] == {"unread": record}
+
+
+@pytest.mark.parametrize("names", [[{"terminal": "diavlos-bbbb"}], {"diavlos-bbbb": {}}])
+def test_the_name_of_an_unreadable_record_is_not_guessed(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+    names: object,
+) -> None:
+    hosts[None] = _host("aaaa", "bbbb")
+    for handle_id in ("aaaa", "bbbb"):
+        _add(file.read(), handle_id)
+    later = _change_record(file, "later", {"schema_version": 99, "names": names})
+
+    assert _run(file, "terminate", "diavlos-bbbb") == cli.FAILURE
+    assert "Several sessions match 'diavlos-bbbb'" in capsys.readouterr().err
+    assert _run(file, "terminate", "diavlos-aaaa") == 0
+    assert _run(file, "terminate", "bbbb") == 0
+    capsys.readouterr()
+    assert _run(file, "terminate", "diavlos-bbbb") == cli.FAILURE
+    assert "Can't read the record: session 'later'" in capsys.readouterr().err
+    assert json.loads(file.path.read_text())["sessions"] == {"later": later}
+
+
+def test_the_handle_of_an_unreadable_record_is_escaped(
+    file: cli.RegistryFile,
+    hosts: dict[str | None, PerSessionTransport],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hosts[None] = _host("h")
+    _add(file.read(), "h")
+    _change_record(file, "x\x1b[2J\ny\ud800", {})
+
+    for arguments in (["list"], ["status"], ["reconcile", "--dry-run"]):
+        assert _run(file, *arguments) == 0
+        printed = capsys.readouterr()
+        assert r"x\x1b[2J\ny\ud800" in printed.out
+        assert "\x1b" not in printed.out + printed.err
+        assert "\ud800" not in printed.out + printed.err

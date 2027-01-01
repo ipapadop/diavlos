@@ -44,7 +44,7 @@ class SessionStatus(StrEnum):
     """The record is still being created, or its cleanup was interrupted."""
 
     UNUSABLE = "unusable"
-    """The record can't be read as a session of its own type, or its handle is unsafe."""
+    """The record can't be read, or not as a session of its own type, or its handle is unsafe."""
 
 
 class ReconcileReport(NamedTuple):
@@ -344,14 +344,12 @@ class Diavlos:
             ForwardConfigurationError: If the recorded forwards or reverse forwards are
                 malformed.
         """
-        record = self.registry.get_session(handle_id)
         status = await self.session_status(handle_id)
-        if record is None or status in {
-            SessionStatus.UNKNOWN,
-            SessionStatus.UNUSABLE,
-            SessionStatus.VANISHED,
-        }:
+        if status in {SessionStatus.UNKNOWN, SessionStatus.UNUSABLE, SessionStatus.VANISHED}:
             return None
+        record = self.registry.get_session(handle_id)
+        if record is None:
+            return None  # Released while its runtime was inspected.
         if status is SessionStatus.INCOMPLETE:
             msg = f"Session {handle_id!r} is {record['state']!r}; release it with cleanup_session()"
             raise SessionStateError(msg)
@@ -382,9 +380,11 @@ class Diavlos:
             SessionSetupError: If the runtime can't be inspected.
             TransportError: If the command that inspects a tmux or dtach runtime fails.
         """
-        record = self.registry.get_session(handle_id)
-        if record is None or await self.session_status(handle_id) is not SessionStatus.VANISHED:
+        if await self.session_status(handle_id) is not SessionStatus.VANISHED:
             return None
+        record = self.registry.get_session(handle_id)
+        if record is None:
+            return None  # Released while its runtime was inspected.
         return await self.factory.ended_session(record, self.transport)
 
     async def session_status(self, handle_id: str) -> SessionStatus:
@@ -405,11 +405,15 @@ class Diavlos:
                 never reported as a vanished runtime.
             TransportError: If the command that inspects a tmux or dtach runtime fails.
         """
-        record = self.registry.get_session(handle_id)
+        try:
+            record = self.registry.get_session(handle_id)
+            if record is not None:
+                validate_handle_id(handle_id)
+        except RegistryDataError as exc:
+            logger.warning("Session record is unusable: %s", exc)
+            return SessionStatus.UNUSABLE
         if not record or "type" not in record or "data" not in record:
             return SessionStatus.UNKNOWN
-        if not self._has_safe_handle(handle_id):
-            return SessionStatus.UNUSABLE
         self._check_record_host(record)
         if SessionRecordState(record.get("state", SessionRecordState.ACTIVE)) is not (
             SessionRecordState.ACTIVE
@@ -440,7 +444,8 @@ class Diavlos:
         follow run one at a time, because sequential ownership is what makes cleanup
         crash-safe. A handle that can't be probed or released is reported rather than
         aborting the sweep. A session on another host is reported too, with a
-        `SessionHostError`, and kept.
+        `SessionHostError`, and kept. So is a record that the registry can't read, with a
+        `RegistryDataError`.
 
         Incomplete records are left alone unless `cleanup_incomplete` is set. In the registry,
         a creating record left by a crash looks the same as one for a creation in progress,
@@ -463,6 +468,7 @@ class Diavlos:
             raise ValueError(msg)
 
         handle_ids = self.registry.list_sessions(include_incomplete=True)
+        handle_ids += self.registry.unreadable
         if not handle_ids:
             return ReconcileReport([], [], [], {})
 
@@ -491,11 +497,11 @@ class Diavlos:
                 stale.append((handle_id, status))
 
         for handle_id, status in stale:
-            record = self.registry.get_session(handle_id)
-            if record is None:
-                continue
-            logger.info("Session %r is %s; trying to release it", handle_id, status)
             try:
+                record = self.registry.get_session(handle_id)
+                if record is None:
+                    continue
+                logger.info("Session %r is %s; trying to release it", handle_id, status)
                 await self.factory.cleanup(handle_id, record, self.transport, self.registry)
             except Exception as exc:
                 report.failed[handle_id] = exc
@@ -519,8 +525,8 @@ class Diavlos:
             SessionHostError: If the session is on another host.
             SessionStateError: If the session is active; terminate it through
                 `Session.terminate()` or `terminate_session()` instead.
-            RegistryDataError: If the handle isn't a safe path component; nothing is released and
-                the record is kept.
+            RegistryDataError: If the record can't be read, or the handle isn't a safe path
+                component; nothing is released and the record is kept.
             SessionCleanupError: If any resource can't be released; the record is kept
                 cleanup-pending so cleanup can be retried.
             ValueError: If `kill_children` is `False` for a Docker session.
@@ -553,8 +559,8 @@ class Diavlos:
                 Pass `False` if every retry fails because they can't be killed.
 
         Raises:
-            RegistryDataError: If the handle isn't a safe path component; nothing is released and
-                the record is kept.
+            RegistryDataError: If the record can't be read, or the handle isn't a safe path
+                component; nothing is released and the record is kept.
             SessionCleanupError: If any resource can't be released; the record is kept
                 cleanup-pending so cleanup can be retried.
             ValueError: If `kill_children` is `False` for a Docker session.
@@ -598,20 +604,3 @@ class Diavlos:
                 f"{reached[-1] or 'the local machine'!r}"
             )
             raise SessionHostError(msg)
-
-    @staticmethod
-    def _has_safe_handle(handle_id: str) -> bool:
-        """Report whether a record's handle may name host paths, logging one that may not.
-
-        Args:
-            handle_id: The registry key of the record.
-
-        Returns:
-            `True` if the handle passes `validate_handle_id`; `False` otherwise.
-        """
-        try:
-            validate_handle_id(handle_id)
-        except RegistryDataError as exc:
-            logger.warning("Session record is unusable: %s", exc)
-            return False
-        return True

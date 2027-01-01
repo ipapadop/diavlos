@@ -154,6 +154,10 @@ The registry accepts only the record shape that the current code writes. It refu
 when a record is loaded or stored, and it never migrates a record. Do not add code paths, defaults,
 or fields for records that an earlier version wrote.
 
+`FileSessionRegistry` refuses only the record, not the file, so that one record cannot block the other
+sessions. It keeps the record in the file unchanged, because it is the only trace of what its session
+owns. Diavlos never acts on it, because it cannot prove what it created.
+
 ### Validated values
 
 Docker and dtach stop timeouts are validated when a record is loaded or stored, at creation, and at

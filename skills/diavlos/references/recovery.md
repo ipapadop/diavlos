@@ -23,6 +23,7 @@ so check stderr to tell the two apart:
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
 | 1 | `diavlos-cli: Could not get the result of the command, which may still run ...` | The host was unreachable for a minute, until the timeout, or when the command started | [Get the result](#get-the-result-after-a-lost-connection). Do not run the command again first |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
+| 1 | `diavlos-cli: Can't read the record: ...` | The session is `unusable`, and nothing was done | See [Find your sessions again](#find-your-sessions-again) |
 | 1 | `diavlos-cli: The session ran something else ...` | In tmux, other text ran in place of the command, which did not run | Look at the terminal with `capture`, then run the command again |
 | 1 | `diavlos-cli: exec does not forward standard input ...` | You sent data to the input of `exec`, so the command did not run | Put the pipe inside the line, or send the data with `push` |
 | Any | `diavlos-cli: warning: exec ignores standard input ...` | Your shell tool keeps the input open. The command ran as usual | Read the result. To avoid the warning, add `</dev/null` to `exec` |
@@ -67,7 +68,7 @@ status, time of creation, and label of each session. `diavlos-cli inspect HANDLE
 | `active` | The session runs | Continue to use its handle |
 | `vanished` | Its runtime is gone | Read its jobs with `jobs` and `logs`, and `cancel` those that still run. Then `diavlos-cli terminate HANDLE` releases what is left and deletes their output |
 | `incomplete` | It is being created, or its creation or release was interrupted | If no process still works on it, run `diavlos-cli terminate HANDLE` |
-| `unusable` | Its record cannot be read | Report it to the user |
+| `unusable` | Its record cannot be read, for example because another version of Diavlos wrote it. The session can still run | Report it to the user with the `error`. Other sessions are not affected |
 | `unreachable` | Its host did not answer; `error` gives the reason | Keep it, and try again later |
 
 **Caution:** `diavlos-cli reconcile` releases every vanished session in the registry file, not only

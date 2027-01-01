@@ -394,7 +394,7 @@ sessions](sshfs-mounts.md#docker-sessions) for what the Docker host needs.
 - `--incomplete` also releases the sessions whose creation or release was interrupted.
 
 [Reconciliation](registry.md#reconciliation) describes `reconcile()` in the library. That method
-also releases a session whose record cannot be read, but `diavlos-cli reconcile` keeps it.
+also releases a session whose data cannot be used, but `diavlos-cli reconcile` keeps it.
 
 ### What the command line does not do
 
@@ -415,6 +415,20 @@ machine its own `DIAVLOS_REGISTRY`.
 1. The file that `--registry FILE` names.
 2. The file that `$DIAVLOS_REGISTRY` names.
 3. `diavlos/sessions.json` in `$XDG_STATE_HOME`, or in `~/.local/state` if that variable is not set.
+
+### Records that cannot be read
+
+The file can hold a record that this version of Diavlos cannot read, for example from another version.
+[Save to a file](registry.md#save-to-a-file) describes what happens to it. In `diavlos-cli`:
+
+- `list` and `status` show the session as `unusable`, with the reason. With `--json`, its `name`, `type`,
+  and `host` are `null`.
+- Commands that name the session fail, and `reconcile` keeps it.
+- If you give a name that the record holds, the command does nothing, because the name can belong to
+  that session. Use a handle instead.
+
+Before you upgrade to a version whose [changelog](../CHANGELOG.md) says that the records changed, end
+all sessions, because Diavlos does not convert records.
 
 ### Commands at the same time
 

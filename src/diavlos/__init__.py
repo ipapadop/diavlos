@@ -36,7 +36,7 @@ from .exceptions import (
 from .forward import ForwardSpec, ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
 from .manifest import SyncMapping, resolve_manifest
 from .mount import MountAccess, MountSpec, ResolvedMount, SSHFSConfig
-from .registry import FileSessionRegistry, SessionRegistry
+from .registry import FileSessionRegistry, SessionRegistry, UnreadableRecord
 from .registry.resources import ResourceState
 from .runtime import RuntimeStatus
 from .session import (
@@ -123,6 +123,7 @@ __all__: list[str] = [
     "ToolStatus",
     "Transport",
     "TransportError",
+    "UnreadableRecord",
     "register_session",
     "resolve_manifest",
 ]
