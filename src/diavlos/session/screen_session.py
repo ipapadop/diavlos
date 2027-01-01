@@ -17,8 +17,6 @@ from diavlos.runtime.screen import (
     ScreenRuntime,
     chunk_stuff,
     escape_stuff,
-    own_window_command,
-    read_shell_command,
     screen_command,
 )
 from diavlos.session.lifecycle import create_session
@@ -256,19 +254,10 @@ class ScreenSession(SpooledSession):
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
         capture_file = f"{screen_dir}/hardcopy"
-        hardcopy = own_window_command(
-            screen_dir,
-            self.session_name,
-            "-X",
-            "hardcopy",
-            "-h",
-            capture_file,
-            executable=runtime.executable,
+        hardcopy = runtime.window_command(
+            screen_dir, self.session_name, ("hardcopy", "-h", capture_file)
         )
-        command = (
-            f"{read_shell_command(screen_dir)}; "
-            f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
-        )
+        command = f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
         try:
             return await self.transport.run(command)
         except Exception as exc:
@@ -311,14 +300,13 @@ class ScreenSession(SpooledSession):
         # with the last one.
         chunks = [escape_stuff(chunk) for chunk in chunk_stuff(line)] or [""]
         chunks[-1] += "\r"
-        typed = " && ".join(
-            own_window_command(
-                screen_dir, self.session_name, "-X", "stuff", chunk, executable=runtime.executable
-            )
-            for chunk in chunks
+        typed = runtime.window_command(
+            screen_dir, self.session_name, *(("stuff", chunk) for chunk in chunks)
         )
-        ended = runtime.if_ended_command(screen_dir, f"printf {_NO_SHELL}; exit 0")
-        output = await self.transport.run(f"{ended}; {typed}")
+        condition = runtime.shell_condition(screen_dir)
+        output = await self.transport.run(
+            f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"
+        )
         if output.strip() == _NO_SHELL:
             msg = "Session ended before it took a line: its shell is gone"
             raise SessionExecutionError(msg)

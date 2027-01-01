@@ -274,13 +274,14 @@ async def test_release_after_the_shell_ended(
     with pytest.raises(SessionExecutionError, match="Session ended before"):
         await session.exec_cmd("true", timeout=30)
     assert await job.status() is JobStatus.RUNNING
+    # screen gives up a window about 10 seconds after its shell has ended, so it may be gone.
     if backend == "dtach":
+        expected = {2}
         runtime = f"[d]tach -n .*{session.handle_id}"
     else:
+        expected = {1, 2}
         runtime = f"SCREE[N] -S {session.runtime_data()['session_name']} "
     processes_left = f"pgrep -f -- '{runtime}|[s]leep {seconds}' || :"
-    # screen gives up a window about 10 seconds after its shell has ended, so it may be gone.
-    expected = {2} if backend == "dtach" else {1, 2}
     assert len((await diavlos.transport.run(processes_left)).split()) in expected
 
     if release == "terminate":

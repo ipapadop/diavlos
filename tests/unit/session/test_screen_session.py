@@ -104,7 +104,10 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
 
     assert result == "Command sent to screen session: test-session"
     [command] = [call.args[0] for call in mock_transport.run.call_args_list]
-    calls = command[command.index("SCREENDIR=") :].split(" && ")
+    calls = command[command.index("SCREENDIR=") :].removesuffix(
+        "; else printf __DIAVLOS_NO_SHELL__; fi"
+    )
+    calls = calls.split(" && ")
     # One screen call for each chunk: `-X` takes everything after it as one command, so two `stuff`
     # payloads in one call type nothing while screen still exits 0.
     assert len(calls) >= 2
