@@ -3,6 +3,7 @@
 
 import os
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -34,6 +35,18 @@ def is_running(pid: int) -> bool:
     except ProcessLookupError:
         return False
     return True
+
+
+def has_ended(pid: int) -> bool:
+    """Return whether a process is gone, or is a zombie.
+
+    A zombie still exists for `kill`, and stays for as long as its parent doesn't reap it. In some
+    containers, the first process never does.
+    """
+    status = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    return status.stdout.strip()[:1] in {"", "Z"}
 
 
 def session_members(leader: int) -> set[int]:
