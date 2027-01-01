@@ -285,3 +285,31 @@ async def test_session_is_ended_after_its_registry_is_lost(
         # The record is still there, and its release does nothing if all is gone.
         status, _, error = await run(registry, "terminate", handle)
         assert status == 0, error
+
+
+@pytest.mark.tmux
+async def test_lost_session_without_its_first_pane_is_ended(
+    local_tmux_transport: LocalTransport, tmp_path: Path
+) -> None:
+    """Another window keeps the tmux session, which then counts as vanished."""
+    name = f"diavlos-{uuid.uuid4().hex[:16]}"
+    registry, lost = tmp_path / "sessions.json", tmp_path / "other.json"
+    run = support.run_cli
+    status, output, error = await run(registry, "create", "tmux", name, str(tmp_path))
+    assert status == 0, error
+    handle = output.strip()
+    try:
+        await local_tmux_transport.run(f"tmux new-window -d -t '={name}:'")
+        pane = await local_tmux_transport.run(f"tmux show-options -qv -t '={name}:' @diavlos-pane")
+        await local_tmux_transport.run(f"tmux kill-pane -t '{pane.strip()}'")
+
+        _, output, _ = await run(lost, "list", "--unrecorded", "--json")
+        rows = {row["handle_id"]: row for row in json.loads(output)}
+        assert (rows[handle]["type"], rows[handle]["status"]) == ("tmux", "vanished")
+
+        status, _, error = await run(lost, "terminate", "--unrecorded", handle)
+        assert status == 0, error
+        assert name not in await local_tmux_transport.run("tmux list-sessions 2>/dev/null || true")
+    finally:
+        status, _, error = await run(registry, "terminate", handle)
+        assert status == 0, error

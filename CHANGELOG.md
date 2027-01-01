@@ -169,6 +169,15 @@ All notable changes to this project are documented in this file. The format is b
   macOS host. `exec_cmd()` then fails soon. Before, it waited until its timeout, or without end. A
   dtach session that an earlier version created keeps the old behavior, and `interrupt()` cannot stop
   its commands.
+- A screen session whose shell has ended counts as `vanished` at once, and `exec_cmd()` then fails
+  soon. Before, screen could keep the session for about 10 seconds while a process held the terminal,
+  or for as long as it had another window. A screen session that an earlier version created keeps the
+  old behavior.
+- A tmux session whose first pane is closed counts as `vanished`, as in screen and dtach, also if the
+  user has another pane or window open. `reconcile()` then ends the tmux session with its other panes.
+  Before, the session stayed `active`, but took no commands.
+- `exec_cmd()` and `capture_output()` in a screen session use the window that Diavlos opened. Before,
+  they used the window with the number 0, which a `.screenrc` can open for another program.
 - A host that does not answer, or a slow image pull, no longer blocks `diavlos-cli` commands on
   other sessions. Before, every command waited for it.
 - `exec_cmd()`, `run_cmd()`, and `start_job()` in a tmux session no longer run text that a user has

@@ -311,7 +311,10 @@ apply:
 
 - **tmux**: When Diavlos creates a tmux session, it tags the session with its handle in the user
   option `@diavlos-handle`. Every command acts only on the session with the recorded name and that
-  tag.
+  tag. Another pane can outlive the first one. `probe()` therefore reports the session as gone if the
+  recorded pane is closed or dead. A pane that a user moved to another tmux session is neither. A
+  session that names no pane counts as running, because nothing shows that its shell has ended.
+  `needs_kill()` ignores the pane, so that a release still ends the tmux session.
 - **dtach**: A dtach session keeps its socket, its FIFO, and its optional output log in
   `<session root>/dtach`. This path comes from the session root. The session owns that directory and its
   process. The check for that process and the signals to it ignore the processes of other users, even
@@ -327,6 +330,17 @@ apply:
   the process until the release, also without a job. Nothing may wake it, so an ended session gets no
   more lines: macOS closes the terminal with the leader of its session, and a release could then no
   longer find the job.
+
+- **screen**: A screen session has a `SCREENDIR` of its own in `<session root>/screen`, so no command
+  can reach another session. The configuration file of a user can open more windows, also before the
+  one of Diavlos. The shell that Diavlos starts therefore first writes its process ID and the number
+  of its window to the file `shell` in that directory. Commands and output use only that window.
+
+  The screen process can outlive the shell: another window keeps it, and a process that holds the
+  terminal keeps the window for about 10 seconds. `probe()` therefore reports the session as gone if
+  the recorded shell is no longer a child of the screen process. A missing file proves nothing, so the
+  session then counts as running. `needs_kill()` ignores the shell, so that a release still ends the
+  screen process and its other windows.
 
 ### Command results in tmux and dtach
 

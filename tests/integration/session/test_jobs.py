@@ -43,6 +43,9 @@ LOCAL_DTACH = pytest.param(
 LOCAL_DOCKER = pytest.param(
     "docker", "local_transport", marks=[pytest.mark.local, pytest.mark.docker]
 )
+LOCAL_SCREEN = pytest.param(
+    "screen", "local_screen_transport", marks=[pytest.mark.local, pytest.mark.screen]
+)
 SSH_TMUX = pytest.param("tmux", "ssh_tmux_transport", marks=[pytest.mark.ssh, pytest.mark.tmux])
 SSH_DOCKER = pytest.param("docker", "ssh_transport", marks=[pytest.mark.ssh, pytest.mark.docker])
 
@@ -63,8 +66,8 @@ async def _create(
     if backend == "docker":
         request.getfixturevalue("docker_client" if host is None else "ssh_docker_client")
         options = {"image": request.getfixturevalue("docker_image"), "stop_timeout": 0}
-    elif backend == "tmux":
-        options = {"session_name": f"diavlos-{uuid.uuid4().hex}", "workspace": str(workspace)}
+    elif backend in {"tmux", "screen"}:
+        options = {"session_name": f"diavlos-{uuid.uuid4().hex[:8]}", "workspace": str(workspace)}
     else:
         options = {"workspace": str(workspace)}
     session = await diavlos.create_session(SessionType(backend), **options, **overrides)
@@ -306,26 +309,37 @@ async def test_terminate_kills_the_job(
 
 
 @pytest.mark.parametrize("release", ["terminate", "reconcile"])
-@pytest.mark.local
-@pytest.mark.dtach
+@pytest.mark.parametrize(("backend", "transport_fixture"), [LOCAL_DTACH, LOCAL_SCREEN])
 async def test_release_after_the_shell_ended(
-    request: pytest.FixtureRequest, tmp_path: Path, release: str
+    request: pytest.FixtureRequest,
+    backend: str,
+    transport_fixture: str,
+    tmp_path: Path,
+    release: str,
 ) -> None:
-    """The job keeps the dtach process, so a release still finds both."""
-    diavlos, session = await _create(request, "dtach", "local_dtach_transport", tmp_path)
+    """The job keeps the dtach or screen process, so a release still finds both."""
+    diavlos, session = await _create(request, backend, transport_fixture, tmp_path)
     seconds = 10**6 + uuid.uuid4().int % 10**6  # names the process of this test
     job = await session.start_job(f"exec sleep {seconds}")
     await waiting.wait_for_status(job, JobStatus.RUNNING)
 
-    with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
-        await session.exec_cmd("exit", timeout=30)
+    with pytest.raises(SessionExecutionError, match="Session ended before reporting") as caught:
+        await session.exec_cmd("echo partial; exit", timeout=30)
+    assert caught.value.stdout == "partial\n"
 
     assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
     with pytest.raises(SessionExecutionError, match="Session ended before"):
         await session.exec_cmd("true", timeout=30)
     assert await job.status() is JobStatus.RUNNING
-    processes_left = f"pgrep -f -- '[d]tach -n .*{session.handle_id}|[s]leep {seconds}' || :"
-    assert len((await diavlos.transport.run(processes_left)).split()) == 2
+    # screen gives up a window about 10 seconds after its shell has ended, so it may be gone.
+    if backend == "dtach":
+        expected = {2}
+        runtime = f"[d]tach -n .*{session.handle_id}"
+    else:
+        expected = {1, 2}
+        runtime = f"SCREE[N] -S {session.runtime_data()['session_name']} "
+    processes_left = f"pgrep -f -- '{runtime}|[s]leep {seconds}' || :"
+    assert len((await diavlos.transport.run(processes_left)).split()) in expected
 
     if release == "terminate":
         await diavlos.terminate_session(session.handle_id)
@@ -336,7 +350,9 @@ async def test_release_after_the_shell_ended(
     assert not Path(session.session_root).exists()
 
 
-@pytest.mark.parametrize(("backend", "transport_fixture"), [*SHELL_BACKENDS, SSH_TMUX])
+@pytest.mark.parametrize(
+    ("backend", "transport_fixture"), [*SHELL_BACKENDS, LOCAL_SCREEN, SSH_TMUX]
+)
 async def test_a_pending_job_is_lost_with_the_shell(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
 ) -> None:

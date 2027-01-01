@@ -29,6 +29,16 @@ from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
 
+_CHUNKS_IN_A_CALL = 20
+"""Chunks of a line that one call types, so that the call fits in the 128 KiB that Linux allows for
+an argument."""
+
+_CAPTURE_POLLS = 30
+"""Tenths of a second that screen has to write what a window shows."""
+
+_NO_SHELL = "__DIAVLOS_NO_SHELL__"
+"""What the host prints if the shell of the session has ended."""
+
 
 class ScreenSessionData(SessionResourceData, total=True):
     """Registry data for a screen session."""
@@ -250,19 +260,20 @@ class ScreenSession(SpooledSession):
         count = self._capture_lines(lines)
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
-        capture_file = f"{screen_dir}/hardcopy"
-        hardcopy = screen_command(
-            screen_dir,
-            self.session_name,
-            "-p",
-            "0",
-            "-X",
-            "hardcopy",
-            "-h",
-            capture_file,
-            executable=runtime.executable,
+        # A name of its own, so that no other capture reads or removes the file.
+        capture_file = f"{screen_dir}/hardcopy-{secrets.token_hex(4)}"
+        hardcopy = runtime.window_command(
+            screen_dir, self.session_name, ("hardcopy", "-h", capture_file)
         )
-        command = f"{hardcopy} && sleep 0.1 && tail -n {count} -- {shlex.quote(capture_file)}"
+        quoted = shlex.quote(capture_file)
+        # screen writes the file after the command has returned, or never if the window is gone.
+        command = (
+            f"{hardcopy} && {{ screen_polls=0; "
+            f'until [ -s {quoted} ] || [ "$screen_polls" -ge {_CAPTURE_POLLS} ]; do '
+            "sleep 0.1; screen_polls=$((screen_polls + 1)); done; "
+            f"sleep 0.1; tail -n {count} -- {quoted}; }}; "
+            f'screen_status=$?; rm -f -- {quoted}; exit "$screen_status"'
+        )
         try:
             return await self.transport.run(command)
         except Exception as exc:
@@ -288,10 +299,15 @@ class ScreenSession(SpooledSession):
         r"""Type one line into the screen session's shell and press Enter.
 
         Screen `stuff` expands `$`, `^`, and `\\`, so those characters are escaped. Long lines are
-        split into chunks because screen drops oversized `stuff` payloads silently.
+        split into chunks because screen drops oversized `stuff` payloads silently. screen also
+        reports success for a window that is gone or has no shell, so the shell is checked first.
 
         Args:
             line: The shell line to send.
+
+        Raises:
+            SessionExecutionError: If the shell of the session has ended.
+            TransportError: If screen fails.
         """
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
@@ -300,16 +316,15 @@ class ScreenSession(SpooledSession):
         # with the last one.
         chunks = [escape_stuff(chunk) for chunk in chunk_stuff(line)] or [""]
         chunks[-1] += "\r"
-        for chunk in chunks:
-            await self.transport.run(
-                screen_command(
-                    screen_dir,
-                    self.session_name,
-                    "-p",
-                    "0",
-                    "-X",
-                    "stuff",
-                    chunk,
-                    executable=runtime.executable,
-                )
+        condition = runtime.shell_condition(screen_dir)
+        for start in range(0, len(chunks), _CHUNKS_IN_A_CALL):
+            batch = chunks[start : start + _CHUNKS_IN_A_CALL]
+            typed = runtime.window_command(
+                screen_dir, self.session_name, *(("stuff", chunk) for chunk in batch)
             )
+            output = await self.transport.run(
+                f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"
+            )
+            if output.strip() == _NO_SHELL:
+                msg = "Session ended before it took a line: its shell is gone"
+                raise SessionExecutionError(msg)

@@ -125,9 +125,37 @@ def screen_command(
     )
 
 
+def _shell_file(screen_dir: str) -> str:
+    """Return the quoted path of the file in which the session's shell records itself.
+
+    The file holds the process ID of the shell and the number of its window.
+
+    Args:
+        screen_dir: The private SCREENDIR of the session.
+    """
+    return shlex.quote(f"{screen_dir}/shell")
+
+
+def _read_shell_command(screen_dir: str) -> str:
+    """Render setting `screen_shell` and `screen_window` from the file of `_shell_file`.
+
+    Without the file, the ID is empty and the window is 0.
+
+    Args:
+        screen_dir: The private SCREENDIR of the session.
+    """
+    recorded = _shell_file(screen_dir)
+    return (
+        "screen_shell=; screen_window=0; "
+        f"[ ! -s {recorded} ] || read -r screen_shell screen_window < {recorded}"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ScreenStartCommand(Command):
     """Command to start a detached screen session in a private SCREENDIR.
+
+    The shell first records its process ID and its window.
 
     Attributes:
         screen_dir: The private SCREENDIR.
@@ -156,6 +184,9 @@ class ScreenStartCommand(Command):
             self.session_name,
             "-dm",
             self.shell,
+            "-c",
+            f'echo "$$ ${{WINDOW:-0}}" > {_shell_file(self.screen_dir)}; '
+            f"exec {shlex.quote(self.shell)}",
             executable=self.executable,
         )
         start = with_session_variable(start, self.owner)
@@ -417,7 +448,7 @@ class ScreenRuntime(Runtime):
 
     @classmethod
     async def probe(cls, connection: ScreenConnection, locator: str) -> RuntimeStatus:
-        """Inspect screen through a bounded positive-sentinel command.
+        """Inspect screen and the shell of the session through a bounded positive-sentinel command.
 
         The check runs inside the session's private SCREENDIR, so it cannot match another
         session's socket.
@@ -427,12 +458,86 @@ class ScreenRuntime(Runtime):
             locator: The name of the screen session.
 
         Returns:
-            `RuntimeStatus.PRESENT` if the screen session exists; `RuntimeStatus.ABSENT` otherwise.
+            `RuntimeStatus.PRESENT` if the screen session exists and its shell hasn't ended;
+            `RuntimeStatus.ABSENT` otherwise.
+
+        Raises:
+            SessionSetupError: If the inspection result can't be interpreted.
+        """
+        condition = cls.shell_condition(connection.screen_dir)
+        return await cls._inspect(connection, locator, condition)
+
+    @classmethod
+    async def needs_kill(cls, connection: ScreenConnection, locator: str) -> bool:
+        """Return whether the screen session exists, which can outlive the shell.
+
+        Args:
+            connection: The transport and session identity.
+            locator: The name of the screen session.
+
+        Raises:
+            SessionSetupError: If the inspection result can't be interpreted.
+        """
+        return await cls._inspect(connection, locator) is RuntimeStatus.PRESENT
+
+    @classmethod
+    def shell_condition(cls, screen_dir: str) -> str:
+        """Render a condition that holds unless the shell of the session has ended.
+
+        Only a child of the screen process counts, because another process can have its ID by now.
+        Without a recorded shell, or without `pgrep` on the host, the condition holds.
+
+        Args:
+            screen_dir: The private SCREENDIR of the session.
+
+        Returns:
+            The shell condition. It exits the shell with an error if the lookup fails.
+        """
+        return (
+            f"{{ {_read_shell_command(screen_dir)}; "
+            '[ -z "$screen_shell" ] || '
+            f"! command -v {shlex.quote(cls.pgrep_executable)} >/dev/null || {{ "
+            f"screen_shells=$( {cls._windows_command(screen_dir)} ) || exit $?; "
+            'case "\n$screen_shells\n" in *"\n$screen_shell\n"*) ;; *) false;; esac; }; }'
+        )
+
+    @classmethod
+    def window_command(cls, screen_dir: str, session_name: str, *commands: Sequence[str]) -> str:
+        """Render screen commands for the window of the session's shell.
+
+        Args:
+            screen_dir: The private SCREENDIR of the session.
+            session_name: The screen session name.
+            *commands: The commands, such as `("stuff", "text")`.
+
+        Returns:
+            The shell command, which stops at the first command that fails.
+        """
+        session = screen_command(screen_dir, session_name, executable=cls.executable)
+        calls = [f'{session} -p "$screen_window" -X {shlex.join(command)}' for command in commands]
+        return f"{_read_shell_command(screen_dir)}; {' && '.join(calls)}"
+
+    @classmethod
+    async def _inspect(
+        cls, connection: ScreenConnection, locator: str, condition: str | None = None
+    ) -> RuntimeStatus:
+        """Look for the screen session, if a condition holds.
+
+        Args:
+            connection: The transport and session identity.
+            locator: The name of the screen session.
+            condition: A shell condition, or `None`.
+
+        Returns:
+            `RuntimeStatus.PRESENT` if the condition holds and the screen session exists;
+            `RuntimeStatus.ABSENT` otherwise.
 
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
         """
         command = cls._probe_command(connection, locator)
+        if condition is not None:
+            command = f"if {condition}; then {command}; else printf {cls._absent_sentinel}; fi"
         status = (await connection.transport.run(command)).strip()
         if status == cls._present_sentinel:
             return RuntimeStatus.PRESENT
@@ -443,7 +548,7 @@ class ScreenRuntime(Runtime):
 
     @classmethod
     def _probe_command(cls, connection: ScreenConnection, locator: str) -> str:
-        """Render the command of `probe`, which prints a sentinel.
+        """Render the command that looks for the screen session, and prints a sentinel.
 
         Args:
             connection: The session identity.
@@ -508,7 +613,8 @@ class ScreenRuntime(Runtime):
         """
         connection = await cls.connect(data, transport)
         locator = cls.recorded_locator(data)
-        if await cls.probe(connection, locator) is RuntimeStatus.ABSENT:
+        # Not `probe`: other windows can outlive the shell.
+        if not await cls.needs_kill(connection, locator):
             return []
         # Checked first, because the shells can't be found once screen is gone.
         available = f"command -v {shlex.quote(cls.pgrep_executable)} >/dev/null"
@@ -535,15 +641,16 @@ class ScreenRuntime(Runtime):
         bounded = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
         return (
             f"screen_pid=; for screen_socket in {shlex.quote(screen_dir)}/*; do "
-            '[ -e "$screen_socket" ] || continue; '
-            "screen_socket=${screen_socket##*/}; screen_pid=${screen_socket%%.*}; break; done; "
+            "screen_socket=${screen_socket##*/}; "
+            'case "$screen_socket" in [0-9]*.*) screen_pid=${screen_socket%%.*}; break;; esac; '
+            "done; "
             '[ -n "$screen_pid" ] || exit 0; '
             f'{bounded} {shlex.quote(cls.pgrep_executable)} -P "$screen_pid" || [ "$?" -eq 1 ]'
         )
 
     @classmethod
     def _wait_present_command(cls, connection: ScreenConnection, locator: str, polls: int) -> str:
-        """Render a command that waits until the screen session answers, or the time runs out.
+        """Render a command that waits until the session answers and its shell runs, or time is up.
 
         Args:
             connection: The session identity.
@@ -551,11 +658,13 @@ class ScreenRuntime(Runtime):
             polls: The number of waits of `_start_poll_seconds`.
 
         Returns:
-            The shell command, which prints the last sentinel of `_probe_command`.
+            The shell command, which prints the last sentinel of `_probe_command`, or the one for an
+            absent session while the shell hasn't recorded itself.
         """
         return (
-            "screen_polls=0; while :; do "
-            f"screen_state=$( {cls._probe_command(connection, locator)} ) || exit $?; "
+            f"screen_polls=0; while :; do screen_state={cls._absent_sentinel}; "
+            f"if [ -s {_shell_file(connection.screen_dir)} ]; then "
+            f"screen_state=$( {cls._probe_command(connection, locator)} ) || exit $?; fi; "
             f'if [ "$screen_state" = {cls._present_sentinel} ] || '
             f'[ "$screen_polls" -ge {polls} ]; then break; fi; '
             f"sleep {cls._start_poll_seconds}; screen_polls=$((screen_polls + 1)); done; "
@@ -658,6 +767,8 @@ class ScreenRuntime(Runtime):
             The shell command.
         """
         directory = shlex.quote(connection.screen_dir)
+        # A session that appeared late can record its shell after the files were listed.
+        recorded = _shell_file(connection.screen_dir)
         return owned_root_command(
             session_root_path(connection.owner),
             f"if [ -d {directory} ]; then "
@@ -665,7 +776,7 @@ class ScreenRuntime(Runtime):
             f"{cls._quit_command(connection, locator)}; "
             "printf '%s\\n' \"$screen_files\" | while IFS= read -r screen_file; do "
             '[ -z "$screen_file" ] || rm -f -- "$screen_file"; done; '
-            f"rmdir -- {directory}; fi",
+            f"rm -f -- {recorded}; rmdir -- {directory}; fi",
         )
 
     @classmethod

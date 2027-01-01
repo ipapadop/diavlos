@@ -293,7 +293,7 @@ async def _join(
     factory: SessionFactory,
     host: str | None,
 ) -> _Found:
-    """Join what was found for one handle, and probe a runtime that only its root shows.
+    """Join what was found for one handle, and probe its runtime.
 
     Args:
         handle_id: The handle.
@@ -328,7 +328,8 @@ async def _join(
     data = (data or {}) | {"handle_id": handle_id, "host": host, SESSION_ROOT_FIELD: released}
     status = session.status
     problem = session.problem
-    if status is None and problem is None:
+    # A tmux session can outlive the shell of Diavlos. A container that exists is present.
+    if problem is None and session.session_type != SessionType.DOCKER:
         record = {"type": session.session_type, "data": data}
         try:
             status = await factory.runtime_status(record, transport)

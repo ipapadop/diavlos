@@ -19,7 +19,6 @@ from diavlos.registry import SessionRecordState, SessionRegistry
 from diavlos.runtime.docker import DockerRuntime
 from diavlos.runtime.dtach import DtachRuntime
 from diavlos.runtime.process_sessions import ProcessSessions, Terminal
-from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import TmuxSession
 from diavlos.session_type import SessionType
@@ -113,7 +112,7 @@ async def test_missing_pkill_is_refused(
 ) -> None:
     """A host without pkill is refused before anything is stopped."""
     monkeypatch.setattr(TmuxRuntime, "pkill_executable", "/nonexistent/pkill")
-    monkeypatch.setattr(TmuxRuntime, "probe", AsyncMock(return_value=RuntimeStatus.PRESENT))
+    monkeypatch.setattr(TmuxRuntime, "needs_kill", AsyncMock(return_value=True))
     data = {"handle_id": "h", "session_name": "diavlos-h"}
 
     with pytest.raises(TransportError, match="kill_children=False"):
