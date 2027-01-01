@@ -269,12 +269,6 @@ class TmuxSession(SpooledSession):
             )
         )
 
-    async def _is_alive(self) -> bool:
-        """Return whether the original pane, whose shell takes the lines, is still open."""
-        runtime = cast("type[TmuxRuntime]", self.runtime_class)
-        connection = await runtime.connect(self.runtime_data(), self.transport)
-        return await runtime.has_pane(connection, self.session_name)
-
     async def _send_interrupt(self) -> None:
         """Press Ctrl+C in the tmux session's shell."""
         await self.transport.run(self._tmux_command("send-keys", "C-c", pane=True))

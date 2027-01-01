@@ -21,6 +21,7 @@ so check stderr to tell the two apart:
 | 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
+| 1 | `diavlos-cli: Session ended before it took ...` | The session ended first, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |
 | 1 | `diavlos-cli: Could not get the result of the command, which may still run ...` | The host was unreachable for a minute, until the timeout, or when the command started | [Get the result](#get-the-result-after-a-lost-connection). Do not run the command again first |
 | 1 | `diavlos-cli: No session has the handle ...` | The handle is wrong, or the session was ended | Run `diavlos-cli list --json` |
 | 1 | `diavlos-cli: Can't read the record: ...` | The session is `unusable`, and nothing was done | See [Find your sessions again](#find-your-sessions-again) |

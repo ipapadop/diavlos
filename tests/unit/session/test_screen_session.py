@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -13,9 +14,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from diavlos import Diavlos, LocalTransport, ScreenSession, SessionFactory, SessionSetupError
+from diavlos import (
+    Diavlos,
+    LocalTransport,
+    ScreenSession,
+    SessionFactory,
+    SessionSetupError,
+    SessionStatus,
+)
 from diavlos.command import Command
-from diavlos.exceptions import SessionCleanupError, TransportError
+from diavlos.exceptions import SessionCleanupError, SessionExecutionError, TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.runtime.screen import (
     ScreenConnection,
@@ -91,16 +99,21 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
     mock_transport: MagicMock, screen_session: ScreenSession
 ) -> None:
     """run_cmd targets the private SCREENDIR and escapes/splits the payload."""
+    mock_transport.run.return_value = ""
     long_command = "echo " + ("$HOME^" * 60)  # > 200 chars once escaped
     result = await screen_session.run_cmd(long_command)
 
     assert result == "Command sent to screen session: test-session"
-    calls = [call.args[0] for call in mock_transport.run.call_args_list]
+    [command] = [call.args[0] for call in mock_transport.run.call_args_list]
+    calls = command[command.index("SCREENDIR=") :].removesuffix(
+        "; else printf __DIAVLOS_NO_SHELL__; fi"
+    )
+    calls = calls.split(" && ")
     # One screen call for each chunk: `-X` takes everything after it as one command, so two `stuff`
     # payloads in one call type nothing while screen still exits 0.
     assert len(calls) >= 2
     for command in calls:
-        assert "SCREENDIR=" in command
+        assert command.startswith("SCREENDIR=")
         assert "/tmp/diavlos-session-test-handle/screen" in command
         assert "-S 'test-session'" in command or "-S test-session" in command
         assert command.count("-X") == 1
@@ -267,6 +280,114 @@ async def test_quit_of_a_stopped_session(
 
     assert not _screen_runs(name)
     assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@needs_screen
+async def test_session_lives_as_long_as_its_shell(
+    tmp_path: Path, short_session_root_parent: Path
+) -> None:
+    """Only a recorded shell that screen no longer runs shows that the session has ended."""
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    try:
+        [recorded] = short_session_root_parent.glob("*/screen/shell")
+        assert (await session.exec_cmd("echo $$ $WINDOW", timeout=30)).stdout == (
+            recorded.read_text()
+        )
+
+        recorded.unlink()
+        assert await diavlos.session_status(session.handle_id) is SessionStatus.ACTIVE
+        assert (await session.exec_cmd("echo hi", timeout=30)).stdout == "hi\n"
+
+        # A process that runs, but isn't a child of screen.
+        recorded.write_text(f"{os.getpid()} 0\n")
+        assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+        with pytest.raises(SessionExecutionError, match="Session ended before it took"):
+            await session.run_cmd("true")
+        assert _screen_runs(name)
+    finally:
+        await diavlos.terminate_session(session.handle_id)
+
+    assert not _screen_runs(name)
+    assert list(short_session_root_parent.iterdir()) == []
+
+
+@needs_screen
+@pytest.mark.usefixtures("short_session_root_parent")
+async def test_session_without_pgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without pgrep, nothing shows that the shell has ended, so the session still works."""
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(ScreenRuntime, "pgrep_executable", "/nonexistent/pgrep")
+            assert (await session.exec_cmd("echo ok", timeout=30)).stdout == "ok\n"
+            assert await diavlos.session_status(session.handle_id) is SessionStatus.ACTIVE
+    finally:
+        await session.terminate()
+
+
+@needs_screen
+@pytest.mark.usefixtures("short_session_root_parent")
+async def test_capture_of_a_closed_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier capture is never returned for a window that is gone."""
+    config = tmp_path / "screenrc"
+    config.write_text("screen -t mine sleep 600\n")
+    monkeypatch.setenv("SCREENRC", str(config))
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    try:
+        await session.capture_output()
+        await session.run_cmd("exit")
+
+        async def ended() -> bool:
+            return await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+
+        await wait_until(ended, description="the end of the shell")
+        with pytest.raises(SessionExecutionError, match="Could not capture"):
+            await session.capture_output()
+    finally:
+        await diavlos.terminate_session(session.handle_id)
+
+
+@needs_screen
+async def test_capture_waits_for_a_slow_screen(
+    tmp_path: Path, short_session_root_parent: Path
+) -> None:
+    """`screen -X` returns before screen acts, and captures at the same time share no file."""
+    diavlos = Diavlos(LocalTransport(), SessionFactory())
+    name = f"diavlos-{uuid.uuid4().hex[:8]}"
+    session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
+    found = subprocess.check_output(["pgrep", "-f", f"SCREEN -S {name} "], text=True)
+    server = int(found.split()[0])
+    try:
+        await session.exec_cmd("echo shown > /dev/tty", timeout=30)
+        os.kill(server, signal.SIGSTOP)
+        captures = asyncio.gather(*(session.capture_output() for _ in range(5)))
+        await asyncio.sleep(0.5)
+        os.kill(server, signal.SIGCONT)
+
+        assert all("shown" in output for output in await captures)
+        assert list(short_session_root_parent.glob("*/screen/hardcopy*")) == []
+    finally:
+        os.kill(server, signal.SIGCONT)
+        await session.terminate()
+
+
+async def test_long_line_fits_in_the_arguments_of_a_process(
+    mock_transport: MagicMock, screen_session: ScreenSession
+) -> None:
+    """Linux allows 128 KiB for one argument, and quotes grow with each level of quoting."""
+    mock_transport.run.return_value = ""
+
+    await screen_session.run_cmd("'" * 110_000)
+
+    commands = [call.args[0] for call in mock_transport.run.call_args_list]
+    assert max(len(shlex.quote(command)) for command in commands) < 128 * 1024
+    assert sum(command.count("-X stuff") for command in commands) == 550
 
 
 @pytest.mark.skipif(shutil.which("timeout") is None, reason="timeout missing")

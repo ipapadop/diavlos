@@ -983,7 +983,12 @@ async def test_probe_other_name() -> None:
     assert transport.run.call_args.args[0] == timeout_fallback("timeout") + (
         "if diavlos_tmux_session=$(timeout 5 tmux display-message -p -t '=$0:' "
         "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null); "
-        "then if [ \"${diavlos_tmux_session#* }\" = '$0 h' ]; "
+        "then if [ \"${diavlos_tmux_session#* }\" = '$0 h' ] && "
+        '{ diavlos_tmux_pane=$(timeout 5 tmux show-options -qv -t "${diavlos_tmux_session%% *}" '
+        '@diavlos-pane 2>/dev/null) && { [ -z "$diavlos_tmux_pane" ] || { '
+        "tmux_panes=$(timeout 5 tmux list-panes -a -F '#{pane_id} #{pane_dead}' 2>/dev/null) && "
+        'printf \'%s\\n\' "$tmux_panes" | grep -qx -e "$diavlos_tmux_pane 0"; }; } || '
+        '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; false; }; }; '
         "then printf '__DIAVLOS_TMUX_PRESENT__\\n'; "
         "else printf '__DIAVLOS_TMUX_ABSENT__\\n'; fi; "
         'else tmux_status=$?; if [ "$tmux_status" -eq 1 ]; '

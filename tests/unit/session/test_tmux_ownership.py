@@ -79,6 +79,10 @@ for argv in commands:
         if "-P" in args:
             print(sessions[name]["pane"])
         continue
+    if verb == "list-panes" and "-a" in args:
+        for session in sessions.values():
+            print(session["pane"], "0")
+        continue
     name = by_target(target)
     if name is None:
         fail("can't find session: " + target)
@@ -96,6 +100,8 @@ for argv in commands:
             .replace("#{session_name}", name)
             .replace("#{@diavlos-handle}", session["tag"])
         )
+    elif verb == "show-options":
+        print(session["pane_tag"])
     elif verb == "list-panes" and "pane_id" in args[-1]:
         print(session["pane_tag"], session["pane"], "0")
     else:
