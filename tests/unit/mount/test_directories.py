@@ -4,13 +4,20 @@
 import asyncio
 import stat
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from diavlos.exceptions import MountCleanupError, MountSetupError, TransportError
+from diavlos.mount import MountSpec, SSHFSConfig
 from diavlos.mount.directories import DirectoryState, MountDirectories
+from diavlos.mount.manager import MountManager
+from diavlos.mount.provider import MountHealth, MountProvider
+from diavlos.registry import SessionRegistry
 from diavlos.session_root import session_root_path
+from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport
+from tests.unit.fakes import tmux_data
 
 ROOT = session_root_path("handle")
 
@@ -31,7 +38,10 @@ async def test_state_of_each_path_kind(directories: MountDirectories, tmp_path: 
     assert await directories.state(str(tmp_path / "empty")) is DirectoryState.EMPTY
     assert await directories.state(str(tmp_path / "full")) is DirectoryState.NONEMPTY
     assert await directories.state(str(tmp_path / "file")) is DirectoryState.NOT_DIRECTORY
-    assert await directories.state(str(tmp_path / "link")) is DirectoryState.SYMLINK
+    (tmp_path / "dangling").symlink_to(tmp_path / "absent")
+    for end in ("", "/", "/.", "//"):
+        assert await directories.state(f"{tmp_path}/link{end}") is DirectoryState.SYMLINK
+        assert await directories.state(f"{tmp_path}/dangling{end}") is DirectoryState.SYMLINK
 
 
 async def test_create_makes_one_private_directory(
@@ -83,3 +93,23 @@ async def test_inspection_is_limited(directories: MountDirectories, monkeypatch)
     async with asyncio.timeout(10):
         with pytest.raises(TransportError):
             await directories.state("/target")
+
+
+async def test_rollback_keeps_a_directory_of_someone_else(tmp_path: Path) -> None:
+    """A target that appears after it was seen absent is not one that Diavlos made."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    registry = SessionRegistry()
+    registry.set_session("handle", tmux_data("handle", mounts=[]), SessionType.TMUX)
+    provider = AsyncMock(spec=MountProvider)
+    provider.health.return_value = MountHealth.ABSENT
+    provider.mount.side_effect = lambda _mount: second.mkdir()
+    manager = MountManager(LocalTransport(), registry, "handle", provider=provider)
+
+    with pytest.raises(MountSetupError, match="second"):
+        await manager.add(
+            [MountSpec("/a", str(first)), MountSpec("/b", str(second))], SSHFSConfig("me@here")
+        )
+
+    assert not first.exists()
+    assert second.is_dir()
+    assert manager.items == []

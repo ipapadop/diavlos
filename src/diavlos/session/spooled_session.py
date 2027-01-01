@@ -31,10 +31,23 @@ _JOB_WORKERS = 8
 """Jobs that an interrupt inspects or cancels at once."""
 
 
+async def _is_pending(job: Job) -> bool:
+    """Return whether a job has not started. One that was removed meanwhile, or is broken, has."""
+    try:
+        return await job.status() is JobStatus.PENDING
+    except SessionExecutionError:
+        return False
+
+
 async def _cancel_pending(job: Job) -> None:
-    """Cancel a job that has still not started."""
-    if await job.status() is JobStatus.PENDING:
-        await job.cancel()
+    """Cancel a job that has still not started, unless it is removed meanwhile."""
+    if await _is_pending(job):
+        try:
+            await job.cancel()
+        except SessionExecutionError:
+            # Anything else than a removed job is an error.
+            if await _is_pending(job):
+                raise
 
 
 async def find_job_sessions(
@@ -251,10 +264,8 @@ class SpooledSession(Session):
         async with self._while_active(timeout):
             unreported = await unreported_commands(self.transport, self.session_root)
             jobs = await self.list_jobs()
-            statuses = await map_bounded(_JOB_WORKERS, Job.status, jobs)
-        pending = [
-            job for job, status in zip(jobs, statuses, strict=True) if status is JobStatus.PENDING
-        ]
+            waiting = await map_bounded(_JOB_WORKERS, _is_pending, jobs)
+        pending = [job for job, waits in zip(jobs, waiting, strict=True) if waits]
         await self._send_interrupt()
         try:
             # The shell takes its lines in order, and this one only once it is free. What has not

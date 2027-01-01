@@ -25,14 +25,19 @@ from diavlos import (
 from diavlos.command import Command
 from diavlos.exceptions import SessionCleanupError, SessionExecutionError, TransportError
 from diavlos.registry import SessionRegistry
+from diavlos.registry.schema import MAX_HANDLE_ID_LENGTH
 from diavlos.runtime.screen import (
+    STUFF_CHUNK,
     ScreenConnection,
     ScreenRuntime,
     ScreenStartCommand,
-    chunk_stuff,
     escape_stuff,
     screen_command,
+    stuff_chunks,
 )
+from diavlos.session.job_files import JobPaths, launch_line
+from diavlos.session.spool import SpoolPaths, _wrapper_line
+from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
 from diavlos.transport import Transport
 from tests.unit.fakes import registry_mock
@@ -86,13 +91,28 @@ def test_escape_stuff_escapes_screen_special_chars() -> None:
 
 def test_chunk_stuff_splits_long_lines() -> None:
     """Long stuff payloads are split so screen does not drop them silently."""
-    # Regression for issue #21: ~3000 chars were dropped silently; ~600 worked.
-    line = "a" * 650
-    chunks = chunk_stuff(line, size=200)
+    # Regression for issue #21: screen has a buffer of 768 bytes.
+    line = "aé$^\\" * 130
+    chunks = stuff_chunks(line, size=200)
 
-    assert "".join(chunks) == line
-    assert len(chunks) == 4
-    assert all(len(chunk) <= 200 for chunk in chunks)
+    assert "".join(chunks) == escape_stuff(line)
+    assert all(len(chunk.encode()) <= 200 for chunk in chunks)
+    # No chunk ends in the middle of an escape sequence.
+    assert all((len(chunk) - len(chunk.rstrip("\\"))) % 2 == 0 for chunk in chunks)
+    assert stuff_chunks("") == [""]
+
+
+def test_lines_of_diavlos_fit_in_one_chunk() -> None:
+    """Chunks of two lines can mix, also those of two processes, which share no lock."""
+    handle = "h" * MAX_HANDLE_ID_LENGTH
+    root = session_root_path(handle)
+    token = uuid.uuid4().hex
+    lines = [
+        _wrapper_line(SpoolPaths(root / "exec" / token, root)),
+        launch_line(JobPaths(root / "jobs" / token, root)),
+    ]
+
+    assert [len(stuff_chunks(f"{line}\r", STUFF_CHUNK)) for line in lines] == [1, 1]
 
 
 async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
@@ -100,7 +120,7 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
 ) -> None:
     """run_cmd targets the private SCREENDIR and escapes/splits the payload."""
     mock_transport.run.return_value = ""
-    long_command = "echo " + ("$HOME^" * 60)  # > 200 chars once escaped
+    long_command = "echo " + ("$HOME^" * 200)  # more than one chunk
     result = await screen_session.run_cmd(long_command)
 
     assert result == "Command sent to screen session: test-session"
@@ -387,7 +407,7 @@ async def test_long_line_fits_in_the_arguments_of_a_process(
 
     commands = [call.args[0] for call in mock_transport.run.call_args_list]
     assert max(len(shlex.quote(command)) for command in commands) < 128 * 1024
-    assert sum(command.count("-X stuff") for command in commands) == 550
+    assert sum(command.count("-X stuff") for command in commands) == 153
 
 
 @pytest.mark.skipif(shutil.which("timeout") is None, reason="timeout missing")

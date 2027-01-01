@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real GNU Screen sessions."""
 
+import asyncio
 import contextlib
 import shlex
 import uuid
@@ -176,3 +177,49 @@ async def test_recovery_from_the_record(
 
     assert stored.list_sessions(include_incomplete=True) == []
     assert not Path(session_root_path(session.handle_id)).exists()
+
+
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_lines_sent_at_once_stay_whole(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+) -> None:
+    """Screen types a long line in several parts, which must not mix with those of another line."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    diavlos = _diavlos(transport, isolated_registry)
+    session = await _create(request, diavlos, str(tmp_path))
+    # Another object for the same session shares no lock, as another process.
+    other = await diavlos.get_session(session.handle_id)
+    assert other is not None
+
+    results = await asyncio.gather(
+        *([session, other][n % 2].exec_cmd(f"echo {n}", timeout=60) for n in range(12))
+    )
+    assert [result.stdout for result in results] == [f"{n}\n" for n in range(12)]
+
+    texts = [letter * 1500 for letter in "abcd"]
+    await asyncio.gather(*(session.run_cmd(f"echo {text} > {text[0]}") for text in texts))
+    assert (await session.exec_cmd("cat a b c d", timeout=60)).stdout.split() == texts
+
+
+@pytest.mark.local
+async def test_capture_ends_with_the_output(
+    request: pytest.FixtureRequest,
+    local_screen_transport: Transport,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+) -> None:
+    """The window is higher than its output, and the empty rows must not count as lines."""
+    session = await _create(
+        request, _diavlos(local_screen_transport, isolated_registry), str(tmp_path)
+    )
+    await session.exec_cmd("printf 'first\\n\\nlast\\n' > /dev/tty", timeout=20)
+
+    # The prompt after the output takes more than one row if the path is long.
+    captured = (await session.capture_output(lines=6)).splitlines()
+
+    assert captured[-1]
+    start = captured.index("first")
+    assert captured[start : start + 3] == ["first", "", "last"]

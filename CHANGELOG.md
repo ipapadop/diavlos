@@ -121,6 +121,25 @@ All notable changes to this project are documented in this file. The format is b
 - A tmux session whose name has letters outside ASCII no longer counts as `vanished` on a host without
   a UTF-8 locale. Before, `reconcile()` then deleted its record and its files, and tmux kept it.
 - A screen session with an apostrophe in its name can be ended.
+- Commands that are sent at the same time to one screen session no longer mix, which could run a
+  broken line or lose a result. Long `run_cmd()` texts from different processes still can. See
+  [screen](docs/sessions.md#screen).
+- `capture_output()` in a screen session returns the last lines of the output. Before, `lines` counted
+  the empty rows below it, so the result could be empty.
+- A tmux session takes commands while an attached user scrolls back in it. Before, the copy mode of
+  tmux swallowed them, and `exec_cmd()` waited in vain. A command ends the copy mode.
+- `exec_cmd()` in a Docker session waits for a command that closes or redirects its own output.
+  Before, it failed as soon as the output ended.
+- The `SessionExecutionError` of `run_cmd()` in a Docker session has the `exit_code`.
+- On a host with the `timeout` of BusyBox, such as Alpine, the end of a dtach session kills a process
+  that ignores `SIGTERM`, and a tmux server that hangs is reported as such.
+- A mount target that is a symbolic link is refused also if it is given with a `/` at its end.
+- A mount that fails no longer removes an empty target directory that someone else made in the meantime.
+- If the registry cannot save a new forward, its tunnels are closed. Before, they stayed open without
+  a record.
+- `diavlos-cli` works with a closed standard output or error, prints characters that the locale does
+  not have as escapes, and reports a registry path with an unknown home directory as an error instead
+  of a traceback. It also exits with 141 if a command fails after the reader of its output is gone.
 - Ending the processes of a session and cancelling a job work on a host that does not let the user
   read `/proc/uptime`, as Android is expected to do. Before, both failed if such processes ran.
 - One record that this version of Diavlos cannot read no longer blocks every session in the file.

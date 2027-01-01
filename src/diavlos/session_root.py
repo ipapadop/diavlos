@@ -37,13 +37,13 @@ SESSION_ROOT_FIELD = "session_root"
 """Record field holding the root's ownership state."""
 
 SPOOL_DIRECTORY = "exec"
-"""Subdirectory holding the `exec_cmd()` spool of a tmux or dtach session."""
+"""Subdirectory holding the `exec_cmd()` spool of a tmux, screen, or dtach session."""
 
 STAGING_DIRECTORY = "docker"
 """Subdirectory holding the copy staging of a Docker session."""
 
 JOBS_DIRECTORY = "jobs"
-"""Subdirectory holding the jobs of a tmux or dtach session."""
+"""Subdirectory holding the jobs of a tmux, screen, or dtach session."""
 
 DTACH_DIRECTORY = "dtach"
 """Subdirectory holding the socket, FIFO, and log of a dtach session."""

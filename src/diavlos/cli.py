@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import logging
 import os
@@ -123,8 +124,15 @@ class RegistryFile:
 
         Args:
             path: The JSON file.
+
+        Raises:
+            ValueError: If the path starts with a home directory that isn't known.
         """
-        self.path = path.expanduser().resolve()
+        try:
+            self.path = path.expanduser().resolve()
+        except RuntimeError as exc:
+            msg = f"Can't find the home directory for {path}; name the file with --registry"
+            raise ValueError(msg) from exc
 
     def read(self) -> SessionRegistry:
         """Load the registry for a command that changes nothing.
@@ -442,12 +450,13 @@ def session_name(record: dict[str, Any]) -> str | None:
         record: The record of the session.
 
     Returns:
-        The name; `None` for a dtach session, which has none.
+        The name; `None` for a dtach session, which has none, and for a container whose record
+        lacks it.
     """
     data = record["data"]
     if record["type"] != SessionType.DOCKER:
         return data.get("session_name")
-    return data["runtime"]["name"]
+    return data["runtime"].get("name")
 
 
 def holds_text(value: object, text: str) -> bool:
@@ -1932,6 +1941,8 @@ async def terminate_unrecorded(file: RegistryFile, args: argparse.Namespace) -> 
             retry = shlex.join(["--unrecorded", *search_options(args), args.handle])
             report_error(exc, retry=retry)
             return FAILURE
+        # The output can outlive a lost registry, because it is in files of its own.
+        await asyncio.to_thread(file.remove_output, args.handle)
     if session.session_root is None:
         print(
             f"The session ended, but its directory diavlos-session-{args.handle} was not found. "
@@ -2663,10 +2674,51 @@ def discard_closed_output() -> bool:
     poll.register(output, select.POLLOUT)  # Asked for nothing, macOS doesn't report a closed end.
     if not any(events & ~select.POLLOUT for _, events in poll.poll(0)):
         return False
-    discard = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(discard, output)
-    os.close(discard)
+    discard_output()
     return True
+
+
+def discard_output() -> None:
+    """Send the rest of the standard output nowhere."""
+    discard = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(discard, sys.stdout.fileno())
+    os.close(discard)
+
+
+def prepare_output() -> None:
+    """Make the standard streams accept everything that a command prints.
+
+    Otherwise, a command could take effect and then fail, only because its output can't be printed.
+    """
+    # Python has no stream for a file descriptor that the caller closed.
+    if sys.stdout is None:
+        sys.stdout = Path(os.devnull).open("w", encoding="utf-8")  # noqa: SIM115 - open to the end
+    if sys.stderr is None:
+        sys.stderr = Path(os.devnull).open("w", encoding="utf-8")  # noqa: SIM115 - open to the end
+    # The encoding of the locale can lack a character. Python already escapes those on stderr.
+    output: object = sys.stdout
+    if isinstance(output, io.TextIOWrapper) and output.errors == "strict":
+        output.reconfigure(errors="backslashreplace")
+
+
+def finish_output(status: int) -> int:
+    """Print what is left of the output of a command that failed.
+
+    Left to the exit, a closed pipe or a full disk would change the exit status.
+
+    Args:
+        status: The exit status of the command.
+
+    Returns:
+        The exit status; that of a closed pipe if the reader is gone.
+    """
+    try:
+        sys.stdout.flush()
+    except OSError as exc:
+        if isinstance(exc, BrokenPipeError) and discard_closed_output():
+            return BROKEN_PIPE
+        discard_output()
+    return status
 
 
 def check_exec_input() -> None:
@@ -2727,6 +2779,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         The exit status.
     """
+    prepare_output()
     args = build_parser().parse_args(argv)
     configure_logging(args.verbose)
     try:
@@ -2742,9 +2795,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if isinstance(exc, BrokenPipeError) and discard_closed_output():
             return BROKEN_PIPE
         report_error(exc)
-        return FAILURE
+        # After the error, which starts a line of its own also if both go to one file.
+        return finish_output(FAILURE)
     except KeyboardInterrupt:
-        return INTERRUPTED
+        return finish_output(INTERRUPTED)
     return status
 
 

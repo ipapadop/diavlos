@@ -36,12 +36,12 @@ go before `COMMAND`:
 | `inspect` | `HANDLE` | | Prints the status and the record of a session as JSON |
 | `attach` | `HANDLE` | | Attaches the terminal to a session |
 | `capture` | `HANDLE` | `--lines N` | Prints the recent output of the terminal, without attaching. A dtach session needs `--keep-log` at creation, or `create auto --need capture`. See [Reading session output](sessions.md#reading-session-output) |
-| `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE` | Runs a command, prints its output when it ends, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
+| `exec` | `HANDLE COMMAND...` | `--timeout SECONDS`, `--cwd DIR`, `--env NAME=VALUE`, [`--max-lines N`](#long-output) | Runs a command, prints its output when it ends, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
 | `interrupt` | `HANDLE` | `--timeout SECONDS` | Stops the command that keeps a tmux or dtach session busy. Jobs go on. See [Stop a command](#stop-a-command). `--timeout` is 10 by default. See [Time limits](#time-limits) |
 | `start` | `HANDLE COMMAND...` | `--cwd DIR`, `--env NAME=VALUE` | Starts a command in the background, and prints the ID of its [job](#jobs) |
 | `jobs` | `HANDLE` | `--json` | Lists the jobs of a session with their status, and escapes control characters in their commands. `--json` prints JSON |
-| `logs` | `HANDLE JOB` | `-f`, `--follow` | Prints what a job wrote. `--follow` goes on until the job ends |
-| `wait` | `HANDLE JOB` | `--timeout SECONDS` | Waits for a job, prints its output, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
+| `logs` | `HANDLE JOB` | `-f`, `--follow`, [`--max-lines N`](#long-output) | Prints what a job wrote. `--follow` goes on until the job ends |
+| `wait` | `HANDLE JOB` | `--timeout SECONDS`, [`--max-lines N`](#long-output) | Waits for a job, prints its output, and exits with its status. See [Time limits](#time-limits) for `--timeout` |
 | `cancel` | `HANDLE JOB` | | Ends a job, or keeps it from starting |
 | `remove-job` | `HANDLE JOB` | | Deletes the output of a job that has ended |
 | `push` | `HANDLE LOCAL REMOTE` | | [Copies](#file-copies) a file or directory from this machine to a session |
@@ -260,9 +260,9 @@ command does nothing.
 `wait` and `logs` do not change the job, so you can run them again. For a cancelled or lost job,
 `wait` fails, and `logs` still prints the output. See [Durable jobs](sessions.md#durable-jobs).
 
-If a tmux or dtach session has ended by itself, `status`, `jobs`, `logs`, `wait`, `cancel`, and
-`remove-job` still work until you release the session with `terminate` or `reconcile`. Before you
-do, see [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
+If a tmux, screen, or dtach session has ended by itself, `status`, `jobs`, `logs`, `wait`, `cancel`,
+and `remove-job` still work until you release the session with `terminate` or `reconcile`. Before
+you do, see [Jobs of a session that ended](sessions.md#jobs-of-a-session-that-ended).
 
 ### File copies
 
@@ -326,8 +326,8 @@ remove the forward.
 
 Not every session can take a forward:
 
-- A tmux or dtach session on this machine already shares its ports. `forward` and `reverse-forward`
-  then open nothing, and print the port or address itself.
+- A tmux, screen, or dtach session on this machine already shares its ports. `forward` and
+  `reverse-forward` then open nothing, and print the port or address itself.
 - A Docker session on this machine cannot open or close a forward while it runs, and takes no
   reverse forwards. Declare its forwards at creation. See [Docker
   sessions](forwards.md#docker-sessions).

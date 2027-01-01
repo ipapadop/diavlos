@@ -17,6 +17,7 @@ from diavlos.exceptions import (
     MountConfigurationError,
     MountRecoveryError,
     MountSetupError,
+    TransportError,
 )
 from diavlos.mount.directories import DirectoryState, MountDirectories
 from diavlos.mount.models import (
@@ -780,7 +781,16 @@ class MountManager:
             self._persist_mounts(mounts)
             processed.append(index)
             if mounts[index].directory_created:
-                await self._create_directory(mounts[index].host_path)
+                try:
+                    await self._create_directory(mounts[index].host_path)
+                except MountSetupError as exc:
+                    cause = exc.__cause__
+                    if isinstance(cause, TransportError) and cause.exit_code is not None:
+                        # The host refused, for example because someone else has made the directory
+                        # since it was seen absent. Then a release must not remove it.
+                        mounts[index] = replace(mounts[index], directory_created=False)
+                        self._persist_mounts(mounts)
+                    raise
             # A mount that a cancellation stopped waiting for could still be made on the
             # destination, after a release has looked for it.
             await settled(self._mount_provider().mount(mounts[index]))

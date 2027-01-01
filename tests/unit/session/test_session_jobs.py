@@ -5,18 +5,18 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from diavlos import JobStatus, SessionRegistry, SessionType, TmuxSession
+from diavlos import CommandResult, Job, JobStatus, SessionRegistry, SessionType, TmuxSession
 from diavlos.exceptions import SessionExecutionError, SessionStateError, TransportError
 from diavlos.runtime.runtime import RuntimeStatus
 from diavlos.session import Session
-from diavlos.transport import LocalTransport
+from diavlos.transport import LocalTransport, Transport
 from diavlos.transport.releasing import release_time_limit
 from tests.processes import end_session
-from tests.unit.fakes import cancelled_during, tmux_data
+from tests.unit.fakes import active_record, cancelled_during, registry_mock, tmux_data
 from tests.waiting import wait_until
 
 
@@ -245,3 +245,33 @@ async def test_custom_backend_without_jobs_raises(session: LocalShellSession) ->
     """A backend that extends `Session` directly needs no change to keep working."""
     with pytest.raises(SessionExecutionError, match="has no jobs"):
         Session._job_host(session)
+
+
+async def test_removed_job_does_not_stop_an_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another process can remove a job after it was listed."""
+    removed = MagicMock(spec=Job)
+    removed.status.side_effect = SessionExecutionError("The files of the job no longer exist")
+    vanishing = MagicMock(spec=Job)
+    vanishing.status.side_effect = [
+        JobStatus.PENDING,
+        JobStatus.PENDING,
+        removed.status.side_effect,
+    ]
+    vanishing.cancel.side_effect = removed.status.side_effect
+    session = TmuxSession(
+        MagicMock(spec=Transport),
+        session_name="s",
+        workspace="/w",
+        handle_id="h",
+        host=None,
+        registry=registry_mock(**{"get_session.return_value": active_record("h")}),
+    )
+    session.transport.run.return_value = ""
+    monkeypatch.setattr(session, "list_jobs", AsyncMock(return_value=[removed, vanishing]))
+    monkeypatch.setattr(
+        session, "exec_cmd", AsyncMock(return_value=CommandResult("true", 0, "", ""))
+    )
+
+    await session.interrupt()
+
+    vanishing.cancel.assert_awaited_once()

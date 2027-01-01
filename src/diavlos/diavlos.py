@@ -343,7 +343,7 @@ class Diavlos:
                 with `cleanup_session()`.
             SessionSetupError: If the runtime can't be inspected; a backend that can't answer is
                 never treated as a vanished runtime.
-            TransportError: If the command that inspects a tmux or dtach runtime fails.
+            TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
             MountConfigurationError: If the recorded mounts or their configuration are malformed.
             MountRecoveryError: If a mount of a rebuilt session can't be verified or restored;
                 release the session with `terminate_session()`.
@@ -384,7 +384,7 @@ class Diavlos:
         Raises:
             SessionHostError: If the session is on another host.
             SessionSetupError: If the runtime can't be inspected.
-            TransportError: If the command that inspects a tmux or dtach runtime fails.
+            TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
         """
         if await self.session_status(handle_id) is not SessionStatus.VANISHED:
             return None
@@ -409,7 +409,7 @@ class Diavlos:
             SessionHostError: If the session is on another host.
             SessionSetupError: If the runtime can't be inspected; a backend that can't answer is
                 never reported as a vanished runtime.
-            TransportError: If the command that inspects a tmux or dtach runtime fails.
+            TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
         """
         try:
             record = self.registry.get_session(handle_id)
@@ -523,8 +523,9 @@ class Diavlos:
 
         Args:
             handle_id: The unique handle identifier for the session.
-            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux
-                or dtach session, as `Session.terminate()` does. If `False`, leaves them running.
+            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux,
+                screen, or dtach session, as `Session.terminate()` does. If `False`, leaves them
+                running.
                 Pass `False` if every retry fails because they can't be killed.
 
         Raises:
@@ -560,8 +561,9 @@ class Diavlos:
 
         Args:
             handle_id: The unique handle identifier for the session.
-            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux
-                or dtach session, as `Session.terminate()` does. If `False`, leaves them running.
+            kill_children: If `True`, also kills the processes that outlive the terminal of a tmux,
+                screen, or dtach session, as `Session.terminate()` does. If `False`, leaves them
+                running.
                 Pass `False` if every retry fails because they can't be killed.
 
         Raises:

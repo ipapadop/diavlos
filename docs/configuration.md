@@ -58,9 +58,9 @@ name of the helper.
 ### Changes while sessions exist
 
 Diavlos reads the variables when it renders a command. It does not write them into the session
-record. As a result, `reconcile()` probes a tmux or dtach runtime through the *current* executable.
-If that program does not find the runtime, `reconcile()` treats the runtime as gone and releases its
-record. [Reconciliation](registry.md#reconciliation) describes this operation.
+record. As a result, `reconcile()` probes a tmux, screen, or dtach runtime through the *current*
+executable. If that program does not find the runtime, `reconcile()` treats the runtime as gone and
+releases its record. [Reconciliation](registry.md#reconciliation) describes this operation.
 
 ### Common utilities
 

@@ -89,7 +89,10 @@ session has ended when the shell in that window has. `terminate()` and `reconcil
 your other windows.
 
 `stuff` expands `$`, `^`, and `\`, so Diavlos escapes those characters before sending text. Long
-lines are split into chunks because screen drops oversized `stuff` payloads silently.
+lines are split into chunks because screen drops oversized `stuff` payloads silently. A line of up
+to about 700 bytes needs one chunk, and so does every `exec_cmd()` command and job. Text that
+`run_cmd()` sends can need more. If another process or another `Session` object sends a line at that
+same moment, the two lines can mix.
 
 ### dtach
 
@@ -335,10 +338,10 @@ Diavlos sets some arguments itself, to own and release the container. It refuses
 ## Running commands
 
 A session has two methods that run a command. To get the exit code and output of a command, use
-`exec_cmd()`. To give a command to the session without waiting for a tmux or dtach shell to finish
-it, use `run_cmd()`.
+`exec_cmd()`. To give a command to the session without waiting for a tmux, screen, or dtach shell to
+finish it, use `run_cmd()`.
 
-| Behavior | `exec_cmd()` | `run_cmd()` on Docker | `run_cmd()` on tmux and dtach |
+| Behavior | `exec_cmd()` | `run_cmd()` on Docker | `run_cmd()` on tmux, screen, and dtach |
 |---|---|---|---|
 | Returns when | The command ends | The command ends | The detached shell has been sent the command |
 | Returns | A `CommandResult` | The output of the command | A confirmation |
@@ -382,6 +385,8 @@ In a tmux session, Diavlos types its line into the first pane of the session:
   `terminate()` and `reconcile()` then also end the other panes and windows.
 - **Text that a user typed without Enter is deleted**, so that it does not run. This also applies to
   `run_cmd()` and `start_job()`.
+- **A command ends the copy mode**, in which an attached user scrolls back, because tmux would take
+  the line as keys of that mode. The view of the user then jumps to the end.
 - **A result always belongs to your command.** If the shell ran something else in its place,
   `exec_cmd()` raises `SessionExecutionError`.
 
@@ -419,16 +424,16 @@ print(result.stdout)
 
 ### Backend differences
 
-| Aspect | tmux and dtach | Docker |
+| Aspect | tmux, screen, and dtach | Docker |
 |---|---|---|
 | Where `exec_cmd()` runs the command | In the shell of the session, or in a subshell of it if you give `cwd` or `env` | In an independent `/bin/sh -c` in the container |
 | A `cd` or an export in the command | Stays in effect for the next command, unless the command ran in a subshell | Does not carry over |
 | A command that runs `exit`, or fails after `set -e` | Ends the session, as if you typed it, unless the command ran in a subshell | Does not end the session |
 | A command that starts while another one runs | Waits until the current foreground command of the shell ends | Does not wait |
 
-tmux and dtach have no channel that returns the result of a command. `exec_cmd()` therefore writes
-the output and exit code to files, the spool, in the session root, and waits for the result. This
-method has these effects:
+tmux, screen, and dtach have no channel that returns the result of a command. `exec_cmd()` therefore
+writes the output and exit code to files, the spool, in the session root, and waits for the result.
+This method has these effects:
 
 - The host does most of the waiting, for up to 5 seconds in each call, so a long command costs few
   round trips of the transport. If more than four commands wait through one transport, the others
@@ -528,9 +533,10 @@ The standard input of an `exec_cmd()` command is empty on every backend. A progr
 input fails, or continues with an empty answer. To answer it, pipe the answers into it, for example
 `echo yes | ./configure`. To answer it from an attached terminal, use `run_cmd()` instead.
 
-**Caution:** In a tmux or dtach session, do not run a program that opens the terminal itself, as
-`sudo` and `ssh` do for a password. It takes the next line that Diavlos sends as its input, so the
-next command does not run. Use `sudo -n` or `ssh -o BatchMode=yes`, which fail instead.
+**Caution:** In a tmux, screen, or dtach session, do not run a program that opens the terminal
+itself, as `sudo` and `ssh` do for a password. It takes the next line that Diavlos sends as its
+input, so the next command does not run. Use `sudo -n` or `ssh -o BatchMode=yes`, which fail
+instead.
 
 ### Shell syntax on Docker
 
@@ -582,7 +588,7 @@ its output.
 
 ### Where a job runs
 
-| Aspect | tmux and dtach | Docker |
+| Aspect | tmux, screen, and dtach | Docker |
 |---|---|---|
 | Started by | The shell of the session, in a subshell | `/bin/sh` in the container |
 | Directory and variables at the start | Those of the shell | Those of the container |
@@ -595,10 +601,10 @@ job. Its input is empty.
 
 - `terminate()` kills the jobs of the session. It cannot find a process that started a session of
   its own, for example with `setsid`.
-- A job in tmux or dtach is `PENDING` until its line reaches the shell. If your program ended before
-  it sent the line, or a foreground program read the line as input, the job stays `PENDING`. Use a
-  timeout with `wait()`, and call `cancel()` if you do not need the job any more. In Docker, nothing
-  delays a job, so one that did not start within two minutes is `LOST`.
+- A job in tmux, screen, or dtach is `PENDING` until its line reaches the shell. If your program
+  ended before it sent the line, or a foreground program read the line as input, the job stays
+  `PENDING`. Use a timeout with `wait()`, and call `cancel()` if you do not need the job any more.
+  In Docker, nothing delays a job, so one that did not start within two minutes is `LOST`.
 - A job ends when its command ends. A process that the command left in the background keeps running,
   and `cancel()` does not end it. In the command, use `wait` to include it in the job.
 - `cancel()` marks a job that is already `LOST` as `CANCELLED`.
@@ -612,25 +618,25 @@ job. Its input is empty.
 - If the disk of the session is full when a job ends, the exit code is lost, and the job is `LOST`.
   You can still read its output and remove it. A job that starts on a full disk does not run, and is
   `LOST` too.
-- By default, the files of a tmux or dtach job are in `/tmp`, where the host can delete files that
-  nobody used for some days: macOS after three, and systemd after ten by default. Each call of `status()`, `wait()`,
-  `stream()`, `get_job()`, or `list_jobs()` counts as use, so look at a long job at least every two
-  days. If the files are gone, the job keeps running, but its methods raise `SessionExecutionError`,
-  and `get_job()` and `list_jobs()` do not find it. The same applies if a program in the session
-  replaced a file of the job, for example with a FIFO.
-- If a tmux or dtach session ends without `terminate()`, a job can keep running. See [Jobs of a
-  session that ended](#jobs-of-a-session-that-ended).
+- By default, the files of a tmux, screen, or dtach job are in `/tmp`, where the host can delete
+  files that nobody used for some days: macOS after three, and systemd after ten by default. Each
+  call of `status()`, `wait()`, `stream()`, `get_job()`, or `list_jobs()` counts as use, so look at
+  a long job at least every two days. If the files are gone, the job keeps running, but its methods
+  raise `SessionExecutionError`, and `get_job()` and `list_jobs()` do not find it. The same applies
+  if a program in the session replaced a file of the job, for example with a FIFO.
+- If a tmux, screen, or dtach session ends without `terminate()`, a job can keep running. See [Jobs
+  of a session that ended](#jobs-of-a-session-that-ended).
 - If the shell of the session cannot give a job a process group of its own, `cancel()` raises
   `SessionExecutionError`. It signals nothing, because the signal would end the session. This
   applies to a dtach session with dash as its shell.
-- The command is in a file and, on tmux and dtach, in process arguments. See
+- The command is in a file and, on tmux, screen, and dtach, in process arguments. See
   [Secrets in commands](#secrets-in-commands).
 
 ### Jobs of a session that ended
 
-The shell of a tmux or dtach session can end before you call `terminate()`, for example because of
-`exit` in a command or a crash of tmux. The files of its jobs stay on the host, and a job can still
-run. `get_ended_session()` finds them:
+The shell of a tmux, screen, or dtach session can end before you call `terminate()`, for example
+because of `exit` in a command or a crash of tmux. The files of its jobs stay on the host, and a job
+can still run. `get_ended_session()` finds them:
 
 ```python
 ended = await diavlos.get_ended_session(handle_id)
@@ -667,8 +673,8 @@ A later process must first load the saved registry. See [Persistence](registry.m
 
 ## Opening an interactive shell
 
-`interactive_shell()` attaches your terminal to a tmux or dtach session. In a Docker session, it
-starts a new shell in the container: `bash` if the image has it, or else `sh`.
+`interactive_shell()` attaches your terminal to a tmux, screen, or dtach session. In a Docker
+session, it starts a new shell in the container: `bash` if the image has it, or else `sh`.
 
 ```python
 await session.interactive_shell()
@@ -685,13 +691,13 @@ Diavlos never logs command text, but the text can appear in these places:
 - **Exceptions.** `SessionTimeoutError` and other exceptions that report a command include its text.
   The traceback of an exception from a failed command includes it too. An application that logs
   either one logs the command.
-- **Process arguments on tmux and dtach.** Other users can list the `ssh` command line on the
-  caller. They can also list the shell that runs the command on the session host.
+- **Process arguments on tmux, screen, and dtach.** Other users can list the `ssh` command line on
+  the caller. They can also list the shell that runs the command on the session host.
 - **Process arguments in Docker.** Other users can list the process of the command itself. The
   Docker host lists it too.
-- **The spool.** On tmux and dtach, `exec_cmd()` writes the command to a script in the private spool
-  of the session. The script is removed when the result is read, but the
-  [output stays](#running-commands) for a while.
+- **The spool.** On tmux, screen, and dtach, `exec_cmd()` writes the command to a script in the
+  private spool of the session. The script is removed when the result is read, but the [output
+  stays](#running-commands) for a while.
 - **The files of a job.** `start_job()` writes the command and `env` to private files, which stay
   until you remove the job or end the session.
 - **tmux scrollback and shell history.** tmux shows a `run_cmd()` line in the scrollback that
@@ -700,9 +706,9 @@ Diavlos never logs command text, but the text can appear in these places:
   That line starts with a space, so a shell that ignores such lines does not save it to its history.
   Set `HISTCONTROL=ignorespace` in bash, or `setopt HIST_IGNORE_SPACE` in zsh.
 
-The values of `env` have the same risk. On tmux and dtach, Diavlos sends them to the session host as
-command text. They are therefore visible in the same places, including the traceback of an
-exception.
+The values of `env` have the same risk. On tmux, screen, and dtach, Diavlos sends them to the
+session host as command text. They are therefore visible in the same places, including the traceback
+of an exception.
 
 ## Reading session output
 
@@ -713,13 +719,14 @@ scrollback is what an attached terminal shows:
 print(await session.capture_output(lines=50))
 ```
 
-It does not report the output of one command. For that, use `exec_cmd()`. On tmux and dtach, the two
-do not overlap: `exec_cmd()` redirects the output of the command to the spool, so only the commands
-that `run_cmd()` sends reach the scrollback.
+It does not report the output of one command. For that, use `exec_cmd()`. On tmux, screen, and
+dtach, the two do not overlap: `exec_cmd()` redirects the output of the command to the spool, so
+only the commands that `run_cmd()` sends reach the scrollback.
 
 | Type | Source of the output | Setup |
 |---|---|---|
 | tmux | The scrollback of the first pane. The visible lines of the pane are returned in addition to `lines`. | None |
+| screen | The scrollback and the visible lines of the window, without the empty ones at the end | None |
 | Docker | The logs of the container | None |
 | dtach | A log file, because dtach keeps no scrollback | Create the session with `keep_log=True` |
 
@@ -755,8 +762,8 @@ between the container and the staging directory. The transport moves it between 
 directory and the caller.
 
 Name the whole destination path, and choose one that does not exist yet. If you copy a directory
-onto a directory that exists, the result depends on the session. A local tmux or dtach session
-merges the contents of the two. Otherwise, the source usually becomes a subdirectory of the
+onto a directory that exists, the result depends on the session. A local tmux, screen, or dtach
+session merges the contents of the two. Otherwise, the source usually becomes a subdirectory of the
 destination.
 
 ### Symlinks in a copy to a session
@@ -838,8 +845,8 @@ the session root in place. To release a session that you know only by its handle
 
 ### Processes that outlive the terminal
 
-When a tmux or dtach session closes its terminal, a process can ignore the hangup. An example is a
-process that was started with `nohup`. `terminate()` kills these processes too:
+When a tmux, screen, or dtach session closes its terminal, a process can ignore the hangup. An
+example is a process that was started with `nohup`. `terminate()` kills these processes too:
 
 1. It sends `SIGTERM` to the process.
 2. If the process does not exit in time, it sends `SIGKILL`. The limit is two seconds for a tmux

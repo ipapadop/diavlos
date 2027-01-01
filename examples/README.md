@@ -63,7 +63,7 @@ To continue the example, leave its shell:
 | dtach | Press `Ctrl-\`. |
 | Docker | Run `exit`. |
 
-In a tmux or dtach session, `exit` ends the session, so the example cannot find it again.
+In a tmux, screen, or dtach session, `exit` ends the session, so the example cannot find it again.
 
 ## Network examples
 
