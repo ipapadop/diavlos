@@ -17,7 +17,11 @@ This repository is a marketplace for the plugins of each agent below. The skill 
 
 ```shell
 uv tool install --upgrade diavlos
+python3 -m pip install --upgrade diavlos  # without uv
 ```
+
+If `pip` refuses with `externally-managed-environment`, use `pipx install diavlos`, or install into a
+virtual environment and put its `bin` directory on the `PATH` of the agent.
 
 The skill needs version 0.2.0 or later, which has `create auto`.
 
