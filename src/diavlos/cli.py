@@ -58,7 +58,6 @@ from diavlos import (
     MountCleanupError,
     MountSpec,
     NoUsableToolError,
-    RegistryDataError,
     ResourceState,
     ReverseForwardSpec,
     Session,
@@ -428,9 +427,6 @@ def get_record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
         RegistryDataError: If this version can't read the record.
         SessionStateError: If the registry has no such session.
     """
-    if handle_id in registry.unreadable:
-        msg = f"The record of session {handle_id!r} can't be used: {registry.unreadable[handle_id]}"
-        raise RegistryDataError(msg)
     record = registry.get_session(handle_id)
     if record is None:
         msg = f"No session has the handle {handle_id!r}"
@@ -470,10 +466,10 @@ def resolve_handle(registry: SessionRegistry, reference: str) -> str:
         SessionStateError: If several sessions match.
     """
     handles = registry.list_sessions(include_incomplete=True)
+    if reference in handles or reference in registry.unreadable:
+        return reference
     names = {handle_id: session_name(get_record(registry, handle_id)) for handle_id in handles}
     names |= dict.fromkeys(registry.unreadable)
-    if reference in names:
-        return reference
     matches = [
         handle_id
         for handle_id, name in names.items()

@@ -344,14 +344,12 @@ class Diavlos:
             ForwardConfigurationError: If the recorded forwards or reverse forwards are
                 malformed.
         """
-        record = self.registry.get_session(handle_id)
         status = await self.session_status(handle_id)
-        if record is None or status in {
-            SessionStatus.UNKNOWN,
-            SessionStatus.UNUSABLE,
-            SessionStatus.VANISHED,
-        }:
+        if status in {SessionStatus.UNKNOWN, SessionStatus.UNUSABLE, SessionStatus.VANISHED}:
             return None
+        record = self.registry.get_session(handle_id)
+        if record is None:
+            return None  # Released while its runtime was inspected.
         if status is SessionStatus.INCOMPLETE:
             msg = f"Session {handle_id!r} is {record['state']!r}; release it with cleanup_session()"
             raise SessionStateError(msg)
@@ -382,9 +380,11 @@ class Diavlos:
             SessionSetupError: If the runtime can't be inspected.
             TransportError: If the command that inspects a tmux or dtach runtime fails.
         """
-        record = self.registry.get_session(handle_id)
-        if record is None or await self.session_status(handle_id) is not SessionStatus.VANISHED:
+        if await self.session_status(handle_id) is not SessionStatus.VANISHED:
             return None
+        record = self.registry.get_session(handle_id)
+        if record is None:
+            return None  # Released while its runtime was inspected.
         return await self.factory.ended_session(record, self.transport)
 
     async def session_status(self, handle_id: str) -> SessionStatus:
@@ -405,13 +405,15 @@ class Diavlos:
                 never reported as a vanished runtime.
             TransportError: If the command that inspects a tmux or dtach runtime fails.
         """
-        record = self.registry.get_session(handle_id)
-        if handle_id not in self.registry.unreadable and (
-            not record or "type" not in record or "data" not in record
-        ):
-            return SessionStatus.UNKNOWN
-        if not self._has_readable_record(handle_id) or record is None:
+        try:
+            record = self.registry.get_session(handle_id)
+            if record is not None:
+                validate_handle_id(handle_id)
+        except RegistryDataError as exc:
+            logger.warning("Session record is unusable: %s", exc)
             return SessionStatus.UNUSABLE
+        if not record or "type" not in record or "data" not in record:
+            return SessionStatus.UNKNOWN
         self._check_record_host(record)
         if SessionRecordState(record.get("state", SessionRecordState.ACTIVE)) is not (
             SessionRecordState.ACTIVE
@@ -466,7 +468,8 @@ class Diavlos:
             raise ValueError(msg)
 
         failed: dict[str, Exception] = {
-            handle_id: self._unreadable(handle_id) for handle_id in self.registry.unreadable
+            handle_id: RegistryDataError(f"Can't read the record: {reason}")
+            for handle_id, reason in self.registry.unreadable.items()
         }
         report = ReconcileReport([], [], [], failed)
         handle_ids = self.registry.list_sessions(include_incomplete=True)
@@ -531,7 +534,7 @@ class Diavlos:
                 cleanup-pending so cleanup can be retried.
             ValueError: If `kill_children` is `False` for a Docker session.
         """
-        record = self._releasable_record(handle_id)
+        record = self.registry.get_session(handle_id)
         if record is None:
             return
         if record["state"] == SessionRecordState.ACTIVE:
@@ -566,37 +569,12 @@ class Diavlos:
             ValueError: If `kill_children` is `False` for a Docker session.
             SessionHostError: If the session is on another host.
         """
-        record = self._releasable_record(handle_id)
+        record = self.registry.get_session(handle_id)
         if record is not None:
             self._check_record_host(record)
             await self.factory.cleanup(
                 handle_id, record, self.transport, self.registry, kill_children=kill_children
             )
-
-    def _releasable_record(self, handle_id: str) -> dict[str, Any] | None:
-        """Return the record to release a session from.
-
-        Args:
-            handle_id: The unique handle identifier for the session.
-
-        Returns:
-            The record, or `None` if the handle isn't registered.
-
-        Raises:
-            RegistryDataError: If the registry can't read the record.
-        """
-        if handle_id in self.registry.unreadable:
-            raise self._unreadable(handle_id)
-        return self.registry.get_session(handle_id)
-
-    def _unreadable(self, handle_id: str) -> RegistryDataError:
-        """Return the error for a record that the registry can't read.
-
-        Args:
-            handle_id: A handle in `registry.unreadable`.
-        """
-        reason = self.registry.unreadable[handle_id]
-        return RegistryDataError(f"The record of session {handle_id!r} can't be used: {reason}")
 
     def _check_record_host(self, record: dict[str, Any]) -> None:
         """Check that a recorded session is on a host this instance reaches.
@@ -629,24 +607,3 @@ class Diavlos:
                 f"{reached[-1] or 'the local machine'!r}"
             )
             raise SessionHostError(msg)
-
-    def _has_readable_record(self, handle_id: str) -> bool:
-        """Report whether a record can be read and its handle may name host paths, or log why not.
-
-        Args:
-            handle_id: The registry key of the record.
-
-        Returns:
-            `True` if the record is readable and the handle passes `validate_handle_id`; `False`
-            otherwise.
-        """
-        reason = self.registry.unreadable.get(handle_id)
-        if reason is None:
-            try:
-                validate_handle_id(handle_id)
-            except RegistryDataError as exc:
-                reason = str(exc)
-            else:
-                return True
-        logger.warning("Session record is unusable: %s", reason)
-        return False

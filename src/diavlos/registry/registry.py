@@ -4,7 +4,7 @@
 from collections.abc import Callable
 from typing import Any, ClassVar
 
-from diavlos.exceptions import SessionStateError
+from diavlos.exceptions import RegistryDataError, SessionStateError
 from diavlos.registry.resource_lock import ResourceLock
 from diavlos.registry.schema import (
     SCHEMA_VERSION,
@@ -165,7 +165,13 @@ class SessionRegistry:
         Returns:
             The stored record, not a copy, or `None` if the handle isn't registered. Its `data` key
             holds the session data.
+
+        Raises:
+            RegistryDataError: If the handle is in `unreadable`.
         """
+        if handle_id in self.unreadable:
+            msg = f"Can't read the record: {self.unreadable[handle_id]}"
+            raise RegistryDataError(msg)
         sessions: dict[str, dict[str, Any]] = self.data["sessions"]
         return sessions.get(handle_id)
 

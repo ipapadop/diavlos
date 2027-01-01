@@ -385,6 +385,9 @@ async def test_an_unreadable_record_is_reported_and_kept(
     assert await diavlos.session_status("later") is SessionStatus.UNUSABLE
     assert "has unknown type 'later'" in caplog.text
     assert await diavlos.get_session("later") is None
+    assert await diavlos.get_ended_session("later") is None
+    with pytest.raises(RegistryDataError, match="has unknown type 'later'"):
+        registry.get_session("later")
     for release in (diavlos.terminate_session, diavlos.cleanup_session):
         with pytest.raises(RegistryDataError, match="has unknown type 'later'"):
             await release("later")

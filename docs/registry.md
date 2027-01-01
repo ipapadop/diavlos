@@ -57,9 +57,9 @@ is, and does not act on its session:
 
 - `registry.unreadable` maps its handle to the reason. `registry.data` and `list_sessions()` do not
   have it.
-- `session_status()` returns `UNUSABLE`, and `get_session()` returns `None`.
-- `terminate_session()` and `cleanup_session()` raise `RegistryDataError`, and `reconcile()` reports it
-  in `failed`.
+- `session_status()` returns `UNUSABLE`, and `get_session()` of `Diavlos` returns `None`.
+- `registry.get_session()`, `terminate_session()`, and `cleanup_session()` raise `RegistryDataError`,
+  and `reconcile()` reports it in `failed`.
 
 To use or end such a session, use the version that created it, or register its backend before you
 load the file.

@@ -2123,7 +2123,7 @@ def test_an_unreadable_record_affects_only_its_own_session(
     for arguments in (["exec", "unre", "true"], ["terminate", "unread"], ["inspect", "unread"]):
         assert _run(file, *arguments) == cli.FAILURE
         error = capsys.readouterr().err
-        assert error.startswith("diavlos-cli: The record of session 'unread' can't be used: ")
+        assert error.startswith("diavlos-cli: Can't read the record: session 'unread' ")
         assert reason in error
 
     assert _run(file, "reconcile", "--incomplete") == 0

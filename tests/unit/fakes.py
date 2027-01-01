@@ -99,7 +99,6 @@ class RecordingTransport(Transport):
 def registry_mock(**configure: Any) -> MagicMock:
     """A registry mock without records. Its lock is real, since a mock cannot be awaited."""
     registry = MagicMock(spec=SessionRegistry, **({"get_session.return_value": None} | configure))
-    registry.unreadable = {}
     registry.resource_lock.return_value = ResourceLock()
     return registry
 

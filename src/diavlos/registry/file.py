@@ -57,13 +57,12 @@ class FileSessionRegistry(SessionRegistry):
         self.lock_timeout = lock_timeout
         data = self._load()
         unreadable: dict[str, str] = {}
-        for handle_id, record in data["sessions"].items():
+        for handle_id, record in list(data["sessions"].items()):
             try:
                 validate_entry(handle_id, record)
             except RegistryDataError as exc:
                 unreadable[handle_id] = str(exc)
-        for handle_id in unreadable:
-            del data["sessions"][handle_id]
+                del data["sessions"][handle_id]
         super().__init__(data)
         self.unreadable = unreadable
         # Without the unreadable records, so that a new session can't replace one.
