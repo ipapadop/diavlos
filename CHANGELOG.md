@@ -115,6 +115,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Ending the processes of a session and cancelling a job work on a host that does not let the user
+  read `/proc/uptime`, as Android is expected to do. Before, both failed if such processes ran.
 - One record that this version of Diavlos cannot read no longer blocks every session in the file.
   `diavlos-cli list` shows it as `unusable` with the reason, and `FileSessionRegistry.unreadable` names it.
   Diavlos does not change the record or act on its session. Before, every command failed. See

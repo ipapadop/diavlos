@@ -24,6 +24,7 @@ from diavlos.host_fallbacks import (
     PERL,
     has_program,
     kill_sessions_command,
+    proc_now_command,
     proc_or,
     timeout_fallback,
 )
@@ -827,12 +828,8 @@ class Runtime(ABC):
         bounded = cls._bounded()
         survived = shlex.quote(f"child processes in sessions {sessions} survived SIGKILL")
 
-        # Elapsed time, not a count of polls, because each poll takes time of its own. It is
-        # in hundredths of a second since the host booted, which no change of its clock moves.
-        now = (
-            "{ read -r child_up child_rest </proc/uptime || exit 1; "
-            'child_now="${child_up%.*}${child_up#*.}"; }'
-        )
+        # Elapsed time, not a count of polls, because each poll takes time of its own.
+        now = proc_now_command("child_now")
 
         # A process that has ended but wasn't reaped still counts for `pgrep`. On a host whose
         # init reaps nothing, as in some containers, it stays forever.

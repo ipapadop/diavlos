@@ -361,16 +361,10 @@ def cancel_command(paths: JobPaths, grace_seconds: int) -> str:
         "  [ \"$job_found\" != ' ' ]\n"
         "}\n"
     )
-    # Elapsed time, not a count of polls, because each poll reads every process of the host. It is
-    # in hundredths of a second since the host booted, which no change of its clock moves. The
+    # Elapsed time, not a count of polls, because each poll reads every process of the host. The
     # last look at the processes starts after the time has passed, however long a look takes.
-    read_now = now_command(
-        "job_now",
-        with_proc="read -r job_up job_rest </proc/uptime || exit 1; "
-        "job_now=$((${job_up%.*} * 100 + 1${job_up#*.} - 100))",
-    )
     end_processes = (
-        f"read_now() {{ {read_now}; }}\n"
+        f"read_now() {{ {now_command('job_now')}; }}\n"
         "end_processes() {\n"
         "  job_signalled=' ' job_end= job_late=0\n"
         "  while find_processes; do\n"

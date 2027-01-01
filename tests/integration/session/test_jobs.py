@@ -3,11 +3,14 @@
 
 import asyncio
 import json
+import shlex
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+import docker.types
 import pytest
 
 from diavlos import (
@@ -22,6 +25,7 @@ from diavlos import (
     SessionType,
 )
 from diavlos.exceptions import SessionExecutionError
+from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session.job_files import write_job_command
 from diavlos.transport import SSHTransport, Transport
 from tests import processes, waiting
@@ -235,6 +239,37 @@ async def test_full_disk(request: pytest.FixtureRequest, tmp_path: Path) -> None
 
     await job.remove()
     assert (await (await session.start_job("exit 3")).wait(timeout=10)).exit_code == 3
+
+
+@pytest.mark.local
+@pytest.mark.docker
+async def test_host_hides_its_uptime(request: pytest.FixtureRequest, tmp_path: Path) -> None:
+    """Android lets no app read `/proc/uptime`, and a stop timeout must still hold."""
+    hidden = ContainerOptions(
+        extra={"mounts": [docker.types.Mount("/proc/uptime", "/dev/null", type="bind")]}
+    )
+    _, session = await _create(request, "docker", "local_transport", tmp_path, options=hidden)
+    assert (await session.exec_cmd("cat /proc/uptime")).check().stdout == ""
+    stubborn = "trap '' TERM; echo ready; while :; do sleep 0.1; done"
+
+    job = await session.start_job(stubborn)
+    assert (await anext(job.stream())).text == "ready\n"
+    started = time.monotonic()
+    await job.cancel()
+    assert await job.status() is JobStatus.CANCELLED
+    assert 2 <= time.monotonic() - started < 10
+
+    leader = (
+        await session.exec_cmd(
+            f"setsid sh -c {shlex.quote('echo $$ >/tmp/leader; ' + stubborn)} >/dev/null 2>&1 & "
+            "until [ -s /tmp/leader ]; do sleep 0.1; done; cat /tmp/leader"
+        )
+    ).stdout.strip()
+    started = time.monotonic()
+    await TmuxRuntime.kill_process_sessions(session._job_host(), [int(leader)], 1)
+    assert 1 <= time.monotonic() - started < 10
+    state = f"sed 's/.*) //; s/ .*//' /proc/{leader}/stat 2>/dev/null"
+    assert (await session.exec_cmd(state)).stdout.strip() in {"", "Z"}
 
 
 @pytest.mark.local
