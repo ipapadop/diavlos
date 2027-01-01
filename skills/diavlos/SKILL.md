@@ -15,8 +15,8 @@ was created.
 ## Check that it is there
 
 If `diavlos-cli` is missing, or says that `auto` is an `invalid choice`, ask the user before you
-install the current version: `uv tool install --force git+https://github.com/ipapadop/diavlos`.
-Release 0.1.0 lacks most commands on this page.
+install the current version: `uv tool install --upgrade diavlos`, or without `uv`,
+`python3 -m pip install --upgrade diavlos`. This page needs 0.2.0 or later.
 
 ## The common path
 

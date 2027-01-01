@@ -16,10 +16,14 @@ need both.
 This repository is a marketplace for the plugins of each agent below. The skill needs `diavlos-cli`:
 
 ```shell
-uv tool install git+https://github.com/ipapadop/diavlos
+uv tool install --upgrade diavlos
+python3 -m pip install --upgrade diavlos  # without uv
 ```
 
-Version 0.1.0, the latest release, does not have `create auto`, which the skill uses.
+If `pip` refuses with `externally-managed-environment`, use `pipx install diavlos`, or install into a
+virtual environment and put its `bin` directory on the `PATH` of the agent.
+
+The skill needs version 0.2.0 or later, which has `create auto`.
 
 | Agent | Install the skill | Update it |
 |---|---|---|
@@ -46,8 +50,8 @@ Version 0.1.0, the latest release, does not have `create auto`, which the skill 
 - **Codex shows its model only the names of skills**, not their descriptions, so it can miss this one.
   Name Diavlos in the request, or set `omit_skill_descriptions = false` under `[features]` in
   `~/.codex/config.toml`.
-- **Gemini CLI, Qwen Code, and Kimi Code prefer the latest release**, and 0.1.0 does not have the skill.
-  The commands above therefore name `main`.
+- **Gemini CLI, Qwen Code, and Kimi Code prefer the latest release.** The commands above name `main`,
+  so that each agent gets the same skill.
 
 What we ran:
 

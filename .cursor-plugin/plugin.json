@@ -1,6 +1,6 @@
 {
   "name": "diavlos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run long, remote, and stateful shell work in durable tmux, screen, dtach, or Docker sessions with diavlos-cli",
   "author": {
     "name": "Yiannis Papadopoulos"

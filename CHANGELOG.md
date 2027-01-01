@@ -8,8 +8,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
 ### Added
 
+- GNU Screen sessions, with the session type `screen`, `ScreenSession`, and `diavlos-cli create screen`.
+  They need a Linux session host, and have no `interrupt()`. See [screen](docs/sessions.md#screen).
 - `Diavlos.create_auto_session()` and `diavlos-cli create auto`, which create a session without the
   name of a type. Diavlos picks the first of tmux, screen, and dtach that works on the host, or
   Docker if you ask for isolation. `Session.session_type` names the picked type. See [Automatic
@@ -86,9 +90,20 @@ All notable changes to this project are documented in this file. The format is b
   reported success. A logout or a cleanup of `/tmp` can remove the socket. Diavlos now finds the
   `ssh` process of the forward and ends it. Version 0.1.0 has this problem. To find a forward that
   an earlier version left open, run `ps -eo pid,args | grep 'diavlos-ssh-.*fwd-'`.
+- Code in a session could make `list_jobs()` and the calls of a job wait forever, or return very much
+  data, by replacing a file of a job with a FIFO or a large file. Diavlos now ignores such a job.
+  Version 0.1.0 has this problem.
+- Cleanup removed a container by its recorded ID without a look at its owner. The container must now
+  have the label of the session. Version 0.1.0 has this problem.
+- Another local user who made a deleted directory of SSH control sockets again could make
+  `SSHTransport.close()` wait forever, and block the cleanup of a session. Diavlos no longer uses a
+  control socket whose directory is not private. Version 0.1.0 has this problem.
 
 ### Changed
 
+- Do not use one registry file with version 0.1.0 and this version at the same time. Version 0.1.0
+  writes the whole file and can undo the changes of this version. See [Commands at the same
+  time](docs/cli.md#commands-at-the-same-time).
 - `get_session()` no longer releases a session whose runtime is gone. It returns `None`, as before, but
   keeps the record. If your application relied on the release, call `terminate_session()` or
   `reconcile()`.
@@ -123,22 +138,13 @@ All notable changes to this project are documented in this file. The format is b
   directory, and `--source-port 0`, which stood for 22.
 - `Session.session_type` is a property without a setter, so a custom session class that assigns
   `self.session_type` fails with an `AttributeError`. Remove the assignment.
-- `--timeout` of `diavlos-cli exec`, `wait`, and `interrupt` now limits the whole call, with the time to
-  reach the host. See [Time limits](docs/cli.md#time-limits).
+- `--timeout` of `diavlos-cli exec` and `wait` now limits the whole call, with the time to reach the
+  host. See [Time limits](docs/cli.md#time-limits).
 
 ### Fixed
 
 - A tmux session whose name has letters outside ASCII no longer counts as `vanished` on a host without
   a UTF-8 locale. Before, `reconcile()` then deleted its record and its files, and tmux kept it.
-- `interactive_shell()` and `diavlos-cli attach` can attach to a screen session. Before, they failed
-  with "not found".
-- A screen session with an apostrophe in its name can be ended.
-- Type checkers know the arguments and the result of `create_session()` for a screen session.
-- Commands that are sent at the same time to one screen session no longer mix, which could run a
-  broken line or lose a result. Long `run_cmd()` texts from different processes still can. See
-  [screen](docs/sessions.md#screen).
-- `capture_output()` in a screen session returns the last lines of the output. Before, `lines` counted
-  the empty rows below it, so the result could be empty.
 - A tmux session takes commands while an attached user scrolls back in it. Before, the copy mode of
   tmux swallowed them, and `exec_cmd()` waited in vain. A command ends the copy mode.
 - Docker sessions over SSH reuse their SSH sessions. Before, nearly every request opened one and kept
@@ -148,7 +154,7 @@ All notable changes to this project are documented in this file. The format is b
   Before, it failed as soon as the output ended.
 - The `SessionExecutionError` of `run_cmd()` in a Docker session has the `exit_code`.
 - On a host with the `timeout` of BusyBox, such as Alpine, the end of a dtach session kills a process
-  that ignores `SIGTERM`, and a tmux server that hangs is reported as such.
+  that ignores `SIGTERM`.
 - A mount target that is a symbolic link is refused also if it is given with a `/` at its end.
 - A mount that fails no longer removes an empty target directory that someone else made in the meantime.
 - If the registry cannot save a new forward, its tunnels are closed. Before, they stayed open without
@@ -162,38 +168,27 @@ All notable changes to this project are documented in this file. The format is b
   `diavlos-cli list` shows it as `unusable` with the reason, and `FileSessionRegistry.unreadable` names it.
   Diavlos does not change the record or act on its session. Before, every command failed. See
   [Records that cannot be read](docs/cli.md#records-that-cannot-be-read).
-- `exec_cmd()` in a tmux, screen, or dtach session survives a lost SSH connection. It tries again
-  for up to a minute, but not after its timeout, and returns the result. Before, it failed at once,
-  and the result was lost. If it gives up, the `TransportError` says that the command may still run
+- `exec_cmd()` in a tmux or dtach session survives a lost SSH connection. It tries again for up
+  to a minute, but not after its timeout, and returns the result. Before, it failed at once, and the
+  result was lost. If it gives up, the `TransportError` says that the command may still run
   and where its result is. See [Lost connection during a
   command](docs/sessions.md#lost-connection-during-a-command). For this, the output of a command
   stays in the private session root for a while after it was read.
-- On a host without `timeout`, such as macOS, a signal that arrives right after a command started no
-  longer leaves the command running without a time limit.
 - The error of an `ssh` command that fails without a message gives its exit status. Before, the reason
   was empty.
 - `diavlos-cli exec` refuses to run when redirected standard input already contains bytes and
   warns if a pipe remains open with no bytes available. Use `push` or pipe input inside the
   command instead. Empty or closed input still works.
-- A screen session whose `workspace` cannot be entered is no longer created in the home directory.
-  Creation fails.
-- Creation of a screen session fails if the session does not start. Before, it could succeed without a
-  session, because `screen` exits with 0 in that case.
 - Creation of a tmux session fails if the tmux server does not answer within 5 seconds, or hangs for
-  30 seconds while it starts the session. A short `timeout` of the `SSHTransport` shortens both. Before, it waited forever, or until the `timeout` of the
-  `SSHTransport`.
-- The end of a tmux or screen session that hangs fails after a few seconds and keeps the record. Before,
-  it could wait forever on the local machine. A screen session that did not answer in time could also
-  count as ended.
-- A relative `workspace` of a tmux or screen session is always below the current directory of the
-  session host. Before, `CDPATH` could lead to another directory, and `-` meant the previous one.
+  30 seconds while it starts the session. A short `timeout` of the `SSHTransport` shortens both.
+  Before, it waited forever, or until the `timeout` of the `SSHTransport`.
+- The end of a tmux session that hangs fails after a few seconds and keeps the record. Before, it
+  could wait forever on the local machine.
+- A relative `workspace` of a tmux session is always below the current directory of the session
+  host. Before, `CDPATH` could lead to another directory, and `-` meant the previous one.
 - If the connection to the Docker daemon is lost during a creation, the record is kept, so that
   `cleanup_session()` can remove a container that the daemon still finishes. Before, no record named
   that container. See [Lost connection to Docker](docs/sessions.md#lost-connection-to-docker).
-- `diavlos-cli create screen` refuses `--session-root-parent`, which screen does not support. Before, it
-  ended with a traceback.
-- A screen session name longer than 34 bytes is refused. Before, creation succeeded with a session
-  that took no commands, and could leave its processes running.
 - A command that only reads, such as `diavlos-cli logs`, no longer deletes the output of the jobs of a
   session whose shell has ended.
 - `terminate_session()` and `reconcile()` now kill the processes, also the jobs, that a session left
@@ -201,21 +196,12 @@ All notable changes to this project are documented in this file. The format is b
   more. See [Processes that outlive the terminal](docs/sessions.md#processes-that-outlive-the-terminal)
   for the limits. A process in a dtach or screen session now has the variable `DIAVLOS_SESSION`, which
   holds the handle.
-- `terminate()` kills the jobs and the other processes that outlive the terminal of a screen session.
-  Before, it left them running.
-- A dtach session whose shell has ended counts as `vanished` at once, also while a job runs or on a
-  macOS host. `exec_cmd()` then fails soon. Before, it waited until its timeout, or without end. A
-  dtach session that an earlier version created keeps the old behavior, and `interrupt()` cannot stop
-  its commands.
-- A screen session whose shell has ended counts as `vanished` at once, and `exec_cmd()` then fails
-  soon. Before, screen could keep the session for about 10 seconds while a process held the terminal,
-  or for as long as it had another window. A screen session that an earlier version created keeps the
-  old behavior.
-- A tmux session whose first pane is closed counts as `vanished`, as in screen and dtach, also if the
-  user has another pane or window open. `reconcile()` then ends the tmux session with its other panes.
-  Before, the session stayed `active`, but took no commands.
-- `exec_cmd()` and `capture_output()` in a screen session use the window that Diavlos opened. Before,
-  they used the window with the number 0, which a `.screenrc` can open for another program.
+- A dtach session whose shell has ended counts as `vanished` at once, also while a job runs.
+  `exec_cmd()` then fails soon. Before, it waited until its timeout, or without end. A dtach session
+  that an earlier version created keeps the old behavior, and `interrupt()` cannot stop its commands.
+- A tmux session whose first pane is closed counts as `vanished`, also if the user has another
+  pane or window open. `reconcile()` then ends the tmux session with its other panes. Before, the
+  session stayed `active`, and commands went to another pane.
 - A host that does not answer, or a slow image pull, no longer blocks `diavlos-cli` commands on
   other sessions. Before, every command waited for it.
 - `exec_cmd()`, `run_cmd()`, and `start_job()` in a tmux session no longer run text that a user has
@@ -227,12 +213,6 @@ All notable changes to this project are documented in this file. The format is b
   raises `SessionExecutionError`. Before, it could report success for a job that kept running.
 - An `SSHTransport` makes its directory for control sockets again if the host deleted it. Before,
   each later command failed. A recorded forward does the same when it is restored.
-- `SSHTransport.close()` and forwards do not use a control socket whose directory is not private any
-  more. Before, another user who made a deleted directory again could make `close()` wait forever. A
-  directory of another user also no longer blocks the cleanup of a session.
-- Code in a session can no longer make `list_jobs()` and the calls of a job wait forever, or return
-  very much data, by replacing a file of a job with a FIFO or a large file.
-- Cleanup removes a container by its recorded ID only if the container has the label of the session.
 - A forward that cannot be restored no longer blocks its session. `get_session()` logs a warning
   instead of raising `ForwardSetupError`, restores the other forwards, and lets you remove the broken
   one. See [Tunnels, rebuilds, and release](docs/forwards.md#tunnels-rebuilds-and-release).
@@ -304,7 +284,8 @@ Initial public version.
 - `register_session()`, which adds a session type of your own. See
   [Custom backends](docs/custom-backends.md).
 - Example programs for each main feature in [`examples/`](examples/README.md), and a
-  [guide for agents](docs/agent-guide.md) that run their work in sessions.
+  [guide for agents](https://github.com/ipapadop/diavlos/blob/v0.1.0/docs/agent-guide.md) that run
+  their work in sessions.
 - Type annotations for the public API, with a `py.typed` marker.
 
 ### Requirements
@@ -324,5 +305,6 @@ Initial public version.
   local user cannot make a session look alive or block its release.
 - `diavlos-cli` escapes control characters in errors and in the job commands that `jobs` lists.
 
-[Unreleased]: https://github.com/ipapadop/diavlos/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ipapadop/diavlos/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ipapadop/diavlos/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ipapadop/diavlos/releases/tag/v0.1.0
