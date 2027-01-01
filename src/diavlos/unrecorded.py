@@ -431,7 +431,7 @@ def _read_roots(output: str) -> list[_Root]:
     """Read the output of `_roots_command`.
 
     Args:
-        output: What the command printed.
+        output: The output of the command.
 
     Returns:
         The roots.

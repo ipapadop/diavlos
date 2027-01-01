@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run commands in the background of a session as durable jobs.
 
-A job keeps its output and its exit code in the session, so it does not need the program that
+A job keeps its output and its exit code in the session, so it doesn't need the program that
 started it. This example uses a local tmux session and starts, streams, cancels, and removes jobs
 in one program. `registry.py` finds a job again from a second program.
 

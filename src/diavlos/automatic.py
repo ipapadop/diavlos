@@ -48,7 +48,11 @@ class _Reason(NamedTuple):
 
     @classmethod
     def of_error(cls, error: Exception) -> "_Reason":
-        """Return the reason that an error gives."""
+        """Return the reason that an error gives.
+
+        Args:
+            error: The error that ruled the type out.
+        """
         return cls(str(error), type(error).__name__)
 
 
@@ -73,7 +77,7 @@ def make_request(
         mount_config: The SSHFS configuration, required when `mounts` is non-empty.
         forwards: The ports of the session to make reachable on the caller's machine.
         reverse_forwards: The ports of the caller's machine to make reachable from the session.
-        session_root_parent: The directory that will hold the session root, or `None`.
+        session_root_parent: The directory that holds the session root, or `None`.
 
     Returns:
         The request.
@@ -127,7 +131,8 @@ async def create(
         factory: The factory that knows the session classes.
         host: The host string, such as `user@address`, or `None` for the local machine.
         user_data: The value to store in the registry alongside the session.
-        create_session: What creates a session of a named type, as `Diavlos.create_session()` does.
+        create_session: A coroutine function that creates a session of a named type, as
+            `Diavlos.create_session()` does.
 
     Returns:
         The new session.
@@ -263,11 +268,11 @@ async def _check_tools(
 def _allows_next_tool(error: SessionSetupError, *, workspace_in_mount: bool) -> bool:
     """Return whether a failed creation leaves nothing behind and is the fault of the tool.
 
-    In case of doubt, it is not.
+    In case of doubt, it returns `False`.
 
     Args:
         error: The failure.
-        workspace_in_mount: `True` if the workspace was not checked because of a mount, and can
+        workspace_in_mount: `True` if the workspace wasn't checked because of a mount, and can
             therefore be why the runtime didn't start.
     """
     if error.failed_step not in _TOOL_STEPS or error.cleanup_error is not None:
@@ -285,7 +290,7 @@ def _allows_next_tool(error: SessionSetupError, *, workspace_in_mount: bool) -> 
     ):
         return False
     while cause is not None:
-        # The host did not answer, so what the attempt did there is not known.
+        # The host didn't answer, so what the attempt did there isn't known.
         if isinstance(cause, TransportError) and cause.exit_code is None:
             return False
         cause = cause.__cause__

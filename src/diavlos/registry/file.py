@@ -78,7 +78,7 @@ class FileSessionRegistry(SessionRegistry):
 
         Raises:
             RegistryConflictError: If another process changed the session.
-            RegistryDataError: If the file no longer holds a registry, or could not be loaded
+            RegistryDataError: If the file no longer holds a registry, or couldn't be loaded
                 again with the record.
             RegistryLockError: If another process holds the lock for too long.
         """

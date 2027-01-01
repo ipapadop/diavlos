@@ -71,7 +71,7 @@ class Tunnel(Protocol):
 
     @property
     def control_path(self) -> str:
-        """Control socket of the SSH master carrying the tunnel, empty when none."""
+        """The control socket of the SSH master carrying the tunnel, empty when none."""
         ...
 
     @property
@@ -85,7 +85,11 @@ class Tunnel(Protocol):
         ...
 
     def in_state(self, state: ResourceState) -> Self:
-        """Return the same tunnel recorded in another acquisition state."""
+        """Return the same tunnel recorded in another acquisition state.
+
+        Args:
+            state: The acquisition state of the copy.
+        """
         ...
 
     def to_dict(self) -> dict[str, object]:
@@ -97,7 +101,7 @@ _T = TypeVar("_T", bound=Tunnel)
 
 
 class TunnelManager(ABC, Generic[_T]):
-    """Owns one kind of tunnel of one session on the caller's machine.
+    """The tunnels of one kind that one session owns on the caller's machine.
 
     The session record, not this object, holds the tunnels: every method reads them from
     the record under the session's resource lock, so several objects built for one session
@@ -203,7 +207,7 @@ class TunnelManager(ABC, Generic[_T]):
                 if started:
                     await settled(self._rollback(existing, started))
                 if opening is None or isinstance(exc, asyncio.CancelledError):
-                    raise  # If no tunnel failed, the record could not be saved.
+                    raise  # If no tunnel failed, the record couldn't be saved.
                 raise ForwardSetupError(self._start_failure(opening)) from exc
             for tunnel in established:
                 if tunnel.tunnelled:
@@ -439,7 +443,7 @@ class TunnelManager(ABC, Generic[_T]):
             retarget: The function that `reconcile()` got.
 
         Returns:
-            Why the tunnel couldn't be restarted, or `None` if it is open.
+            The reason the tunnel couldn't be restarted, or `None` if it is open.
         """
         tunnel = current[index]
         moved = False
@@ -625,7 +629,7 @@ class TunnelManager(ABC, Generic[_T]):
         """Close the chosen tunnels, recording each one released as it closes.
 
         Args:
-            current: Every tunnel in the record, updated in place.
+            current: The list of every tunnel in the record, updated in place.
             indices: The positions in `current` of the tunnels to close.
 
         Returns:
@@ -741,7 +745,7 @@ class TunnelManager(ABC, Generic[_T]):
             command: The command.
 
         Returns:
-            Its standard output.
+            The standard output of the command.
 
         Raises:
             TransportError: If the command fails, or doesn't end in time. It is then killed.

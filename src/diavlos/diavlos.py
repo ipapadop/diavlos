@@ -239,7 +239,7 @@ class Diavlos:
             mount_config: The SSHFS configuration, required when `mounts` is non-empty.
             forwards: The ports of the session to make reachable on the caller's machine.
             reverse_forwards: The ports of the caller's machine to make reachable from the session.
-            session_root_parent: The absolute directory on the host that will hold the session root,
+            session_root_parent: The absolute directory on the host that holds the session root,
                 or `None` for `/tmp`. A type that can't use it is passed over.
             user_data: A value stored in the registry alongside the session.
 

@@ -7,7 +7,7 @@ Run this example two times:
    continue to run.
 2. `resume` loads the registry, finds the session, waits for the job, and terminates the session.
 
-If `start` stops before it is complete, `resume` releases what it left behind. Do not run the two
+If `start` stops before it is complete, `resume` releases what it left behind. Don't run the two
 commands at the same time, because `resume` would release a session that `start` still creates.
 
 `docs/registry.md` describes the registry and recovery after a crash.

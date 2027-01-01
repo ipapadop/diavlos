@@ -71,14 +71,14 @@ class TmuxSession(NamedSession):
         Args:
             transport: The transport instance to use for session initialization.
             registry: The session registry instance for storing metadata.
-            session_name: The name the tmux session will use.
+            session_name: The name the tmux session uses.
             workspace: The working directory the tmux session starts in.
             host: The host string, such as `user@address`, or `None` for local.
             mounts: The caller directories the session mounts on the destination host.
             mount_config: The SSHFS configuration, required when `mounts` is non-empty.
             forwards: The ports of the session to make reachable on the caller's machine.
             reverse_forwards: The ports of the caller's machine to make reachable from the session.
-            session_root_parent: The absolute directory on the session host that will hold the
+            session_root_parent: The absolute directory on the session host that holds the
                 session root, or `None` for `/tmp`. It must exist, and other users must not be able
                 to replace what is in it. At most 64 bytes, with the quotes that a shell needs.
 
@@ -124,7 +124,7 @@ class TmuxSession(NamedSession):
         """Map the arguments of an automatic creation to those of `create()`.
 
         Args:
-            request: What the caller asks for.
+            request: The arguments of the automatic creation.
 
         Returns:
             The arguments, with a random session name.

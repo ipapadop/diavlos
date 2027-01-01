@@ -205,7 +205,7 @@ class DtachSession(SpooledSession):
             stop_timeout: The number of whole seconds, zero or more, the dtach process has to exit
                 on `SIGTERM` before it is sent `SIGKILL` when the session is released. It is
                 recorded, so `cleanup_session()` and `reconcile()` in a later process use it too.
-            session_root_parent: The absolute directory on the session host that will hold the
+            session_root_parent: The absolute directory on the session host that holds the
                 session root, or `None` for `/tmp`. It must exist, and other users must not be able
                 to replace what is in it. At most 37 bytes, because it is
                 part of the path of a socket.
@@ -261,7 +261,7 @@ class DtachSession(SpooledSession):
         shell's stdout a pipe.
 
         Args:
-            request: What the caller asks for.
+            request: The arguments of the automatic creation.
 
         Returns:
             The arguments.
@@ -371,7 +371,7 @@ class DtachSession(SpooledSession):
 
         Over SSH, a cancellation ends only the local `ssh`, so a command that waits would stay on
         the host. Opening a FIFO to write blocks while nothing reads it, but on Linux opening it to
-        read and write does not. That descriptor is a reader while the second one is opened, and is
+        read and write doesn't. That descriptor is a reader while the second one is opened, and is
         closed before the write, which then fails if the session doesn't read. A write into a full
         FIFO waits for the shell, and fails once that is gone.
 

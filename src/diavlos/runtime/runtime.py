@@ -74,11 +74,11 @@ Without the first one, bash 3.2, the `sh` of macOS, can't read the `case` in a `
 def seconds_for_each(transport: Transport, waits: int = 1, *, most: int) -> int:
     """Return the limit of each wait in a command, so that all of them fit the limit of the command.
 
-    A wait that runs out then ends with an answer of the host, which says what did not answer. If
+    A wait that runs out then ends with an answer of the host, which says what didn't answer. If
     the transport ends the command first, the host itself seems not to answer.
 
     Args:
-        transport: The transport that will run the command.
+        transport: The transport that runs the command.
         waits: The number of waits, one after the other.
         most: The limit of a wait if there is enough time.
 
@@ -183,7 +183,7 @@ class Runtime(ABC):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_root_parent: The absolute directory on the destination host that will hold the
+            session_root_parent: The absolute directory on the destination host that holds the
                 session root, or `None` for `/tmp`.
 
         Raises:
@@ -226,7 +226,7 @@ class Runtime(ABC):
         """Read the output of the snippet from `check_command`.
 
         Args:
-            output: What the snippet printed, if it exited with 0.
+            output: The output of the snippet, if it exited with 0.
 
         Returns:
             The status of the tool.
@@ -271,7 +271,7 @@ class Runtime(ABC):
         """
 
     def bind_forwards(self, forwards: Sequence[ResolvedForward]) -> list[ResolvedForward]:
-        """Take the forwards this session will own, before the runtime is started.
+        """Take the forwards this session owns, before the runtime is started.
 
         Only a backend that must publish a port itself, such as Docker, needs these. For
         the others, a tunnel carries the forward and the runtime has no part in it.
@@ -614,7 +614,7 @@ class Runtime(ABC):
 
         Args:
             version_argument: The argument with which the program prints its version.
-            *helpers: Programs that are needed besides those of every shell backend.
+            *helpers: The programs that are needed besides those of every shell backend.
 
         Returns:
             A snippet that prints `missing <name>` for each absent program, and otherwise the
@@ -637,7 +637,7 @@ class Runtime(ABC):
         """Find the first version in a text, and compare it with the oldest usable one.
 
         Args:
-            text: What the program printed for its version.
+            text: The output of the program for its version.
             minimum: The oldest usable version, or `None` for any.
 
         Returns:
@@ -657,7 +657,7 @@ class Runtime(ABC):
         A version that names no `<major>.<minor>` is accepted.
 
         Args:
-            output: What the snippet printed.
+            output: The output of the snippet.
             minimum: The oldest usable version, or `None` for any.
 
         Returns:
@@ -736,7 +736,7 @@ class Runtime(ABC):
         """Read the sentinel that an inspection command printed.
 
         Args:
-            output: What the command printed.
+            output: The output of the command.
             locator: The locator naming the runtime.
 
         Returns:
@@ -761,7 +761,7 @@ class Runtime(ABC):
 
         Args:
             command: The program and its arguments. More shell text can follow the result.
-            seconds: The limit, or `None` for that of a probe.
+            seconds: The limit in seconds, or `None` for that of a probe.
         """
         seconds = cls._runtime_timeout_seconds if seconds is None else seconds
         return shlex.join([cls.timeout_executable, str(seconds), *command])

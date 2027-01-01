@@ -668,7 +668,7 @@ class MountManager:
         """Log what a successful reconciliation dropped and which mounts it made again.
 
         Args:
-            probed: Every reconciled mount, with the health it had before.
+            probed: The list of every reconciled mount, with the health it had before.
             dropped: The number of records of interrupted additions and removals that it dropped.
         """
         if dropped:
@@ -738,7 +738,7 @@ class MountManager:
         """Stop recording the mounts of interrupted additions and removals.
 
         Args:
-            mounts: Every mount in the record.
+            mounts: The list of every mount in the record.
 
         Returns:
             The mounts to keep, with their health.
@@ -794,7 +794,7 @@ class MountManager:
         """Mount each chosen mount in order, recording it before and after.
 
         Args:
-            mounts: Every mount in the record, updated in place.
+            mounts: The list of every mount in the record, updated in place.
             indices: The positions in `mounts` to mount.
             processed: The positions this call started on, appended to for rollback.
         """
@@ -827,7 +827,7 @@ class MountManager:
         and the recorded mount is marked released with a warning.
 
         Args:
-            mounts: Every mount in the record, updated in place.
+            mounts: The list of every mount in the record, updated in place.
             index: The position in `mounts` to release.
         """
         mount = mounts[index]
@@ -1034,7 +1034,7 @@ class MountManager:
         """Return absent or empty state for an unoccupied setup target.
 
         Args:
-            mount_path: The destination path the mount will use.
+            mount_path: The destination path the mount uses.
 
         Returns:
             The state of the target, which is absent or an empty directory.

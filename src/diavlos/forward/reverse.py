@@ -28,7 +28,7 @@ ReverseForwardCheck: TypeAlias = Callable[[ResolvedReverseForward], Awaitable[No
 
 
 class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
-    """Owns the reverse port forwards of one session on the caller's machine.
+    """The reverse port forwards of one session on the caller's machine.
 
     The session record, not this object, holds the reverse forwards: every method reads
     them from the record under the session's resource lock, so several objects built for

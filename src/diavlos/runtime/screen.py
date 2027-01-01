@@ -231,7 +231,7 @@ class ScreenRuntime(NamedRuntime):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_name: The name the screen session will use.
+            session_name: The name the screen session uses.
             workspace: The working directory the screen session starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
             shell: The shell the screen session runs.
@@ -295,7 +295,7 @@ class ScreenRuntime(NamedRuntime):
         """Read the output of the snippet from `check_command`.
 
         Args:
-            output: What the snippet printed.
+            output: The output of the snippet.
 
         Returns:
             The status of screen.
@@ -365,7 +365,7 @@ class ScreenRuntime(NamedRuntime):
         )
         connection = ScreenConnection(self.transport, handle_id, screen_dir, self.session_name)
         # Less than the limit of the transport, so that a session that never starts is told apart
-        # from a host that does not answer.
+        # from a host that doesn't answer.
         seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
         polls = min(self._start_polls, int(seconds / self._start_poll_seconds))
         wait = self._wait_present_command(connection, self.session_name, polls)
@@ -403,7 +403,7 @@ class ScreenRuntime(NamedRuntime):
     async def probe(cls, connection: ScreenConnection, locator: str) -> RuntimeStatus:
         """Inspect screen and the shell of the session through a bounded positive-sentinel command.
 
-        The check runs inside the session's private SCREENDIR, so it cannot match another
+        The check runs inside the session's private SCREENDIR, so it can't match another
         session's socket.
 
         Args:
@@ -553,7 +553,7 @@ class ScreenRuntime(NamedRuntime):
 
     @classmethod
     def _windows_command(cls, screen_dir: str) -> str:
-        """Render the command that prints the process ID of the shell in each window.
+        """Render what `_shells_command` returns, from the private SCREENDIR alone.
 
         Args:
             screen_dir: The private SCREENDIR of the session.

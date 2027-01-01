@@ -114,7 +114,7 @@ class Task:
         rules: What the agent may look at, and how it answers.
         by_hand: The instructions for an agent without Diavlos.
         subject: What the agent manages.
-        seed: The start of the seed. It is not always the name of the task, but the recorded runs used it.
+        seed: The start of the seed. It isn't always the name of the task, but the recorded runs used it.
         remote: Whether the task needs the remote host.
         names_guide: Whether the prompt names the local copy of the guide.
         kills_first: Whether the first agent is killed as soon as its jobs run.
@@ -138,7 +138,7 @@ def call(*command: str | Path, check: bool = True) -> str:
 
     Args:
         command: The program and its arguments.
-        check: Whether a status other than 0 is an error.
+        check: If `True`, raises an error for a status other than 0. If `False`, ignores the status.
     """
     return subprocess.run(command, check=check, capture_output=True, text=True).stdout.strip()
 
@@ -190,7 +190,7 @@ def _ended(commands: list[str]) -> list[str]:
 
 
 def _missing(answer: str, values: dict[str, object]) -> list[str]:
-    """Name the values that an answer does not contain as a whole number or word."""
+    """Name the values that an answer doesn't contain as a whole number or word."""
     return [
         name
         for name, value in values.items()
@@ -244,7 +244,7 @@ End the session when you are done."""
 def _same_shell(run: Run, steps: int) -> list[str]:
     """Check that all steps ran in order, and in one shell.
 
-    An agent can repeat steps, for example if it lost the output. That costs more, but is not wrong.
+    An agent can repeat steps, for example if it lost the output. That costs more, but isn't wrong.
     """
     audit = run.directory / "audit"
     lines = [line.split() for line in audit.read_text().splitlines()] if audit.exists() else []

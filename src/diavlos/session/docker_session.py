@@ -280,7 +280,7 @@ class DockerSession(Session):
                 this long.
             options: The options that configure the container, such as its environment, user, or
                 limits. `None` lets the image decide.
-            session_root_parent: The absolute directory on the Docker host that will hold the
+            session_root_parent: The absolute directory on the Docker host that holds the
                 session root, or `None` for `/tmp`. It must exist, and other users must not be able
                 to replace what is in it.
 
@@ -352,7 +352,7 @@ class DockerSession(Session):
         """Map the arguments of an automatic creation to those of `create()`.
 
         Args:
-            request: What the caller asks for.
+            request: The arguments of the automatic creation.
 
         Returns:
             The arguments, with the workspace as the working directory in the container.
@@ -831,7 +831,8 @@ class DockerSession(Session):
 
         Args:
             command: The command string, for an error.
-            run: Runs the command until its output ends, and returns the ID of the exec. Blocks.
+            run: A blocking function that runs the command until its output ends, and returns the ID
+                of the exec.
 
         Returns:
             The exit code.
@@ -871,8 +872,8 @@ class DockerSession(Session):
             command: The command string to run.
             cwd: The directory in the container to run it in, or `None` for the container's own.
             env: The environment variables to set for it, or `None`.
-            stdout: What takes the standard output as it arrives.
-            stderr: What takes the standard error.
+            stdout: The object that takes the standard output as it arrives.
+            stderr: The object that takes the standard error as it arrives.
 
         Returns:
             The ID of the exec, which has the exit code once the command has ended.
@@ -1042,7 +1043,7 @@ def _refuse_to_retarget(
     """Stand in for a retarget function of a container that can't be asked.
 
     Args:
-        reason: Why it can't be asked.
+        reason: The reason it can't be asked, for the error.
 
     Raises:
         ForwardSetupError: Always.

@@ -48,11 +48,14 @@ def read_instructions(name: str, checkout: Path) -> str | None:
     """Return the text that a prompt gives the agent about its tools.
 
     Args:
-        name: One of `INSTRUCTIONS`.
+        name: The name of the instructions, one of `INSTRUCTIONS`.
         checkout: The checkout of Diavlos to measure.
 
     Returns:
         The text; `None` for `tmux-plain` and `guide`, which have none.
+
+    Raises:
+        ValueError: If the quick reference of the checkout has no text to copy.
     """
     if name in BY_HAND:
         return BY_HAND[name]
@@ -178,7 +181,7 @@ def _run_agent(
         prompt: The file with the prompt.
         agent: The number of the agent.
         options: The arguments of the program.
-        kill_at: Kill the agent a moment after this event.
+        kill_at: The event that has the agent killed a moment later, or `None` for none.
     """
     return agents.run_agent(
         [*AGENT, *agents.limits(options.max_usd, options.model)],
@@ -312,7 +315,7 @@ def main(arguments: list[str] | None = None) -> int:
         arguments: The arguments; those of the process by default.
 
     Returns:
-        1 if a run failed or had a wrong result, else 0.
+        The exit status: 1 if a run failed or had a wrong result; 0 otherwise.
     """
     options = _parse(arguments)
     if options.command == "report":

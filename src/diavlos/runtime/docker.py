@@ -200,7 +200,7 @@ class DockerRuntime(Runtime):
             stop_timeout: The number of seconds the container has to exit on `SIGTERM` before Docker
                 kills it, recorded so that every later release uses them.
             options: The options that configure the container, or `None` to let the image decide.
-            session_root_parent: The directory on the Docker host that will hold the session root,
+            session_root_parent: The directory on the Docker host that holds the session root,
                 or `None` for `/tmp`.
 
         Raises:
@@ -228,7 +228,7 @@ class DockerRuntime(Runtime):
 
         Returns:
             The status of Docker. A daemon that can't be reached, or doesn't answer within
-            `CHECK_SECONDS`, is not usable.
+            `CHECK_SECONDS`, isn't usable.
         """
         version = reason = None
         try:
@@ -351,7 +351,7 @@ class DockerRuntime(Runtime):
             handle_id: The preallocated session handle.
 
         Returns:
-            The session data naming the container this creation will own.
+            The session data naming the container this creation owns.
         """
         self.name = self.name or f"diavlos-{handle_id}"
         data: dict[str, Any] = {

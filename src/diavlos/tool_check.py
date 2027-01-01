@@ -2,7 +2,7 @@
 """One command that checks the shell tools of a host.
 
 Each runtime supplies a snippet and reads its output. The command runs each snippet with a time
-limit, between markers that name the session type, so that a tool that fails or hangs does not
+limit, between markers that name the session type, so that a tool that fails or hangs doesn't
 affect the others. The check writes nothing on the host.
 """
 
@@ -26,7 +26,7 @@ _WORKSPACE_MARKER = "__DIAVLOS_WORKSPACE__"
 _TIMED_OUT_STATUSES = TIMED_OUT_STATUSES | {137}
 """The statuses of a time limit, and of a command that `SIGKILL` ended."""
 _NOT_RUN = -1
-"""Stands for the status of a snippet that was not run, because nothing can limit its time."""
+"""Stands for the status of a snippet that wasn't run, because nothing can limit its time."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +59,7 @@ async def check_host(
         The status of each tool and of the workspace.
 
     Raises:
-        TransportError: If the command fails, or does not print what was asked for.
+        TransportError: If the command fails, or doesn't print what was asked for.
     """
     checks = [
         (runtime, snippet)

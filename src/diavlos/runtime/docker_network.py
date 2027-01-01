@@ -231,11 +231,11 @@ async def runs_in_virtual_machine(
 
 
 def bind_declared(forwards: Sequence[ResolvedForward], *, local: bool) -> list[ResolvedForward]:
-    """Point forwards at the ports a container will publish, as far as they are known.
+    """Point forwards at the ports a container publishes, as far as they are known.
 
     Args:
         forwards: The forwards resolved to their local ports.
-        local: `True` if the container will run on the caller's machine; `False` otherwise.
+        local: `True` if the container runs on the caller's machine; `False` otherwise.
 
     Returns:
         The forwards. A local container publishes each at its local port; a remote one's

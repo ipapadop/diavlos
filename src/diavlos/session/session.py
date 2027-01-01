@@ -204,7 +204,7 @@ class Session(ABC):
         and must not reach the host. Refuse what the type can't take, rather than ignore it.
 
         Args:
-            request: What the caller asks for.
+            request: The arguments of the automatic creation.
 
         Returns:
             The keyword arguments of `create()`, except `host`, which is always passed.

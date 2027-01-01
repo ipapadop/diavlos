@@ -26,7 +26,7 @@ class ToolStatus:
         session_type: The name of the session type.
         version: The version of the tool, or `None` if it is absent or not readable.
         features: What sessions of the type can do.
-        reason: Why the tool is not usable, or `None` if it is usable. It is logged, so it must
+        reason: Why the tool isn't usable, or `None` if it is usable. It is logged, so it must
             not hold the output of a command or a private value.
     """
 

@@ -150,7 +150,7 @@ class RegistryFile:
 
         Args:
             handle_id: The handle of a session in the registry.
-            stream: `stdout` or `stderr`.
+            stream: The name of the stream: `stdout` or `stderr`.
 
         Returns:
             A path in a directory beside the registry.
@@ -165,7 +165,7 @@ class RegistryFile:
 
         Args:
             handle_id: The handle of a session in the registry.
-            stream: `stdout` or `stderr`.
+            stream: The name of the stream: `stdout` or `stderr`.
             text: The output.
 
         Returns:
@@ -368,7 +368,7 @@ class TimeLimit:
 
         Args:
             awaitable: The awaitable to wait for.
-            outcome: What the error says about the command.
+            outcome: The text about the command for the error.
             extra: The number of seconds to wait longer.
 
         Returns:
@@ -823,8 +823,8 @@ async def create_recorded(
     Args:
         file: The registry file.
         args: The parsed arguments.
-        start: Creates the session through the entry point of the host, and stores the data that
-            it is given as `user_data`.
+        start: A coroutine function that creates the session through the entry point of the host,
+            and stores the data that it is given as `user_data`.
 
     Returns:
         The session. The caller closes it.
@@ -1230,11 +1230,12 @@ async def write_output(
     The end is the larger part, because most programs report their result there.
 
     Args:
-        stdout: What the command wrote to stdout.
-        stderr: What the command wrote to stderr.
+        stdout: The text that the command wrote to stdout.
+        stderr: The text that the command wrote to stderr.
         limit: The most lines to print of each stream, or -1 to print all.
-        save: Keeps a stream that is printed in part, given its name and its text, and returns the
-            file. `None` if the output can be read again. If it fails, all lines are printed.
+        save: A function that keeps a stream that is printed in part, given its name and its text,
+            and returns the file. If it fails, all lines are printed. `None` if the output can be
+            read again.
     """
     for name, text, stream in (("stdout", stdout, sys.stdout), ("stderr", stderr, sys.stderr)):
         count = text.count("\n") + (not text.endswith("\n") and bool(text))
@@ -1479,7 +1480,7 @@ async def report_all(registry: SessionRegistry) -> list[dict[str, Any]]:
         registry: The registry holding the sessions.
 
     Returns:
-        The rows. The jobs and forwards are `None` if they were not read.
+        The rows. The jobs and forwards are `None` if they weren't read.
     """
     slots = asyncio.Semaphore(PROBE_WORKERS)
     statuses = await probe(registry)
@@ -2204,7 +2205,7 @@ def add_unrecorded_options(parser: argparse.ArgumentParser, purpose: str) -> Non
 
     Args:
         parser: The parser of the command.
-        purpose: What `--unrecorded` does.
+        purpose: The help text for `--unrecorded`.
     """
     parser.add_argument("--unrecorded", action="store_true", help=purpose)
     parser.add_argument(
@@ -2367,7 +2368,7 @@ def add_environment_option(parser: argparse.ArgumentParser, purpose: str) -> Non
 
     Args:
         parser: The parser of the command.
-        purpose: What the variables are for.
+        purpose: The use of the variables, for the help text.
     """
     parser.add_argument(
         "--env",
@@ -2501,8 +2502,8 @@ def add_tunnel_command(
         add_parser: The function that adds a command.
         name: The name of the command.
         handle: The parser of the handle, which the command takes first.
-        summary: What the command does.
-        exposure: Who can connect to the port.
+        summary: A description of what the command does.
+        exposure: A description of who can connect to the port.
         port: The name of the argument for the port to reach.
         listen_option: The option for the port to listen on.
         address_option: The option for the address of the port to reach.

@@ -38,7 +38,7 @@ class Outcome:
         calls: The number of tool calls.
         skill: Whether the agent loaded the skill.
         diavlos: Whether a later call runs `diavlos-cli` or imports the library.
-        error: Why the agent did not end by itself, or empty.
+        error: Why the agent didn't end by itself, or empty.
     """
 
     answer: str
@@ -118,7 +118,17 @@ def _clean(run: Run) -> None:
 
 
 def run_case(name: str, number: int, options: argparse.Namespace, *, skill: bool) -> dict[str, Any]:
-    """Run one agent on a case, and check what it left."""
+    """Run one agent on a case, and check what it left.
+
+    Args:
+        name: The name of the case, a key of `CASES`.
+        number: The number of the run.
+        options: The arguments of the program.
+        skill: `True` if the agent gets the skill; `False` otherwise.
+
+    Returns:
+        The row for the report, which is also saved as `result.json` in the directory of the run.
+    """
     case = CASES[name]
     directory = options.out / f"{name}-{'skill' if skill else 'none'}-{number}"
     (directory / "work").mkdir(parents=True)
@@ -152,7 +162,16 @@ def run_case(name: str, number: int, options: argparse.Namespace, *, skill: bool
 
 
 def try_request(entry: dict[str, Any], number: int, options: argparse.Namespace) -> Outcome:
-    """Give an agent a request, to see whether it loads the skill. It can only read files."""
+    """Give an agent a request, to see whether it loads the skill. It can only read files.
+
+    Args:
+        entry: The entry of `triggers.json`, with the request and the files for the agent.
+        number: The number of the run.
+        options: The arguments of the program.
+
+    Returns:
+        The outcome. An agent that only ran out of turns counts as one without an error.
+    """
     text = entry["request"]
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory) / "work"
@@ -179,7 +198,11 @@ def try_request(entry: dict[str, Any], number: int, options: argparse.Namespace)
 
 
 def report(rows: list[dict[str, Any]]) -> str:
-    """Return a Markdown table of the correct runs, the use of the skill, and the mean cost."""
+    """Return a Markdown table of the correct runs, the use of the skill, and the mean cost.
+
+    Args:
+        rows: The rows that `run_case()` returned.
+    """
     lines = ["| Case | Skill | Correct | Loaded the skill | Mean tool calls | Mean cost |"]
     lines.append("|---|---|---:|---:|---:|---:|")
     for key in dict.fromkeys((row["case"], row["with_skill"]) for row in rows):

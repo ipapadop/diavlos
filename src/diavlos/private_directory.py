@@ -46,7 +46,7 @@ def safe_parent_command(parent: PurePosixPath) -> str:
     above `parent` aren't checked.
 
     Args:
-        parent: The directory that will hold the root.
+        parent: The directory that holds the root.
 
     Returns:
         A shell command that exits non-zero, with a message on standard error, if `parent` isn't
@@ -119,7 +119,7 @@ def _require_directory(path: str, tests: str, message: str) -> str:
     Args:
         path: The path to check, which `find` doesn't follow if it is a symlink.
         tests: The `find` tests, as shell text.
-        message: What to print on standard error.
+        message: The text to print on standard error.
 
     Returns:
         The shell command.

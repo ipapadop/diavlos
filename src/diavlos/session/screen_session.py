@@ -89,7 +89,7 @@ class ScreenSession(NamedSession):
         Args:
             transport: The transport instance to use for session initialization.
             registry: The session registry instance for storing metadata.
-            session_name: The name the screen session will use.
+            session_name: The name the screen session uses.
             workspace: The working directory the screen session starts in.
             host: The host string, such as `user@address`, or `None` for local.
             mounts: The caller directories the session mounts on the destination host.
@@ -136,7 +136,7 @@ class ScreenSession(NamedSession):
         """Map the arguments of an automatic creation to those of `create()`.
 
         Args:
-            request: What the caller asks for.
+            request: The arguments of the automatic creation.
 
         Returns:
             The arguments, with a random session name.

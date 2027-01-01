@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Change the version everywhere, and close the `Unreleased` section of the changelog.
 
-It changes only files, and does not commit, tag, or publish. See `docs/releasing.md`.
+It changes only files, and doesn't commit, tag, or publish. See `docs/releasing.md`.
 """
 
 import argparse
@@ -33,7 +33,7 @@ def prepare(root: Path, new: str, date: dt.date) -> str:
         The old version.
 
     Raises:
-        ValueError: The version is not newer, or a file does not have the expected text. No file is
+        ValueError: If the version isn't newer, or a file doesn't have the expected text. No file is
             changed then.
     """
     old = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
