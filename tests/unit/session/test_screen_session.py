@@ -144,16 +144,27 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
 
 
 async def test_interactive_shell_uses_private_screendir(
-    mock_transport: MagicMock, screen_session: ScreenSession
+    mock_transport: MagicMock,
+    screen_session: ScreenSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """Interactive attach runs in the session's private SCREENDIR."""
+    """Interactive attach runs in the session's private SCREENDIR, in place of the shell."""
+    program = tmp_path / "screen"
+    program.write_text('#!/bin/sh\necho "$$ $SCREENDIR $*"\n')
+    program.chmod(0o700)
+    monkeypatch.setattr(ScreenRuntime, "executable", str(program))
+
     await screen_session.interactive_shell()
 
     command = mock_transport.interactive.call_args.args[0]
-    assert command.startswith("exec ")
-    assert "/tmp/diavlos-session-test-handle/screen" in command
-    assert " -r" in command
-    assert "test-session" in command
+    result = subprocess.run(
+        ["/bin/sh", "-c", f"echo $$; {command}"], capture_output=True, text=True, check=False
+    )
+    shell_pid, _, attached = result.stdout.partition("\n")
+    assert attached == (
+        f"{shell_pid} /tmp/diavlos-session-test-handle/screen -S test-session -r\n"
+    ), result.stderr
 
 
 async def test_capture_output_hardcopies_in_private_screendir(
