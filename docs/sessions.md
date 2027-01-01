@@ -364,6 +364,7 @@ A non-zero exit code is a result, not an error. To raise `SessionExecutionError`
 | `cwd` | Runs this command in the given directory, which must be an absolute path. If the session cannot enter it, the command does not run and the exit code is not zero. |
 | `env` | Adds variables to the environment of the session for this command. They override variables of the same name. |
 | `timeout` | Limits the wait, in seconds. If the command has not finished in that time, `exec_cmd()` raises `SessionTimeoutError`. |
+| `max_output_bytes` | Returns only the end of a longer output. See [Limit the output](#limit-the-output). |
 
 A timeout leaves the command running, because sessions outlive the caller by design. Its result is
 then lost to the caller. The `stdout` and `stderr` of the exception hold the end of what the command
@@ -387,6 +388,29 @@ exception hold the end of what that command had written.
 The timeout also covers a host that stops answering. Diavlos gives each call to the host at least
 five seconds, so that a slow connection is not mistaken for a silent one. On a silent host, the
 exception can therefore come up to five seconds after the timeout.
+
+### Limit the output
+
+By default, a result holds all of the output in memory. To get only the end of a long one, where most
+programs report their errors, set `max_output_bytes`. It applies to stdout and to stderr each:
+
+```python
+result = await session.exec_cmd("make -j8", timeout=600, max_output_bytes=4000)
+if result.truncated:
+    print(f"The last part of {result.stdout_size} bytes:")
+print(result.stdout)
+```
+
+- `stdout_size` and `stderr_size` are the numbers of bytes that the command wrote. Without a limit, they
+  are `None`.
+- `truncated` tells whether a stream was cut. The exit code is that of the command in any case.
+- A cut never splits a UTF-8 character, so the text can be up to three bytes shorter than the limit.
+- After a timeout, the exception holds at most this much of each stream, and never more than 64 KiB.
+- `exec_cmd()` does not keep the rest. If you could need it, start a [durable job](#durable-jobs), which
+  keeps all of its output, and pass `max_output_bytes` to `wait()`.
+- In tmux, screen, and dtach sessions, and for jobs of every type, only the end is sent to your
+  program. For `exec_cmd()` in Docker, the daemon sends all of the output, but your program keeps only
+  the end.
 
 ### Backend differences
 
@@ -529,14 +553,14 @@ print(result.exit_code, result.stdout)
 | `session.get_job(job_id)` | Returns the job, or `None` if the session has no such job. |
 | `session.list_jobs()` | Returns the jobs, oldest first. Use it if your program ended before it saved an ID. |
 | `job.status()` | Returns the [status](#job-status). |
-| `job.stream(follow=True)` | Yields the output from the start, as `JobOutput` objects with a `stream` and a `text`. It ends with the job, or with `follow=False` after the present output. |
-| `job.wait(timeout=)` | Waits for the end and returns a `CommandResult`. On a timeout, it raises `SessionTimeoutError`, and the job keeps running. |
+| `job.stream(follow=True, tail_bytes=)` | Yields the output from the start, as `JobOutput` objects with a `stream` and a `text`. It ends with the job, or with `follow=False` after the present output. With `tail_bytes`, it starts that many bytes before the end of each stream, and still yields all that the job writes later. |
+| `job.wait(timeout=, max_output_bytes=)` | Waits for the end and returns a `CommandResult`. With `max_output_bytes`, the result has only the [end of a longer output](#limit-the-output). On a timeout, it raises `SessionTimeoutError`, and the job keeps running. |
 | `job.cancel()` | Ends the processes of the job: `SIGTERM`, then `SIGKILL` after at least two seconds. |
 | `job.remove()` | Deletes the output and the exit code of a job that has ended. |
 
 Reading a job does not change it, so you can call `stream()` and `wait()` again. The output stays in
 the session until you call `remove()` or end the session. It has no size limit, and `wait()` holds
-all of it in memory. For a large output, use `stream()`.
+all of it in memory. For a large output, use `stream()`, or `wait()` with `max_output_bytes`.
 
 ### Job status
 

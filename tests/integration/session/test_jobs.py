@@ -98,6 +98,28 @@ async def test_job_is_read_from_a_rebuilt_session(
         assert await rebuilt.get_job(job.id) is None
 
 
+@pytest.mark.parametrize(("backend", "transport_fixture"), [*LOCAL_BACKENDS, SSH_TMUX, SSH_DOCKER])
+async def test_limited_output(
+    request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
+) -> None:
+    """A command and a job report the end of a long output in the same way."""
+    _, session = await _create(request, backend, transport_fixture, tmp_path)
+    command = "seq 1 200000; printf 'aé' >&2; (exit 3)"
+    size = len("".join(f"{number}\n" for number in range(1, 200_001)))
+
+    executed = await session.exec_cmd(command, timeout=20, max_output_bytes=8)
+    job = await session.start_job(command)
+    waited = await job.wait(timeout=20, max_output_bytes=8)
+    tail = [part async for part in job.stream(follow=False, tail_bytes=1)]
+
+    for result in (executed, waited):
+        assert (result.exit_code, result.stdout, result.stderr) == (3, "\n200000\n", "aé")
+        assert (result.stdout_size, result.stderr_size, result.truncated) == (size, 3, True)
+    assert [(part.stream, part.text) for part in tail] == [("stdout", "\n")]
+    everything = await session.exec_cmd(command, timeout=20)
+    assert (len(everything.stdout), everything.truncated) == (size, False)
+
+
 @pytest.mark.parametrize(("backend", "transport_fixture"), LOCAL_BACKENDS)
 async def test_session_stays_free(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path

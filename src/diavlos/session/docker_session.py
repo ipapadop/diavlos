@@ -15,7 +15,15 @@ import docker
 from docker.utils import socket as docker_socket
 
 from diavlos.automatic_request import AutomaticRequest
-from diavlos.command import CommandResult, partial_text, validate_command_scope
+from diavlos.command import (
+    CommandResult,
+    OutputEnd,
+    limited_result,
+    partial_limit,
+    partial_text,
+    validate_command_scope,
+    validate_output_limit,
+)
 from diavlos.concurrency import call_in_thread, settled, within
 from diavlos.container_options import ContainerOptions
 from diavlos.exceptions import (
@@ -432,6 +440,7 @@ class DockerSession(Session):
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        max_output_bytes: int | None = None,
     ) -> CommandResult:
         """Run a command through a shell in the container and report how it ended.
 
@@ -444,29 +453,44 @@ class DockerSession(Session):
             env: The environment variables to set for the command, over those of the container.
             timeout: The number of seconds to wait for the command to finish, or `None` to wait
                 indefinitely.
+            max_output_bytes: The most bytes of each output stream to return, or `None` for all. Of
+                a longer one, the result has the end, and its full size.
 
         Returns:
             The command's exit code and captured output.
 
         Raises:
-            ValueError: If `cwd` isn't absolute, or `env` has an invalid variable name.
+            ValueError: If `cwd` isn't absolute, `env` has an invalid variable name, or
+                `max_output_bytes` is negative.
             SessionTimeoutError: If the command doesn't finish before `timeout` elapses. The exec
                 keeps running in the container.
             SessionExecutionError: If the Docker daemon can't run the command.
         """
         validate_command_scope(cwd, env)
+        validate_output_limit(max_output_bytes, "max_output_bytes")
         logger.debug("Running a command in session %r", self.handle_id)
         # Filled by the thread, so that a timeout can report what has arrived.
-        stdout, stderr = bytearray(), bytearray()
+        stdout, stderr = OutputEnd(max_output_bytes), OutputEnd(max_output_bytes)
         try:
-            return await within(
+            exit_code = await within(
                 call_in_thread(partial(self._exec_run, command, cwd, env, stdout, stderr)), timeout
             )
         except TimeoutError:
             msg = f"Command did not finish within {timeout} seconds: {command}"
+            limit = partial_limit(max_output_bytes)
             raise SessionTimeoutError(
-                msg, stdout=partial_text(stdout), stderr=partial_text(stderr)
+                msg,
+                stdout=partial_text(stdout.data, limit),
+                stderr=partial_text(stderr.data, limit),
             ) from None
+        return limited_result(
+            command,
+            exit_code,
+            stdout.text(),
+            stderr.text(),
+            sizes=(stdout.size, stderr.size),
+            limit=max_output_bytes,
+        )
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:
         """Return the tail of the container's logs.
@@ -800,20 +824,20 @@ class DockerSession(Session):
         command: str,
         cwd: str | None,
         env: Mapping[str, str] | None,
-        stdout: bytearray,
-        stderr: bytearray,
-    ) -> CommandResult:
+        stdout: OutputEnd,
+        stderr: OutputEnd,
+    ) -> int:
         """Run one command in the container and separate its two output streams.
 
         Args:
             command: The command string to run.
             cwd: The directory in the container to run it in, or `None` for the container's own.
             env: The environment variables to set for it, or `None`.
-            stdout: The buffer that takes the standard output as it arrives.
-            stderr: The buffer for the standard error.
+            stdout: What takes the standard output as it arrives.
+            stderr: What takes the standard error.
 
         Returns:
-            The exit code, standard output, and standard error.
+            The exit code.
 
         Raises:
             SessionExecutionError: If the Docker daemon can't run the command, or reports no exit
@@ -839,12 +863,7 @@ class DockerSession(Session):
         if exit_code is None:
             msg = f"The Docker daemon reported no exit code for the command: {command}"
             raise SessionExecutionError(msg)
-        return CommandResult(
-            command,
-            int(exit_code),
-            stdout.decode(errors="replace"),
-            stderr.decode(errors="replace"),
-        )
+        return int(exit_code)
 
     async def _run_docker_cp(self, staging: PurePosixPath, source: str, destination: str) -> None:
         """Run `docker cp` on the Docker host in a way that `_host_staging` can stop.

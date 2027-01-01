@@ -4,7 +4,7 @@ import shlex
 import pytest
 
 from diavlos import CommandResult
-from diavlos.command import PARTIAL_OUTPUT_BYTES, partial_text, validate_command_scope
+from diavlos.command import PARTIAL_OUTPUT_BYTES, OutputEnd, partial_text, validate_command_scope
 from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime import DtachStartCommand, TmuxNewSessionCommand
 from diavlos.runtime.screen import ScreenStartCommand
@@ -138,3 +138,38 @@ def test_variable_names(name: str) -> None:
 )
 def test_partial_text(output: bytes, expected: str) -> None:
     assert partial_text(output) == expected
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [(None, "é€ab"), (7, "é€ab"), (6, "€ab"), (4, "ab"), (1, "b"), (0, "")],
+)
+def test_output_end(limit: int | None, expected: str) -> None:
+    end = OutputEnd(limit)
+    for byte in "é€ab".encode():
+        end.extend(bytes([byte]))
+
+    assert (end.size, end.text()) == (7, expected)
+
+
+def test_partial_text_while_the_buffer_shrinks() -> None:
+    """After a timeout, the thread of a Docker command still changes the buffer."""
+
+    class Shrinking(bytearray):
+        def __len__(self) -> int:
+            size = super().__len__()
+            del self[: size - 4]
+            return size
+
+    assert partial_text(Shrinking(b"x" * 100 + b"last"), 4) == "last"
+
+
+def test_output_end_drops_the_rest() -> None:
+    """A long output must not stay in memory."""
+    end = OutputEnd(10)
+    for _ in range(100):
+        end.extend(b"x" * 9_999 + b"y")
+
+    assert end.size == 1_000_000
+    assert end.text() == "x" * 9 + "y"
+    assert len(end.data) < 2 * PARTIAL_OUTPUT_BYTES

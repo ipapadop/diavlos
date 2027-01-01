@@ -11,6 +11,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path, PurePosixPath
@@ -27,6 +28,8 @@ from diavlos.exceptions import (
 )
 from diavlos.private_directory import private_directory_command
 from diavlos.session.spool import (
+    _decoded,
+    _read_command,
     _wait_command,
     drop_command,
     run_spooled,
@@ -70,7 +73,7 @@ class FakeSpoolTransport(Transport):
         rendered = command.render() if isinstance(command, Command) else command
         self.commands.append(rendered)
         match = SENTINEL_PATTERN.search(rendered)
-        if match is None or rendered.startswith("tail "):
+        if match is None or rendered.startswith("{ tail "):
             return ""
         self.polls += 1
         if self.polls <= self.pending_polls:
@@ -417,13 +420,16 @@ class CountingTransport(LocalTransport):
     def __init__(self, limit: float | None = None) -> None:
         self.limit = limit
         self.commands: list[str] = []
+        self.received = 0
 
     def call_time_limit(self) -> float | None:
         return self.limit
 
     async def run(self, command: str | Command) -> str:
         self.commands.append(str(command))
-        return await super().run(command)
+        output = await super().run(command)
+        self.received += len(output)
+        return output
 
 
 @pytest.mark.usefixtures("local_session_root")
@@ -617,6 +623,86 @@ async def test_non_text_output(local_session_root) -> None:
     assert result.stdout == "a\N{REPLACEMENT CHARACTER}b"
 
 
+@pytest.mark.parametrize(
+    ("limit", "stdout", "truncated"),
+    [(7, "é€ab", False), (6, "€ab", True), (4, "ab", True), (0, "", True)],
+)
+async def test_end_of_the_output(
+    local_session_root, limit: int, stdout: str, *, truncated: bool
+) -> None:
+    result = await run_spooled(
+        LocalTransport(),
+        _shell_line,
+        session_root=_root(),
+        command="printf 'é€ab'; (exit 3)",
+        max_output_bytes=limit,
+    )
+
+    assert (result.exit_code, result.stdout, result.stderr) == (3, stdout, "")
+    assert (result.stdout_size, result.stderr_size, result.truncated) == (7, 0, truncated)
+
+
+async def test_only_the_end_is_read(local_session_root) -> None:
+    """The rest must not cross the network, and must not stay on the host either."""
+    transport = CountingTransport()
+
+    result = await run_spooled(
+        transport,
+        _shell_line,
+        session_root=_root(),
+        command="head -c 1000000 /dev/zero | tr '\\0' x",
+        max_output_bytes=10,
+    )
+
+    assert (result.stdout, result.stdout_size) == ("x" * 10, 1_000_000)
+    assert transport.received < 1000
+    assert not list(Path(_root() / "exec").iterdir())
+
+
+async def test_output_grows_while_its_end_is_read(tmp_path: Path) -> None:
+    """A process that the command left behind can write between two steps of one read."""
+    output = tmp_path / "out"
+    output.write_text("old")
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    writer = f"printf ' and new' >>{shlex.quote(str(output))}"
+    for name in ("tail", "wc"):  # Each of them writes more once it has read.
+        program = programs / name
+        program.write_text(f'#!/bin/sh\n{shutil.which(name)} "$@"\n{writer}\n')
+        program.chmod(0o755)
+
+    command = f"PATH={shlex.quote(str(programs))}:$PATH; {_read_command(str(output), 5)}"
+    text, size = _decoded(await LocalTransport().run(command), 5)
+
+    assert (text, size) == ("old", len("old and new"))  # The size tells that there is more.
+
+
+async def test_failed_read_of_the_end(tmp_path: Path) -> None:
+    """The status of `tail` is lost in its pipeline, so an empty output must not pass for one."""
+    output = tmp_path / "out"
+    output.write_text("text")
+    command = f"tail() {{ return 1; }}; {_read_command(str(output), 5)}"
+
+    with pytest.raises(TransportError, match="could not be read"):
+        _decoded(await LocalTransport().run(command), 5)
+
+
+async def test_huge_limit(local_session_root) -> None:
+    """Not every `tail` takes a number of 64 bits."""
+    transport = CountingTransport()
+
+    result = await run_spooled(
+        transport,
+        _shell_line,
+        session_root=_root(),
+        command="printf text",
+        max_output_bytes=sys.maxsize,
+    )
+
+    assert (result.stdout, result.truncated) == ("text", False)
+    assert str(sys.maxsize) not in "".join(transport.commands)
+
+
 async def test_line_endings_are_kept(local_session_root) -> None:
     """A transport decodes what a command prints, which rewrites a carriage return."""
     result = await run_spooled(
@@ -681,7 +767,7 @@ async def test_timeout_keeps_spool() -> None:
     # Only the poll marks the spool as read, and only once the exit code exists.
     *polls, partial = transport.commands[1:]
     assert all("if [ -f " in command for command in polls)
-    assert partial.startswith("tail -c ")
+    assert partial.startswith("{ tail -c ")
     # The output can't be read here, and the timeout is what counts.
     assert (raised.value.stdout, raised.value.stderr) == ("", "")
 

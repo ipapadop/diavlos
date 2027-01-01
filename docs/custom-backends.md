@@ -136,7 +136,7 @@ Set `registry_schema` and `runtime_class`, then implement these methods. All of 
 | `from_registry_data(data, transport, registry)` | Build the session from its record, then call `session._reconcile_resources()`, which restores the mounts and forwards. |
 | `runtime_data()` | Return the fields that locate the runtime when the record is gone. |
 | `run_cmd(command)` | Send a command and do not wait for it. |
-| `exec_cmd(command, ...)` | Run a command and return its exit code and output. |
+| `exec_cmd(command, ...)` | Run a command and return its exit code and output. If you take `max_output_bytes`, return the end of a longer output, and set the sizes and `truncated` of the `CommandResult`. Diavlos itself never passes it. |
 | `capture_output(lines=...)` | Return the recent output of the session. |
 | `interactive_shell()` | Attach the terminal of the caller to the session. |
 

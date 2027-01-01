@@ -13,7 +13,12 @@ from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Literal
 
-from diavlos.command import CommandResult
+from diavlos.command import (
+    CommandResult,
+    limited_result,
+    skip_cut_character,
+    validate_output_limit,
+)
 from diavlos.concurrency import map_bounded, settled, within
 from diavlos.exceptions import (
     SessionExecutionError,
@@ -193,32 +198,38 @@ class Job:
         """
         return (await self._probe()).status
 
-    async def stream(self, *, follow: bool = True) -> AsyncGenerator[JobOutput]:
-        """Yield what the job wrote, from the start.
+    async def stream(
+        self, *, follow: bool = True, tail_bytes: int | None = None
+    ) -> AsyncGenerator[JobOutput]:
+        """Yield what the job wrote.
 
         The order of the two streams relative to each other isn't kept.
 
         Args:
             follow: If `True`, also yields what the job writes from now on, and ends with the job.
                 If `False`, ends once the present output was read.
+            tail_bytes: The most bytes of the present output of each stream to yield, from its end,
+                or `None` to start at the beginning. It doesn't limit what the job writes later.
 
         Yields:
             Each part of the output. Bytes that aren't UTF-8 are replaced.
 
         Raises:
+            ValueError: If `tail_bytes` is negative.
             SessionExecutionError: If the files of the job no longer exist.
             TransportError: If the session host can't be reached.
         """
-        readers = self._readers()
+        validate_output_limit(tail_bytes, "tail_bytes")
+        probe = await self._probe()
+        readers = self._readers(probe.sizes, tail_bytes)
         interval = _MIN_POLL_SECONDS
         while True:
-            probe = await self._probe()
             last = probe.ended or not follow
             wrote = False
             for reader in readers:
                 while reader.offset < probe.sizes[reader.name]:
                     wrote = True
-                    if text := reader.decode(await self._read(reader)):
+                    if text := reader.decode(await self._read(reader, probe.sizes[reader.name])):
                         yield JobOutput(reader.name, text)
                 if last and (text := reader.finish()):
                     yield JobOutput(reader.name, text)
@@ -226,24 +237,31 @@ class Job:
                 return
             interval = _MIN_POLL_SECONDS if wrote else min(interval * 2, _MAX_POLL_SECONDS)
             await asyncio.sleep(interval)
+            probe = await self._probe()
 
-    async def wait(self, timeout: float | None = None) -> CommandResult:
+    async def wait(
+        self, timeout: float | None = None, *, max_output_bytes: int | None = None
+    ) -> CommandResult:
         """Wait for the job to end and return its result, as often as it is called.
 
         Args:
             timeout: The number of seconds to wait for the job to end, or `None` to wait
                 indefinitely. Reading the output of a job that has ended isn't limited.
+            max_output_bytes: The most bytes of each output stream to read and return, or `None` for
+                all. Of a longer one, the result has the end, and its full size. The job keeps all.
 
         Returns:
             The exit code and the output of the command.
 
         Raises:
+            ValueError: If `max_output_bytes` is negative.
             SessionTimeoutError: If the job doesn't end before `timeout` elapses. It keeps running.
             SessionExecutionError: If the job was cancelled or lost, if its files no longer exist,
                 or if its exit code can't be read. For a cancelled or lost job, `stream()` still
                 yields the output.
             TransportError: If the session host can't be reached.
         """
+        validate_output_limit(max_output_bytes, "max_output_bytes")
         deadline = None if timeout is None else time.monotonic() + timeout
         interval = _MIN_POLL_SECONDS
         late = SessionTimeoutError(f"Job {self.id} did not end within {timeout} seconds")
@@ -274,12 +292,19 @@ class Job:
 
         async def read_all(reader: _Reader) -> str:
             parts: list[str] = []
-            while reader.offset < sizes[reader.name]:
-                parts.append(reader.decode(await self._read(reader)))
+            while reader.offset < (end := sizes[reader.name]):
+                parts.append(reader.decode(await self._read(reader, end)))
             return "".join([*parts, reader.finish()])
 
-        stdout, stderr = await map_bounded(2, read_all, self._readers())
-        return CommandResult(self.command, exit_code, stdout, stderr)
+        stdout, stderr = await map_bounded(2, read_all, self._readers(sizes, max_output_bytes))
+        return limited_result(
+            self.command,
+            exit_code,
+            stdout,
+            stderr,
+            sizes=(sizes["stdout"], sizes["stderr"]),
+            limit=max_output_bytes,
+        )
 
     async def cancel(self) -> None:
         """End the processes of the job, or keep it from starting.
@@ -355,15 +380,31 @@ class Job:
         """Return the error for a job whose files are gone or were changed."""
         return SessionExecutionError(f"The files of job {self.id} no longer exist or can't be used")
 
-    def _readers(self) -> list["_Reader"]:
-        """Return a reader at the start of each output file."""
-        return [_Reader("stdout", self.paths.stdout), _Reader("stderr", self.paths.stderr)]
+    def _readers(self, sizes: dict[StreamName, int], tail: int | None) -> list["_Reader"]:
+        """Return a reader of each output file.
 
-    async def _read(self, reader: "_Reader") -> bytes:
+        Args:
+            sizes: The number of bytes in each file.
+            tail: How many bytes before the end to start, or `None` for the start of the file.
+
+        Returns:
+            The readers.
+        """
+        files: list[tuple[StreamName, str]] = [
+            ("stdout", self.paths.stdout),
+            ("stderr", self.paths.stderr),
+        ]
+        return [
+            _Reader(name, path, 0 if tail is None else max(sizes[name] - tail, 0))
+            for name, path in files
+        ]
+
+    async def _read(self, reader: "_Reader", end: int) -> bytes:
         """Read the next part of an output file.
 
         Args:
             reader: The position in the file.
+            end: Where to stop, because a process that the job left behind can still write.
 
         Returns:
             The bytes, at least one.
@@ -371,10 +412,9 @@ class Job:
         Raises:
             SessionExecutionError: If the file no longer exists or became shorter.
         """
+        limit = min(READ_LIMIT_BYTES, end - reader.offset)
         try:
-            output = await self._host.run(
-                read_command(reader.path, reader.offset, READ_LIMIT_BYTES)
-            )
+            output = await self._host.run(read_command(reader.path, reader.offset, limit))
         except (SessionExecutionError, TransportError):
             await self._probe()  # says so if the files are gone
             raise
@@ -391,19 +431,21 @@ class _Reader:
     Attributes:
         name: The stream that the file holds.
         path: The file.
-        offset: The number of bytes read.
+        offset: The position of the next byte to read.
     """
 
-    def __init__(self, name: StreamName, path: str) -> None:
-        """Start at the beginning of a file.
+    def __init__(self, name: StreamName, path: str, offset: int) -> None:
+        """Start at any byte of a file.
 
         Args:
             name: The stream that the file holds.
             path: The file.
+            offset: The number of bytes to skip.
         """
         self.name: StreamName = name
         self.path = path
-        self.offset = 0
+        self.offset = offset
+        self._cut = 3 if offset else 0  # the most bytes left of a character that the start cuts
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def decode(self, data: bytes) -> str:
@@ -416,6 +458,11 @@ class _Reader:
             The text, which can be empty.
         """
         self.offset += len(data)
+        if self._cut:
+            skip = min(skip_cut_character(data), self._cut)
+            # A short read can hold only a part of the character.
+            self._cut = self._cut - skip if skip == len(data) else 0
+            data = data[skip:]
         return self._decoder.decode(data)
 
     def finish(self) -> str:

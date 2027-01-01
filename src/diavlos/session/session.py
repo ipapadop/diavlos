@@ -246,6 +246,7 @@ class Session(ABC):
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        max_output_bytes: int | None = None,
     ) -> CommandResult:
         """Run a command to completion and report how it ended.
 
@@ -266,12 +267,15 @@ class Session(ABC):
                 put secrets in it: on tmux and dtach, other users of the host can see the values.
             timeout: The number of seconds to wait for the command to finish, or `None` to wait
                 indefinitely.
+            max_output_bytes: The most bytes of each output stream to return, or `None` for all. Of
+                a longer one, the result has the end, and its full size.
 
         Returns:
             The command's exit code and captured output.
 
         Raises:
-            ValueError: If `cwd` isn't absolute, or `env` has an invalid variable name.
+            ValueError: If `cwd` isn't absolute, `env` has an invalid variable name, or
+                `max_output_bytes` is negative.
             SessionTimeoutError: If the command doesn't finish before `timeout` elapses. The command
                 itself keeps running.
             SessionExecutionError: If the session can't report the command's outcome.
