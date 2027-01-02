@@ -89,35 +89,11 @@ def stuff_chunks(text: str, size: int = STUFF_CHUNK) -> list[str]:
     return [*chunks, chunk]
 
 
-def screen_command(
-    screen_dir: str, session_name: str, *args: str, executable: str = "screen"
-) -> str:
-    """Render a screen command scoped to one private SCREENDIR and session name.
-
-    Args:
-        screen_dir: The private SCREENDIR holding the session's socket.
-        session_name: The screen session name.
-        *args: The screen arguments after the session selector.
-        executable: The screen program.
-
-    Returns:
-        The shell command string.
-    """
-    return " ".join(
-        [
-            f"SCREENDIR={shlex.quote(screen_dir)}",
-            shlex.quote(executable),
-            "-S",
-            shlex.quote(session_name),
-            *map(shlex.quote, args),
-        ]
-    )
-
-
 def _shell_file(screen_dir: str) -> str:
     """Return the quoted path of the file in which the session's shell records itself.
 
-    The file holds the process ID of the shell and the number of its window.
+    The file holds the process ID of the shell, the number of its window, and the process ID of
+    screen.
 
     Args:
         screen_dir: The private SCREENDIR of the session.
@@ -126,17 +102,37 @@ def _shell_file(screen_dir: str) -> str:
 
 
 def _read_shell_command(screen_dir: str) -> str:
-    """Render setting `screen_shell` and `screen_window` from the file of `_shell_file`.
+    """Render setting `screen_shell`, `screen_window`, and `screen_pid` from `_shell_file`.
 
-    Without the file, the ID is empty and the window is 0.
+    Without the file, the IDs are empty and the window is 0.
 
     Args:
         screen_dir: The private SCREENDIR of the session.
     """
     recorded = _shell_file(screen_dir)
     return (
-        "screen_shell=; screen_window=0; "
-        f"[ ! -s {recorded} ] || read -r screen_shell screen_window < {recorded}"
+        "screen_shell=; screen_window=0; screen_pid=; "
+        f"[ ! -s {recorded} ] || read -r screen_shell screen_window screen_pid < {recorded}"
+    )
+
+
+def _select_session_command(screen_dir: str, session_name: str) -> str:
+    """Render setting `SCREENDIR`, and `screen_session` to what selects the session.
+
+    The socket is `<process ID of screen>.<name>`, and screen takes the start of it. A user can
+    change only the name, so the process ID also selects a renamed session.
+
+    Args:
+        screen_dir: The private SCREENDIR of the session.
+        session_name: The recorded name, for a session that hasn't recorded its process ID.
+
+    Returns:
+        The shell command, which also sets what `_read_shell_command` sets.
+    """
+    return (
+        f"export SCREENDIR={shlex.quote(screen_dir)}; {_read_shell_command(screen_dir)}; "
+        f"screen_session={shlex.quote(session_name)}; "
+        '[ -z "$screen_pid" ] || screen_session=$screen_pid.'
     )
 
 
@@ -144,7 +140,9 @@ def _read_shell_command(screen_dir: str) -> str:
 class ScreenStartCommand(Command):
     """Command to start a detached screen session in a private SCREENDIR.
 
-    The shell first records its process ID and its window.
+    The shell first records its process ID, its window, and the process ID of screen. Screen 4
+    doesn't support 24-bit colors, and reads them as other attributes. The session therefore doesn't
+    inherit `COLORTERM`, which tells programs to send them.
 
     Attributes:
         screen_dir: The private SCREENDIR.
@@ -168,18 +166,17 @@ class ScreenStartCommand(Command):
         Returns:
             The shell command string.
         """
-        start = screen_command(
-            self.screen_dir,
-            self.session_name,
-            "-dm",
-            self.shell,
-            "-c",
-            f'echo "$$ ${{WINDOW:-0}}" > {_shell_file(self.screen_dir)}; '
-            f"exec {shlex.quote(self.shell)}",
-            executable=self.executable,
+        record = (
+            f'echo "$$ ${{WINDOW:-0}} $PPID" > {_shell_file(self.screen_dir)}; '
+            f"exec {shlex.quote(self.shell)}"
+        )
+        arguments = ["-S", self.session_name, "-dm", self.shell, "-c", record]
+        start = (
+            f"SCREENDIR={shlex.quote(self.screen_dir)} {shlex.quote(self.executable)} "
+            f"{shlex.join(arguments)}"
         )
         start = with_session_variable(start, self.owner)
-        return f"{enter_directory(self.workspace)} && {start}"
+        return f"{enter_directory(self.workspace)} && unset COLORTERM && {start}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,15 +462,34 @@ class ScreenRuntime(NamedRuntime):
 
         Args:
             screen_dir: The private SCREENDIR of the session.
-            session_name: The screen session name.
+            session_name: The recorded name of the screen session.
             *commands: The commands, such as `("stuff", "text")`.
 
         Returns:
             The shell command, which stops at the first command that fails.
         """
-        session = screen_command(screen_dir, session_name, executable=cls.executable)
-        calls = [f'{session} -p "$screen_window" -X {shlex.join(command)}' for command in commands]
-        return f"{_read_shell_command(screen_dir)}; {' && '.join(calls)}"
+        session = shlex.quote(cls.executable)
+        calls = [
+            f'{session} -S "$screen_session" -p "$screen_window" -X {shlex.join(command)}'
+            for command in commands
+        ]
+        return f"{_select_session_command(screen_dir, session_name)}; {' && '.join(calls)}"
+
+    @classmethod
+    def attach_command(cls, screen_dir: str, session_name: str) -> str:
+        """Render attaching a terminal to the session, which other terminals can share.
+
+        Args:
+            screen_dir: The private SCREENDIR of the session.
+            session_name: The recorded name of the screen session.
+
+        Returns:
+            The shell command, in which screen takes the place of the shell.
+        """
+        return (
+            f"{_select_session_command(screen_dir, session_name)}; "
+            f'exec {shlex.quote(cls.executable)} -S "$screen_session" -x'
+        )
 
     @classmethod
     async def _inspect(
@@ -511,16 +527,24 @@ class ScreenRuntime(NamedRuntime):
         """
         present = cls._print_status(RuntimeStatus.PRESENT)
         absent = cls._print_status(RuntimeStatus.ABSENT)
-        listed = cls._list_command(connection, locator)
+        listed = cls._list_command()
         # `screen -ls` exits 0 when a session matches and 1 when none match. A session whose
-        # process was killed shows as `Dead ???` and still exits 0, so the listing is read too:
-        # a dead socket is absent.
+        # process was killed shows as `Dead ???` and still exits 0, so the listing is read too. A
+        # session that a user gave a name too long for its socket shows the same, but still runs.
+        running = cls.own_processes_command(cls._process_pattern(connection.screen_dir))
+        dead = (
+            f"if ! command -v {shlex.quote(cls.pgrep_executable)} >/dev/null; then {absent}; "
+            f"else {running} >/dev/null; screen_status=$?; "
+            f'case "$screen_status" in 0) {present};; 1) {absent};; '
+            '*) exit "$screen_status";; esac; fi'
+        )
         return (
+            f"{_select_session_command(connection.screen_dir, locator)}; "
             f"screen_listing=$({listed} 2>&1); screen_status=$?; "
             f'if [ "$screen_status" -eq 1 ]; then {absent}; '
             'elif [ "$screen_status" -ne 0 ]; then exit "$screen_status"; '
             'else case "$screen_listing" in '
-            f"*'(Dead'*) {absent};; *) {present};; esac; fi"
+            f"*'(Dead'*) {dead};; *) {present};; esac; fi"
         )
 
     @classmethod
@@ -622,20 +646,15 @@ class ScreenRuntime(NamedRuntime):
         )
 
     @classmethod
-    def _list_command(cls, connection: ScreenConnection, locator: str) -> str:
-        """Render `screen -ls` for one session, within the time limit of a probe.
+    def _list_command(cls) -> str:
+        """Render `screen -ls` for the selected session, within the time limit of a probe.
 
-        Args:
-            connection: The session identity.
-            locator: The screen session name.
+        Put `_select_session_command` before it in the same shell.
 
         Returns:
             The shell command.
         """
-        return (
-            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
-            f"{cls._bounded(cls.executable, '-ls', locator)}"
-        )
+        return f'{cls._bounded(cls.executable, "-ls")} "$screen_session"'
 
     @classmethod
     def _quit_command(cls, connection: ScreenConnection, locator: str) -> str:
@@ -648,20 +667,20 @@ class ScreenRuntime(NamedRuntime):
         Returns:
             The shell command, which also succeeds if the session is absent.
         """
-        quit_command = (
-            f"SCREENDIR={shlex.quote(connection.screen_dir)} "
-            f"{cls._bounded(cls.executable, '-S', locator, '-X', 'quit')}"
-        )
+        quit_command = f'{cls._bounded(cls.executable, "-S")} "$screen_session" -X quit'
         # Quit may fail if the session is already gone, or run out of time if it hangs; the wait
         # confirms the end state.
         return (
+            f"{_select_session_command(connection.screen_dir, locator)}; "
             f"{quit_command} >/dev/null 2>&1 || true; "
             f"{cls._wait_absent_command(connection, locator)}"
         )
 
     @classmethod
     def _wait_absent_command(cls, connection: ScreenConnection, locator: str) -> str:
-        """Render a command that waits until the screen session is absent.
+        """Render a command that waits until the selected screen session is absent.
+
+        Put `_select_session_command` before it in the same shell.
 
         Args:
             connection: The session identity.
@@ -671,7 +690,7 @@ class ScreenRuntime(NamedRuntime):
             The shell command, which exits the shell with an error if the session stays, or if
             screen can't be asked.
         """
-        listed = cls._list_command(connection, locator)
+        listed = cls._list_command()
         stays = shlex.quote(f"screen session did not exit: {locator}")
         return (
             "screen_polls=0; "

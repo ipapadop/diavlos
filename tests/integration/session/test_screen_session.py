@@ -3,9 +3,14 @@
 
 import asyncio
 import contextlib
+import os
+import pty
+import select
 import shlex
+import subprocess
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -102,6 +107,136 @@ async def test_terminate_ends_the_jobs(
     await session.terminate()
 
     assert [await running(pattern) for pattern in patterns] == [False, False]
+
+
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_renamed_session(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+) -> None:
+    """A session that a user renamed stays active, and every operation reaches it."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    diavlos = _diavlos(transport, isolated_registry)
+    session = await _create(request, diavlos, str(tmp_path))
+    await session.exec_cmd("screen -X sessionname renamed", timeout=20)
+
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.ACTIVE
+    assert (await diavlos.reconcile()).active == [session.handle_id]
+    assert ".renamed" in (await session.exec_cmd("screen -ls", timeout=20)).stdout
+    await session.capture_output()
+    await session.terminate()
+
+    assert not Path(session_root_path(session.handle_id)).exists()
+
+
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_session_with_a_name_that_is_too_long(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    isolated_registry: SessionRegistry,
+    tmp_path: Path,
+) -> None:
+    """Screen can't reach such a session and lists it as dead, but its programs still run."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    diavlos = _diavlos(transport, isolated_registry)
+    session = await _create(request, diavlos, str(tmp_path))
+    root = Path(session_root_path(session.handle_id))
+    pid, _, screen_pid = (root / "screen" / "shell").read_text().split()
+    await session.run_cmd(f"screen -X sessionname {'n' * 80}")
+
+    async def listed_as_dead() -> bool:
+        listing = await transport.run(f"SCREENDIR={root}/screen screen -ls || true")
+        return "(Dead" in listing
+
+    async def ended() -> bool:
+        return not await transport.run(f"ps -o pid= -p {pid} -p {screen_pid} || true")
+
+    await waiting.wait_until(listed_as_dead, description="the long name")
+
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.ACTIVE
+    assert (await diavlos.reconcile()).active == [session.handle_id]
+    await session.terminate()
+
+    assert not root.exists()
+    await waiting.wait_until(ended, description="the end of screen")
+
+
+@pytest.mark.local
+async def test_two_terminals_share_a_session(
+    local_screen_transport: Transport,
+    request: pytest.FixtureRequest,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A terminal that is left open elsewhere doesn't keep another one out."""
+    session = await _create(
+        request, _diavlos(local_screen_transport, isolated_registry), str(tmp_path)
+    )
+    interactive = AsyncMock()
+    monkeypatch.setattr(local_screen_transport, "interactive", interactive)
+    await session.interactive_shell()
+    command = interactive.call_args.args[0]
+    terminals: list[tuple[subprocess.Popen[bytes], int]] = []
+
+    def close() -> None:
+        for client, master in terminals:
+            client.kill()
+            client.wait()
+            os.close(master)
+
+    request.addfinalizer(close)
+
+    def read_until(master: int, text: bytes) -> bool:
+        shown = b""
+        while text not in shown and select.select([master], [], [], 10)[0]:
+            try:
+                shown += os.read(master, 65536)
+            except OSError:  # The client has ended.
+                break
+        return text in shown
+
+    await session.run_cmd("echo rea''dy")
+    for _ in range(2):
+        master, slave = pty.openpty()
+        client = subprocess.Popen(
+            ["sh", "-c", command],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+            env={**os.environ, "TERM": "xterm"},
+        )
+        os.close(slave)
+        terminals.append((client, master))
+        # Two that attach at the same moment don't keep each other out, whatever the option is.
+        assert await asyncio.to_thread(read_until, master, b"ready")
+    await session.run_cmd("echo sh''own")
+
+    for _, master in terminals:
+        assert await asyncio.to_thread(read_until, master, b"shown")
+    assert [client.poll() for client, _ in terminals] == [None, None]
+
+
+@pytest.mark.local
+async def test_no_24_bit_colors(
+    local_screen_transport: Transport,
+    request: pytest.FixtureRequest,
+    isolated_registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Screen 4 reads such a color as other attributes, so no program may be told to send it."""
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    session = await _create(
+        request, _diavlos(local_screen_transport, isolated_registry), str(tmp_path)
+    )
+
+    result = await session.exec_cmd('echo "[${COLORTERM-unset}]"', timeout=20)
+
+    assert result.stdout == "[unset]\n"
 
 
 @pytest.mark.local

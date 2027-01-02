@@ -194,11 +194,7 @@ class ScreenSession(NamedSession):
         logger.debug("Attaching to session %r", self.handle_id)
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
         screen_dir = str(runtime.session_directory(self.handle_id))
-        # Not `exec SCREENDIR=...`, which takes the assignment for the name of the program.
-        await self.transport.interactive(
-            f"export SCREENDIR={shlex.quote(screen_dir)}; "
-            f"exec {shlex.quote(runtime.executable)} -S {shlex.quote(self.session_name)} -r"
-        )
+        await self.transport.interactive(runtime.attach_command(screen_dir, self.session_name))
 
     async def _send_line(self, line: str) -> None:
         r"""Type one line into the screen session's shell and press Enter.

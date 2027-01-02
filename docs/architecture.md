@@ -342,8 +342,10 @@ apply:
 
 - **screen**: A screen session has a `SCREENDIR` of its own in `<session root>/screen`, so no command
   can reach another session. The configuration file of a user can open more windows, also before the
-  one of Diavlos. The shell that Diavlos starts therefore first writes its process ID and the number
-  of its window to the file `shell` in that directory. Commands and output use only that window.
+  one of Diavlos. The shell that Diavlos starts therefore first writes its process ID, the number
+  of its window, and the process ID of screen to the file `shell` in that directory. Commands and
+  output use only that window. They select the session by the process ID of screen, because a user can
+  rename the session. Without that ID, they use the recorded name.
 
   The screen process can outlive the shell: another window keeps it, and a process that holds the
   terminal keeps the window for about 10 seconds. `probe()` therefore reports the session as gone if
