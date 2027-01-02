@@ -244,6 +244,10 @@ async def test_silent_host_after_a_failure(
 
     class Transport(LossyTransport):
         async def run(self, command: str | Command) -> str:
+            if not self.commands:
+                # Without a real shell, which can take longer than the shortest timeout.
+                self.commands.append(str(command))
+                return ""
             if len(self.commands) == 2:
                 await asyncio.sleep(60)
             return await super().run(command)
