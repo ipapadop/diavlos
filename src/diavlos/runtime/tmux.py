@@ -104,16 +104,11 @@ class TmuxConnection:
 class TmuxRuntime(NamedRuntime):
     """Runtime that starts, inspects, and kills one Diavlos session's tmux session.
 
-    tmux resolves a target name as a session ID, an exact name, a client, a name
-    prefix, or a pattern, so a name alone can reach a session Diavlos doesn't own.
-    Every command on a recorded session therefore resolves `=name:` and checks that the
-    session tmux found has exactly the recorded name. A command that acts on the session
-    then targets it by its ID.
-
-    The caller chooses the name, so once a session ends, another with the same name can
-    appear. Each session is created with `OWNER_OPTION` set to its handle, and the same
-    check also requires that tag. A session that Diavlos didn't create for this record is
-    therefore reported absent and never sent keys, captured, or killed.
+    A user can rename a session, and once it ends, another with the same name can appear. Each
+    session is therefore created with `OWNER_OPTION` set to its handle. Every command on a recorded
+    session looks for that tag, whatever the name is, and then targets the session by its ID. A
+    session that Diavlos didn't create for this record is reported absent and never sent keys,
+    captured, or killed. If several sessions have the tag, every command fails.
     """
 
     session_type = SessionType.TMUX
@@ -226,7 +221,7 @@ class TmuxRuntime(NamedRuntime):
         """Render a tmux command that runs against exactly one owned session or fails.
 
         Args:
-            session_name: The tmux session name.
+            session_name: The recorded name of the tmux session, for error messages.
             subcommand: The tmux command, such as `send-keys`.
             *args: The arguments following the target.
             owner: The handle the session must be tagged with.
@@ -238,10 +233,9 @@ class TmuxRuntime(NamedRuntime):
                 person scrolls. The mode would take the keys of `send-keys`. Needs `pane`.
 
         Returns:
-            A shell snippet that exits non-zero when no session has exactly that name
-            and tag.
+            A shell snippet that exits non-zero unless exactly one session has that tag.
         """
-        variable = cls._pane_variable if pane else f"{cls._resolved_variable}%% *"
+        variable = cls._pane_variable if pane else cls._resolved_variable
         command = shlex.join([cls.executable, subcommand, "-t"])
         if leave_mode:
             # In one call, so that nothing comes between. `-X` needs tmux 2.4. An older one reads it
@@ -266,8 +260,7 @@ class TmuxRuntime(NamedRuntime):
             )
         error = shlex.quote(f"can't find session: {session_name}")
         return (
-            f"if {cls._resolve_session(session_name)} "
-            f"&& {cls._identity_matches(session_name, owner)}; "
+            f"if {cls._resolve_session(owner)}; "
             f"then {action}; "
             f"else printf '%s\\n' {error} >&2; false; fi"
         )
@@ -404,8 +397,8 @@ class TmuxRuntime(NamedRuntime):
     async def probe(cls, connection: TmuxConnection, locator: str) -> RuntimeStatus:
         """Inspect tmux and the original pane through a bounded positive-sentinel command.
 
-        A session with the name but another tag, or none, is absent. One without a recorded pane is
-        present, because nothing shows that its shell has ended.
+        A session with another tag, or none, is absent, also if it has the name. One without a
+        recorded pane is present, because nothing shows that its shell has ended.
 
         Args:
             connection: The transport and owner tag from `connect`.
@@ -417,6 +410,7 @@ class TmuxRuntime(NamedRuntime):
 
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
+            TransportError: If several sessions have the tag, or tmux fails.
         """
         return await cls._inspect(connection, locator, cls._pane_condition())
 
@@ -451,14 +445,8 @@ class TmuxRuntime(NamedRuntime):
             handle_id, _, name = line.partition(" ")
             if not handle_id:
                 continue
-            problem = None
-            try:
-                cls.validate_session_name(name)
-            except SessionSetupError as exc:
-                # No command could target it, so it would look absent, and not be ended.
-                problem = str(exc)
             data = {"session_name": name, "workspace": ""}
-            found.append(MarkedRuntime(handle_id, name, data, problem))
+            found.append(MarkedRuntime(handle_id, name, data))
         return found
 
     @classmethod
@@ -490,7 +478,7 @@ class TmuxRuntime(NamedRuntime):
             stop_timeout: Not used; tmux kills a session at once.
 
         Raises:
-            TransportError: If no session has exactly that name and tag, or tmux fails.
+            TransportError: If no session or several have the tag, or tmux fails.
         """
         command = cls.targeted_command(locator, "kill-session", owner=connection.owner)
         await connection.transport.run(cls.bounded(command))
@@ -509,7 +497,7 @@ class TmuxRuntime(NamedRuntime):
             locator: The name of the tmux session.
 
         Returns:
-            The shell command, which fails if no session has exactly that name and tag.
+            The shell command, which fails unless exactly one session has the tag.
         """
         return cls.targeted_command(
             locator, "list-panes", "-s", "-F", "#{?pane_dead,,#{pane_pid}}", owner=connection.owner
@@ -519,7 +507,7 @@ class TmuxRuntime(NamedRuntime):
     async def _inspect(
         cls, connection: TmuxConnection, locator: str, condition: str | None = None
     ) -> RuntimeStatus:
-        """Look for a session with exactly this name and tag, in one bounded command.
+        """Look for the session with the tag, in one bounded command.
 
         Args:
             connection: The transport and owner tag from `connect`.
@@ -532,18 +520,17 @@ class TmuxRuntime(NamedRuntime):
 
         Raises:
             SessionSetupError: If the inspection result can't be interpreted.
+            TransportError: If several sessions have the tag, or tmux fails.
         """
         present = cls._print_status(RuntimeStatus.PRESENT)
         absent = cls._print_status(RuntimeStatus.ABSENT)
         timeout = cls._bounded()
-        matches = cls._identity_matches(locator, connection.owner)
+        found = present
         if condition is not None:
-            matches = f"{matches} && {condition}"
+            found = f"if {condition}; then {present}; else {absent}; fi"
         command = (
             f"{timeout_fallback(cls.timeout_executable)}"
-            f"if {cls._resolve_session(locator, prefix=timeout)}; then "
-            f"if {matches}; then {present}; "
-            f"else {absent}; fi; "
+            f"if {cls._resolve_session(connection.owner, prefix=timeout)}; then {found}; "
             "else tmux_status=$?; "
             f'if [ "$tmux_status" -eq 1 ]; then {absent}; '
             'else exit "$tmux_status"; fi; fi'
@@ -566,23 +553,29 @@ class TmuxRuntime(NamedRuntime):
             raise SessionSetupError(msg)
 
     @classmethod
-    def _resolve_session(cls, session_name: str, *, prefix: str = "") -> str:
-        """Render a shell assignment storing the ID, name, and tag `=name:` finds.
+    def _resolve_session(cls, owner: str, *, prefix: str = "") -> str:
+        """Render a shell command that stores the ID of the session with this tag.
 
         Args:
-            session_name: The tmux session name.
+            owner: The handle the session must be tagged with.
             prefix: The command words placed before the tmux program, such as a timeout.
 
         Returns:
-            The assignment; it fails if tmux fails, and on success the variable holds
-            `<id> <name> <tag>`, with every field empty when no session matched.
+            The command. It fails with 1 if no session has the tag, with 3 if several have it, and
+            with the status of tmux if tmux fails, which is 1 without a server.
         """
-        target = shlex.quote(f"={session_name}:")
-        # Without `-u`, tmux prints `_` for each byte of a name that the locale can't show.
         program = f"{prefix} {shlex.quote(cls.executable)}".lstrip()
+        # A handle has no other character that is special in a pattern.
+        pattern = owner.replace(".", r"\.")
+        select = shlex.quote(rf"s/^\(\$[0-9]*\) {pattern}$/\1/p")
+        several = shlex.quote(f"several tmux sessions have the handle {owner}")
+        variable = cls._resolved_variable
         return (
-            f"{cls._resolved_variable}=$({program} -u display-message -p -t {target} "
-            f"'#{{session_id}} #{{session_name}} #{{{OWNER_OPTION}}}' 2>/dev/null)"
+            f"{{ {variable}=$({program} list-sessions "
+            f"-F '#{{session_id}} #{{{OWNER_OPTION}}}' 2>/dev/null) "
+            f"&& {variable}=$(printf '%s\\n' \"${variable}\" | sed -n {select}) "
+            f"&& case \"${variable}\" in '') false;; "
+            f"*'$'*'$'*) printf '%s\\n' {several} >&2; (exit 3);; esac; }}"
         )
 
     @classmethod
@@ -595,7 +588,7 @@ class TmuxRuntime(NamedRuntime):
         fields = shlex.quote(f"#{{{PANE_OPTION}}} #{{pane_id}} #{{pane_dead}}")
         return (
             f"{shlex.quote(cls.executable)} list-panes -s "
-            f'-t "${{{cls._resolved_variable}%% *}}" -F {fields} '
+            f'-t "${{{cls._resolved_variable}}}" -F {fields} '
             r"| sed -n 's/^\(%[0-9]*\) \1 0$/\1/p'"
         )
 
@@ -611,27 +604,10 @@ class TmuxRuntime(NamedRuntime):
         program = f"{cls._bounded()} {shlex.quote(cls.executable)}"
         # As for the session itself, a status of 1 means that it is gone.
         return (
-            f'{{ {cls._pane_variable}=$({program} show-options -qv -t "${{{cls._resolved_variable}'
-            f'%% *}}" {PANE_OPTION} 2>/dev/null) && {{ [ -z "${cls._pane_variable}" ] || {{ '
+            f"{{ {cls._pane_variable}=$({program} show-options -qv "
+            f'-t "${{{cls._resolved_variable}}}" {PANE_OPTION} 2>/dev/null) '
+            f'&& {{ [ -z "${cls._pane_variable}" ] || {{ '
             f"tmux_panes=$({program} list-panes -a -F '#{{pane_id}} #{{pane_dead}}' 2>/dev/null) "
             f'&& printf \'%s\\n\' "$tmux_panes" | grep -qx -e "${cls._pane_variable} 0"; }}; }} || '
             '{ tmux_status=$?; [ "$tmux_status" -eq 1 ] || exit "$tmux_status"; false; }; }'
         )
-
-    @classmethod
-    def _identity_matches(cls, session_name: str, owner: str) -> str:
-        """Render a shell test that the resolved session has exactly this name and tag.
-
-        A missing session resolves to empty fields, and a client name resolves to the
-        client's session, so the name tmux reports is compared with the recorded one.
-        A name holds no whitespace, so comparing `<name> <tag>` checks both at once.
-
-        Args:
-            session_name: The tmux session name.
-            owner: The handle the session must be tagged with.
-
-        Returns:
-            The shell test.
-        """
-        expected = f"{session_name} {owner}"
-        return f'[ "${{{cls._resolved_variable}#* }}" = {shlex.quote(expected)} ]'

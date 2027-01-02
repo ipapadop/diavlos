@@ -314,13 +314,14 @@ async def test_a_failed_probe_is_a_problem(parent: Path, monkeypatch: pytest.Mon
     assert root.exists()
 
 
-async def test_tmux_sessions_without_a_usable_name() -> None:
+async def test_tmux_sessions_of_any_name() -> None:
+    """A user can rename a session to a name that Diavlos would not create."""
     transport = MagicMock(spec=LocalTransport)
     transport.run.return_value = "h1 work\n plain\nh2 two words\n"
     found = await TmuxRuntime.find_marked(transport, None)
     assert [(item.handle_id, item.name, item.problem is None) for item in found] == [
         ("h1", "work", True),
-        ("h2", "two words", False),
+        ("h2", "two words", True),
     ]
     transport.run.side_effect = TransportError("x", exit_code=124)
     with pytest.raises(SessionSetupError):

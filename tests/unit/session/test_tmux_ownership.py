@@ -3,7 +3,8 @@
 
 The caller chooses the tmux session name, so after a Diavlos session ends, the user or
 another record can have a session of the same name. Without the tag check, Diavlos would
-probe that session as alive, send it keys, capture its output, and kill it. The rendered
+probe that session as alive, send it keys, capture its output, and kill it. The user can also
+rename the session of a record, so the tag alone must find it. The rendered
 commands run under `sh` against a fake tmux that keeps its sessions in a JSON file, so the
 tests exercise the shell logic end to end.
 """
@@ -19,7 +20,12 @@ import pytest
 
 from diavlos import Diavlos, TmuxSession
 from diavlos.diavlos import SessionStatus
-from diavlos.exceptions import SessionExecutionError, SessionSetupError, TransportError
+from diavlos.exceptions import (
+    SessionCleanupError,
+    SessionExecutionError,
+    SessionSetupError,
+    TransportError,
+)
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxRuntime
@@ -82,6 +88,12 @@ for argv in commands:
     if verb == "list-panes" and "-a" in args:
         for session in sessions.values():
             print(session["pane"], "0")
+        continue
+    if verb == "list-sessions":
+        if not sessions:
+            fail("no server running")
+        for session in sessions.values():
+            print(session["id"], session["tag"])
         continue
     name = by_target(target)
     if name is None:
@@ -243,6 +255,40 @@ async def test_tagged_session_is_reached_by_id(host: FakeTmuxHost) -> None:
         ["list-panes", session_id],
         ["kill-session", session_id],
     ]
+
+
+async def test_renamed_session_is_reached(host: FakeTmuxHost) -> None:
+    """The record keeps the old name, which a session of the user has by now."""
+    registry = SessionRegistry()
+    _record(registry, "mine")
+    await host.add_session("work")
+    session_id = await host.add_session("renamed", tag="mine")
+    diavlos = Diavlos(host, SessionFactory(), registry)
+
+    assert await diavlos.session_status("mine") is SessionStatus.ACTIVE
+    assert (await diavlos.reconcile()).active == ["mine"]
+    assert host.acted == []
+    await diavlos.terminate_session("mine")
+
+    assert host.acted == [["list-panes", session_id], ["kill-session", session_id]]
+    assert list(host.state["sessions"]) == ["work"]
+
+
+async def test_several_sessions_with_the_tag(host: FakeTmuxHost) -> None:
+    """Nothing tells which one belongs to the record, so none is ended and the record stays."""
+    registry = SessionRegistry()
+    _record(registry, "mine")
+    await host.add_session("work", tag="mine")
+    await host.add_session("other", tag="mine")
+    session = await _rebuilt(host, registry, "mine")
+
+    with pytest.raises(TransportError, match="several tmux sessions have the handle mine"):
+        await session.runtime_status()
+    with pytest.raises(SessionCleanupError):
+        await session.terminate()
+
+    assert host.acted == []
+    assert registry.get_session("mine") is not None
 
 
 async def test_missing_record_needs_tag(host: FakeTmuxHost) -> None:

@@ -216,7 +216,7 @@ async def test_server_that_hangs(
         '#!/bin/sh\n[ "$1" != -u ] || shift\n'
         f'[ "$1" != {hangs} ] || exec sleep 60\n'
         'case "$1" in -V) echo "tmux 3.6";; has-session) exit 1;; '
-        'display-message) echo "\\$1 work $(cat "$0.owner")";; esac\n'
+        'list-sessions) echo "\\$1 $(cat "$0.owner")";; esac\n'
     )
     tmux.chmod(0o755)
     monkeypatch.setattr(TmuxRuntime, "executable", str(tmux))
@@ -489,7 +489,7 @@ async def test_status_needs_sentinel(
     assert await tmux_session.runtime_status() is expected
     command = mock_transport.run.call_args.args[0]
     assert "timeout" in command
-    assert "tmux -u display-message -p -t =test-session: " in command
+    assert "tmux list-sessions " in command
 
 
 async def test_status_propagates_failure(
@@ -642,7 +642,7 @@ async def test_exec_cmd_uses_send_keys() -> None:
         if isinstance(call.args[0], str) and "send-keys" in call.args[0]
     ]
     assert len(sent) == 1
-    assert "-t =diavlos: " in sent[0]
+    assert "@diavlos-handle" in sent[0]
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
     # The call that sends the line also writes the script. A second one reads the result.
     assert "DIAVLOS_SCRIPT_" in sent[0]
@@ -843,14 +843,17 @@ def test_valid_names(session_name: str) -> None:
 
 
 def test_targeted_command() -> None:
-    """A client name resolves to the client's session, so the name is compared first."""
+    """The tag alone finds the session, which a user can rename."""
     assert TmuxRuntime.targeted_command(
-        "work", "send-keys", "echo hi", "Enter", owner="h", pane=True
+        "work", "send-keys", "echo hi", "Enter", owner="h.1", pane=True
     ) == (
-        "if diavlos_tmux_session=$(tmux -u display-message -p -t =work: "
-        "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null) "
-        "&& [ \"${diavlos_tmux_session#* }\" = 'work h' ]; "
-        'then diavlos_tmux_pane=$(tmux list-panes -s -t "${diavlos_tmux_session%% *}" '
+        "if { diavlos_tmux_session=$(tmux list-sessions "
+        "-F '#{session_id} #{@diavlos-handle}' 2>/dev/null) "
+        "&& diavlos_tmux_session=$(printf '%s\\n' \"$diavlos_tmux_session\" "
+        "| sed -n 's/^\\(\\$[0-9]*\\) h\\.1$/\\1/p') "
+        "&& case \"$diavlos_tmux_session\" in '') false;; *'$'*'$'*) "
+        "printf '%s\\n' 'several tmux sessions have the handle h.1' >&2; (exit 3);; esac; }; "
+        'then diavlos_tmux_pane=$(tmux list-panes -s -t "${diavlos_tmux_session}" '
         "-F '#{@diavlos-pane} #{pane_id} #{pane_dead}' "
         "| sed -n 's/^\\(%[0-9]*\\) \\1 0$/\\1/p'); "
         'if [ -n "$diavlos_tmux_pane" ]; '
@@ -861,18 +864,21 @@ def test_targeted_command() -> None:
     )
 
 
-async def test_probe_other_name() -> None:
-    """A probe is present only when the session tmux resolved carries the recorded name."""
+async def test_probe_command() -> None:
+    """A probe never uses the recorded name, and limits each call of tmux."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "__DIAVLOS_TMUX_ABSENT__"
 
     await TmuxRuntime.probe(TmuxConnection(transport, "h"), "$0")
 
     assert transport.run.call_args.args[0] == timeout_fallback("timeout") + (
-        "if diavlos_tmux_session=$(timeout 5 tmux -u display-message -p -t '=$0:' "
-        "'#{session_id} #{session_name} #{@diavlos-handle}' 2>/dev/null); "
-        "then if [ \"${diavlos_tmux_session#* }\" = '$0 h' ] && "
-        '{ diavlos_tmux_pane=$(timeout 5 tmux show-options -qv -t "${diavlos_tmux_session%% *}" '
+        "if { diavlos_tmux_session=$(timeout 5 tmux list-sessions "
+        "-F '#{session_id} #{@diavlos-handle}' 2>/dev/null) "
+        "&& diavlos_tmux_session=$(printf '%s\\n' \"$diavlos_tmux_session\" "
+        "| sed -n 's/^\\(\\$[0-9]*\\) h$/\\1/p') "
+        "&& case \"$diavlos_tmux_session\" in '') false;; *'$'*'$'*) "
+        "printf '%s\\n' 'several tmux sessions have the handle h' >&2; (exit 3);; esac; }; then if "
+        '{ diavlos_tmux_pane=$(timeout 5 tmux show-options -qv -t "${diavlos_tmux_session}" '
         '@diavlos-pane 2>/dev/null) && { [ -z "$diavlos_tmux_pane" ] || { '
         "tmux_panes=$(timeout 5 tmux list-panes -a -F '#{pane_id} #{pane_dead}' 2>/dev/null) && "
         'printf \'%s\\n\' "$tmux_panes" | grep -qx -e "$diavlos_tmux_pane 0"; }; } || '

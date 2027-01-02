@@ -68,7 +68,7 @@ class ScriptedTransport:
 
 
 class PerSessionTransport(ScriptedTransport):
-    """Transport fake that answers presence per tmux session name."""
+    """Transport fake that answers presence per handle of a tmux session."""
 
     def __init__(self, present: set[str]) -> None:
         super().__init__()
@@ -81,7 +81,7 @@ class PerSessionTransport(ScriptedTransport):
         if self.fail_probes_after is not None and self.probes > self.fail_probes_after:
             msg = "ssh down"
             raise TransportError(msg)
-        return probe.split("-t =", 1)[1].split(":", 1)[0] in self.present
+        return any(f"have the handle {handle_id}'" in probe for handle_id in self.present)
 
 
 class RecordingTransport(Transport):

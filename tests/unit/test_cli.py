@@ -70,7 +70,7 @@ from tests.waiting import wait_until
 
 def _host(*running: str, error: str | None = None) -> PerSessionTransport:
     """Return a host that runs the sessions with these handles, or that does not answer."""
-    host = PerSessionTransport({f"diavlos-{handle_id}" for handle_id in running})
+    host = PerSessionTransport(set(running))
     host.probe_error = TransportError(error) if error is not None else None
     return host
 

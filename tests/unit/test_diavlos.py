@@ -540,7 +540,7 @@ def _registry(*handles: tuple[str, SessionRecordState]) -> SessionRegistry:
 
 async def test_session_status() -> None:
     """A missing handle, a dead runtime, and an unreadable record are three answers."""
-    transport = PerSessionTransport({"diavlos-live"})
+    transport = PerSessionTransport({"live"})
     registry = _registry(
         ("live", SessionRecordState.ACTIVE),
         ("dead", SessionRecordState.ACTIVE),
@@ -567,7 +567,7 @@ async def test_session_status_changes_nothing() -> None:
 
 async def test_reconcile_releases_vanished() -> None:
     """Reconcile releases only the sessions whose runtime is gone."""
-    transport = PerSessionTransport({"diavlos-live"})
+    transport = PerSessionTransport({"live"})
     diavlos = Diavlos(
         transport,
         SessionFactory(),
@@ -584,7 +584,7 @@ async def test_reconcile_releases_vanished() -> None:
 
 async def test_reconcile_skips_incomplete() -> None:
     """A creating record may belong to a creation happening right now."""
-    transport = PerSessionTransport({"diavlos-half"})
+    transport = PerSessionTransport({"half"})
     diavlos = Diavlos(transport, SessionFactory(), _registry(("half", SessionRecordState.CREATING)))
 
     report = await diavlos.reconcile()
@@ -596,7 +596,7 @@ async def test_reconcile_skips_incomplete() -> None:
 
 
 async def test_reconcile_incomplete_on_request() -> None:
-    transport = PerSessionTransport({"diavlos-half"})
+    transport = PerSessionTransport({"half"})
     diavlos = Diavlos(transport, SessionFactory(), _registry(("half", SessionRecordState.CREATING)))
 
     report = await diavlos.reconcile(cleanup_incomplete=True)
@@ -613,7 +613,7 @@ async def test_reconcile_incomplete_on_request() -> None:
 
 async def test_reconcile_probe_failure() -> None:
     """One unreachable host must not hide the rest of the registry."""
-    transport = PerSessionTransport({"diavlos-live"})
+    transport = PerSessionTransport({"live"})
     transport.probe_error = TransportError("ssh down")
     diavlos = Diavlos(
         transport,
@@ -632,7 +632,7 @@ async def test_reconcile_probe_failure() -> None:
 async def test_reconcile_keeps_unprobed(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     """A probe that can't read an answer says nothing about the record or the runtime."""
     monkeypatch.setattr(TmuxRuntime, "probe", AsyncMock(side_effect=error))
-    transport = PerSessionTransport({"diavlos-live"})
+    transport = PerSessionTransport({"live"})
     diavlos = Diavlos(transport, SessionFactory(), _registry(("live", SessionRecordState.ACTIVE)))
 
     report = await diavlos.reconcile()
@@ -722,7 +722,7 @@ async def test_reconcile_unsafe_handle() -> None:
 
 
 async def test_get_unsafe_handle() -> None:
-    transport = PerSessionTransport({"diavlos-x/../y"})
+    transport = PerSessionTransport({"x/../y"})
     registry = SessionRegistry()
     _inject_unsafe_record(registry, "x/../y")
     diavlos = Diavlos(transport, SessionFactory(), registry)
@@ -795,7 +795,7 @@ async def test_reconcile_log(
         ("half", SessionRecordState.CREATING),
     )
 
-    await Diavlos(PerSessionTransport({"diavlos-live"}), SessionFactory(), registry).reconcile(
+    await Diavlos(PerSessionTransport({"live"}), SessionFactory(), registry).reconcile(
         cleanup_incomplete=True
     )
 
@@ -894,7 +894,7 @@ async def test_ssh_transport_sets_host(
 ) -> None:
     """The host of an SSH transport needs no other mention."""
     transport = SSHTransport("user@far", multiplex=False)
-    monkeypatch.setattr(transport, "run", PerSessionTransport({"diavlos-far"}).run)
+    monkeypatch.setattr(transport, "run", PerSessionTransport({"far"}).run)
     diavlos = Diavlos(transport, SessionFactory(), _remote_registry())
 
     assert await diavlos.session_status("far") is SessionStatus.ACTIVE
