@@ -155,8 +155,17 @@ class TmuxSession(NamedSession):
             TransportError: If the tmux session or its original pane is gone, or tmux fails.
         """
         count = self._capture_lines(lines)
+        runtime = cast("type[TmuxRuntime]", self.runtime_class)
         return await self.transport.run(
-            self._tmux_command("capture-pane", "-p", "-S", f"-{count}", pane=True)
+            runtime.targeted_command(
+                self.session_name,
+                "capture-pane",
+                "-p",
+                "-S",
+                f"-{count}",
+                owner=self.handle_id,
+                pane=True,
+            )
         )
 
     async def interactive_shell(self) -> None:
@@ -213,20 +222,4 @@ class TmuxSession(NamedSession):
         runtime = cast("type[TmuxRuntime]", self.runtime_class)
         return runtime.targeted_command(
             self.session_name, "send-keys", *args, owner=self.handle_id, pane=True, leave_mode=True
-        )
-
-    def _tmux_command(self, subcommand: str, *args: str, pane: bool = False) -> str:
-        """Render a tmux command that targets exactly this session, by name and tag.
-
-        Args:
-            subcommand: The tmux command, such as `send-keys`.
-            *args: The arguments following the target.
-            pane: If `True`, targets the session's original pane. If `False`, targets the session.
-
-        Returns:
-            The shell snippet running the command.
-        """
-        runtime = cast("type[TmuxRuntime]", self.runtime_class)
-        return runtime.targeted_command(
-            self.session_name, subcommand, *args, owner=self.handle_id, pane=pane
         )

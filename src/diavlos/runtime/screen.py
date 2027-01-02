@@ -186,13 +186,11 @@ class ScreenConnection:
         transport: The transport reaching the destination host.
         owner: The handle the record belongs to.
         screen_dir: The private SCREENDIR for the session.
-        session_name: The screen session name.
     """
 
     transport: Transport
     owner: str
     screen_dir: str
-    session_name: str
 
 
 class ScreenRuntime(NamedRuntime):
@@ -363,7 +361,7 @@ class ScreenRuntime(NamedRuntime):
             executable=self.executable,
             owner=handle_id,
         )
-        connection = ScreenConnection(self.transport, handle_id, screen_dir, self.session_name)
+        connection = ScreenConnection(self.transport, handle_id, screen_dir)
         # Less than the limit of the transport, so that a session that never starts is told apart
         # from a host that doesn't answer.
         seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
@@ -386,7 +384,7 @@ class ScreenRuntime(NamedRuntime):
             transport: The transport reaching the destination host.
 
         Returns:
-            The connection carrying the private SCREENDIR and name.
+            The connection carrying the private SCREENDIR.
 
         Raises:
             RegistryDataError: If the recorded handle isn't a safe path component.
@@ -396,7 +394,6 @@ class ScreenRuntime(NamedRuntime):
             transport=transport,
             owner=handle_id,
             screen_dir=str(cls.session_directory(handle_id)),
-            session_name=data["session_name"],
         )
 
     @classmethod
