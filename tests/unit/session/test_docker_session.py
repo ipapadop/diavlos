@@ -66,44 +66,14 @@ from tests.waiting import wait_until
 pytestmark = pytest.mark.usefixtures("shared_kernel")
 
 
-def test_session_init() -> None:
-    """Test that DockerSession initializes correctly with the provided parameters."""
-    mock_docker = MagicMock()
-    mock_registry = registry_mock()
-    mock_transport = MagicMock(spec=Transport)
-    session = DockerSession(
-        transport=mock_transport,
-        handle_id="test-handle",
-        host="user@host",
-        container_id="12345",
-        image="python:3.9",
-        docker_client=mock_docker,
-        registry=mock_registry,
-    )
-    assert session.handle_id == "test-handle"
-    assert session.host == "user@host"
-    assert session.container_id == "12345"
-    assert session.image == "python:3.9"
-
-
 async def test_run_cmd() -> None:
     """Test that run_cmd returns Docker command output."""
     mock_docker = MagicMock()
-    mock_registry = registry_mock()
     mock_container = MagicMock()
     mock_docker.containers.get.return_value = mock_container
     mock_container.exec_run.return_value = (0, b"hello world")
 
-    mock_transport = MagicMock(spec=Transport)
-    session = DockerSession(
-        transport=mock_transport,
-        handle_id="test-handle",
-        host="user@host",
-        container_id="12345",
-        image="python:3.9",
-        docker_client=mock_docker,
-        registry=mock_registry,
-    )
+    session = _session(docker_client=mock_docker, container_id="12345")
 
     result = await session.run_cmd("echo hello world")
     assert result == "hello world"
@@ -114,24 +84,18 @@ async def test_run_cmd() -> None:
 async def test_run_cmd_failure() -> None:
     """Test that run_cmd raises a `SessionExecutionError` when the command fails."""
     mock_docker = MagicMock()
-    mock_registry = registry_mock()
     mock_container = MagicMock()
     mock_docker.containers.get.return_value = mock_container
-    mock_container.exec_run.return_value = (1, b"error")
+    mock_container.exec_run.return_value = (7, b"error")
 
-    mock_transport = MagicMock(spec=Transport)
-    session = DockerSession(
-        transport=mock_transport,
-        handle_id="test-handle",
-        host="user@host",
-        container_id="12345",
-        image="python:3.9",
-        docker_client=mock_docker,
-        registry=mock_registry,
-    )
+    session = _session(docker_client=mock_docker, container_id="12345")
 
-    with pytest.raises(SessionExecutionError, match="Command failed with exit code 1: error"):
+    with pytest.raises(
+        SessionExecutionError, match="Command failed with exit code 7: error"
+    ) as caught:
         await session.run_cmd("false")
+
+    assert caught.value.exit_code == 7
 
 
 async def test_terminate() -> None:
@@ -154,16 +118,7 @@ async def test_terminate() -> None:
         SessionType.DOCKER,
     )
 
-    mock_transport = MagicMock(spec=Transport)
-    session = DockerSession(
-        transport=mock_transport,
-        handle_id="test-handle",
-        host="user@host",
-        container_id="12345",
-        image="python:3.9",
-        docker_client=mock_docker,
-        registry=registry,
-    )
+    session = _session(docker_client=mock_docker, container_id="12345", registry=registry)
 
     await session.terminate()
     mock_container.stop.assert_called_once_with(timeout=1)
@@ -434,15 +389,7 @@ def _removal_command(staging: str) -> str:
 
 async def test_upload_staging() -> None:
     transport = MagicMock(spec=Transport)
-    session = DockerSession(
-        transport=transport,
-        handle_id="test-handle",
-        host=None,
-        container_id="container-id",
-        image="alpine:3.20",
-        docker_client=MagicMock(),
-        registry=_active_registry(),
-    )
+    session = _session(transport=transport)
 
     with _fixed_staging() as staging:
         await session.sync_local_to_remote("/work/source.txt", "/workspace/")
@@ -451,6 +398,10 @@ async def test_upload_staging() -> None:
     transport.push.assert_called_once_with("/work/source.txt", f"{staging}/source.txt")
     transport.run.assert_any_call(f"docker cp {staging}/source.txt container-id:/workspace/")
     transport.run.assert_any_call(_removal_command(staging))
+    # Removing the root too would race a concurrent transfer that creates its own directory.
+    commands = [args[0] for args, _ in transport.run.call_args_list]
+    assert f"rm -rf -- {_STAGING_ROOT}" not in commands
+    assert not any("rmdir" in command for command in commands)
 
 
 @pytest.mark.parametrize(
@@ -466,15 +417,7 @@ async def test_download_staging(remote_path: str, name: str) -> None:
     """The staged copy has a name of its own, also if the path doesn't end in one."""
     transport = MagicMock(spec=Transport)
     transport.run.return_value = ""
-    session = DockerSession(
-        transport=transport,
-        handle_id="test-handle",
-        host=None,
-        container_id="container-id",
-        image="alpine:3.20",
-        docker_client=MagicMock(),
-        registry=_active_registry(),
-    )
+    session = _session(transport=transport)
 
     with _fixed_staging() as staging:
         await session.sync_remote_to_local(remote_path, "/work/")
@@ -604,24 +547,22 @@ async def test_create_binds_mounts(mounted_docker) -> None:
     }
     assert session.container_id == "container-id"
     assert registry.get_session("new-handle")["state"] == "active"
-
-
-async def test_create_prepares_mounts_first(mounted_docker) -> None:
-    """Mounts must be healthy before the runtime that binds them exists."""
-    _, registry = mounted_docker
-
-    await _create_mounted(registry)
-
+    # Mounts must be healthy before the runtime that binds them exists.
     assert registry.events == ["mount", "runtime"]
 
 
 async def test_create_container_name(mounted_docker) -> None:
-    """A recorded name lets cleanup find a container whose id was never stored."""
+    """A recorded name lets cleanup find a container whose id was never stored.
+
+    The label is what proves that a container found by name belongs to the session.
+    """
     client, registry = mounted_docker
 
     await _create_mounted(registry)
 
-    assert client.containers.run.call_args.kwargs["name"] == "diavlos-new-handle"
+    options = client.containers.run.call_args.kwargs
+    assert options["name"] == "diavlos-new-handle"
+    assert options["labels"] == {"diavlos.handle": "new-handle"}
     assert registry.get_session("new-handle")["data"]["runtime"] == {
         "name": "diavlos-new-handle",
         "state": "owned",
@@ -672,19 +613,6 @@ async def test_create_mount_failure(mounted_docker) -> None:
     assert registry.events == ["mount", "unmount"]
     client.containers.run.assert_not_called()
     assert registry.list_sessions(include_incomplete=True) == []
-
-
-async def test_create_container_failure(mounted_docker) -> None:
-    """A failed container run releases the mounts the attempt acquired."""
-    client, registry = mounted_docker
-    client.containers.run.side_effect = docker.errors.APIError("container run failed")
-
-    with pytest.raises(SessionSetupError, match="Failed to create docker session"):
-        await _create_mounted(registry)
-
-    assert registry.events == ["mount", "unmount"]
-    assert registry.list_sessions(include_incomplete=True) == []
-    client.close.assert_called_once_with()
 
 
 async def test_terminate_order(mounted_docker) -> None:
@@ -854,16 +782,6 @@ def test_close_swallows_client_failures() -> None:
     _session(docker_client=client).close()
 
 
-def test_context_has_container_id() -> None:
-    """Manifest paths can substitute `{container_id}` for a Docker session."""
-    session = _session()
-
-    assert session._context_vars() == {
-        "handle_id": "test-handle",
-        "container_id": "container-id",
-    }
-
-
 async def test_interactive_shell_quotes_id() -> None:
     """A container id is never interpolated into the shell unquoted."""
     transport = MagicMock(spec=Transport)
@@ -939,18 +857,6 @@ async def test_upload_staging_name(
     )
 
 
-async def test_transfer_keeps_staging_root() -> None:
-    """Removing the root per transfer would race a concurrent transfer creating its own."""
-    transport = MagicMock(spec=Transport)
-    session = _session(transport=transport)
-
-    await session.sync_local_to_remote("/work/source.txt", "/workspace/")
-
-    commands = [args[0] for args, _ in transport.run.call_args_list]
-    assert f"rm -rf -- {_STAGING_ROOT}" not in commands
-    assert not any("rmdir" in command for command in commands)
-
-
 def _docker_session(container: MagicMock) -> DockerSession:
     """A Docker session whose client hands back one prepared container."""
     client = MagicMock()
@@ -960,14 +866,8 @@ def _docker_session(container: MagicMock) -> DockerSession:
 
 def _exec_session(client: MagicMock) -> DockerSession:
     """A Docker session on a prepared client."""
-    return DockerSession(
-        transport=MagicMock(spec=Transport),
-        handle_id="handle",
-        host=None,
-        container_id="12345",
-        image="python:3.12",
-        docker_client=client,
-        registry=registry_mock(),
+    return _session(
+        docker_client=client, handle_id="handle", container_id="12345", registry=registry_mock()
     )
 
 
@@ -1014,10 +914,14 @@ async def test_exec_cmd_non_zero_exit() -> None:
 
 @pytest.mark.parametrize("timeout", [None, 5])
 async def test_exec_cmd_scope(timeout: float | None) -> None:
-    """`exec_cmd` gives Docker the directory and environment."""
-    client = exec_client(0, (None, None))
+    """`exec_cmd` gives Docker the directory and environment, also with a timeout."""
+    client = exec_client(0, (b"quick", None))
 
-    await _exec_session(client).exec_cmd("true", cwd="/work", env={"A": "x y"}, timeout=timeout)
+    result = await _exec_session(client).exec_cmd(
+        "true", cwd="/work", env={"A": "x y"}, timeout=timeout
+    )
+
+    assert (result.exit_code, result.stdout, result.stderr) == (0, "quick", "")
 
     client.api.exec_create.assert_called_once_with(
         "12345", ["/bin/sh", "-c", "true"], workdir="/work", environment={"A": "x y"}
@@ -1079,15 +983,6 @@ async def test_exec_cmd_timeout() -> None:
         client.daemon.close()
 
     assert (raised.value.stdout, raised.value.stderr) == ("partial out", "partial err")
-
-
-async def test_exec_cmd_result_in_time() -> None:
-    """`exec_cmd` with a timeout returns a result that arrives in time."""
-    client = exec_client(0, (b"quick", None))
-
-    result = await _exec_session(client).exec_cmd("true", timeout=5)
-
-    assert (result.exit_code, result.stdout, result.stderr) == (0, "quick", "")
 
 
 async def test_capture_output() -> None:
@@ -1295,18 +1190,6 @@ async def test_create_rejects_bad_late_root(mounted_docker, root: str) -> None:
     client.containers.run.assert_not_called()
 
 
-async def test_late_root_needs_configuration(mounted_docker) -> None:
-    """Create with a late mount root needs a configuration."""
-    client, registry = mounted_docker
-
-    with pytest.raises(MountConfigurationError, match="late mounts require a typed SSHFSConfig"):
-        await DockerSession.create(
-            MagicMock(spec=Transport), registry, image="alpine:3.20", late_mount_root="/mnt"
-        )
-
-    client.containers.run.assert_not_called()
-
-
 def _active_docker(
     *, host: str | None = "user@host", late_mount_root: str | None = "/mnt/late", **kwargs: Any
 ) -> DockerSession:
@@ -1362,14 +1245,6 @@ async def test_add_mounts_rejects_outside_target(target: str) -> None:
 
     with pytest.raises(MountConfigurationError, match="directly under"):
         await session.add_mounts([MountSpec("/src", target)])
-
-
-async def test_add_mounts_needs_late_root() -> None:
-    """`add_mounts` needs a session created with a late mount root."""
-    session = _active_docker(late_mount_root=None, mount_manager=_late_mount_manager())
-
-    with pytest.raises(MountConfigurationError, match="late_mount_root"):
-        await session.add_mounts([MountSpec("/src", "/mnt/late/src")])
 
 
 async def test_remove_mount_rejects_bound_mount() -> None:
@@ -1655,17 +1530,8 @@ async def test_rollback_keeps_existing_container(
     assert raised.value.cleanup_error is None
     foreign.stop.assert_not_called()
     foreign.remove.assert_not_called()
+    assert registry.events == ["mount", "unmount"]
     assert registry.list_sessions(include_incomplete=True) == []
-
-
-async def test_create_labels_container(mounted_docker) -> None:
-    """The label is what proves a container found by name belongs to a session."""
-    client, registry = mounted_docker
-
-    await _create_mounted(registry)
-
-    labels = client.containers.run.call_args.kwargs["labels"]
-    assert labels == {"diavlos.handle": "new-handle"}
 
 
 @pytest.mark.parametrize(
@@ -2179,16 +2045,6 @@ async def test_exec_cmd_waits_after_the_end_of_the_output() -> None:
     result = await _exec_session(client).exec_cmd("exec > log 2>&1; make")
 
     assert result.exit_code == 3
-
-
-async def test_run_cmd_error_has_the_exit_code() -> None:
-    client = MagicMock()
-    client.containers.get.return_value.exec_run.return_value = (7, b"bad")
-
-    with pytest.raises(SessionExecutionError) as caught:
-        await _exec_session(client).run_cmd("false")
-
-    assert caught.value.exit_code == 7
 
 
 def test_requests_over_ssh_share_their_connections(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,18 +28,7 @@ def test_parse_keeps_ownership() -> None:
     assert mounts[0].to_dict() == record
 
 
-@pytest.mark.parametrize("raw", [{}, "mounts", False, 0, [None], [False], [[]], ["mount"]])
+@pytest.mark.parametrize("raw", [{}, "mounts", False, 0, [None], [False], [[]], [{}], ["mount"]])
 def test_parse_rejects_malformed(raw: object) -> None:
-    with pytest.raises(MountConfigurationError):
-        parse_mounts(raw)
-
-
-def test_parse_rejects_malformed_member() -> None:
-    """`parse_mounts` rejects a malformed member after a valid one."""
-    raw = [
-        {"spec": {"source_path": "/source", "target_path": "/target"}, "host_path": "/target"},
-        {},
-    ]
-
     with pytest.raises(MountConfigurationError):
         parse_mounts(raw)

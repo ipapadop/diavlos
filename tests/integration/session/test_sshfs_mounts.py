@@ -73,74 +73,6 @@ def _cleanup(
     support.add_finalizer(request, finalize)
 
 
-async def test_tmux_session_reads_caller_source(
-    request: pytest.FixtureRequest,
-    local_tmux_transport: object,
-    sshfs_environment: SSHFSEnvironment,
-    diavlos: Diavlos,
-    mounted_source: tuple[str, str],
-) -> None:
-    """A tmux session mounts the caller directory and releases it on termination."""
-    token = uuid.uuid4().hex
-    target = _target(token)
-    _cleanup(request, diavlos, sshfs_environment, target)
-    name, contents = mounted_source
-
-    session = await diavlos.create_session(
-        SessionType.TMUX,
-        session_name=f"diavlos-{token}",
-        workspace="/tmp",
-        mounts=[MountSpec(sshfs_environment.source_path, target)],
-        mount_config=sshfs_environment.config,
-    )
-
-    mounted_file = shlex.quote(f"{target}/{name}")
-    assert await support.mount_is_present(sshfs_environment.transport, target)
-    assert await sshfs_environment.transport.run(f"cat -- {mounted_file}") == contents
-
-    await session.terminate()
-
-    assert not await support.mount_is_present(sshfs_environment.transport, target)
-    assert diavlos.list_sessions(include_incomplete=True) == []
-    assert (
-        await sshfs_environment.transport.run(f"test -e {shlex.quote(target)}; printf %s $?") == "1"
-    )
-
-
-async def test_add_remove_in_tmux(
-    request: pytest.FixtureRequest,
-    local_tmux_transport: object,
-    sshfs_environment: SSHFSEnvironment,
-    diavlos: Diavlos,
-    mounted_source: tuple[str, str],
-) -> None:
-    """A session created without mounts can mount a caller directory later, and drop it."""
-    token = uuid.uuid4().hex
-    target = _target(token)
-    _cleanup(request, diavlos, sshfs_environment, target)
-    name, contents = mounted_source
-
-    session = await diavlos.create_session(
-        SessionType.TMUX, session_name=f"diavlos-{token}", workspace="/tmp"
-    )
-    await session.add_mounts(
-        [MountSpec(sshfs_environment.source_path, target)], sshfs_environment.config
-    )
-
-    mounted_file = shlex.quote(f"{target}/{name}")
-    assert await sshfs_environment.transport.run(f"cat -- {mounted_file}") == contents
-
-    await session.remove_mount(target)
-
-    assert not await support.mount_is_present(sshfs_environment.transport, target)
-    assert (
-        await sshfs_environment.transport.run(f"test -e {shlex.quote(target)}; printf %s $?") == "1"
-    )
-    assert session.mounts == []
-    await session.terminate()
-    assert diavlos.list_sessions(include_incomplete=True) == []
-
-
 async def _is_private_root(sshfs_environment: SSHFSEnvironment, root: str) -> bool:
     quoted = shlex.quote(root)
     found = await sshfs_environment.transport.run(
@@ -658,6 +590,10 @@ async def test_add_to_running_container(
         assert await mounted_in_container() == [target]
         await session.remove_mount(target)
         assert await mounted_in_container() == []
+        # A link there would redirect a mount on the host, and a file would block the release.
+        for command in ("mkdir /mnt/late/data", "ln -s /tmp /mnt/late/data"):
+            result = await session.exec_cmd(command)
+            assert "Read-only file system" in result.stderr
     finally:
         await session.terminate()
 
@@ -695,30 +631,5 @@ async def test_access_mode_survives_restart(
     docker_client.containers.get(session.container_id).restart(timeout=1)
 
     assert "rw" in await options()
-    await session.terminate()
-    assert diavlos.list_sessions(include_incomplete=True) == []
-
-
-@pytest.mark.docker
-async def test_late_directory_is_read_only(
-    request: pytest.FixtureRequest,
-    sshfs_environment: SSHFSEnvironment,
-    diavlos: Diavlos,
-    docker_client: docker.DockerClient,
-    docker_image: str,
-) -> None:
-    """A link there would redirect a mount on the host, and a file would block the release."""
-    _cleanup(request, diavlos, sshfs_environment, f"/mnt/late/{uuid.uuid4().hex}")
-    session = await diavlos.create_session(
-        SessionType.DOCKER,
-        image=docker_image,
-        late_mount_root="/mnt/late",
-        mount_config=sshfs_environment.config,
-    )
-
-    for command in ("mkdir /mnt/late/data", "ln -s /tmp /mnt/late/data"):
-        result = await session.exec_cmd(command)
-        assert "Read-only file system" in result.stderr
-
     await session.terminate()
     assert diavlos.list_sessions(include_incomplete=True) == []

@@ -58,13 +58,6 @@ def test_round_trip() -> None:
     assert new_registry.list_sessions() == ["h"]
 
 
-def test_registry_defaults_to_empty() -> None:
-    registry = SessionRegistry()
-
-    assert registry.data == {"sessions": {}}
-    assert registry.list_sessions() == []
-
-
 def test_supplied_data_is_referenced() -> None:
     data = _registry_data("tmux", TMUX)
     registry = SessionRegistry(data)
@@ -196,12 +189,6 @@ def test_registry_round_trips_user_data(user_data: Any) -> None:
     restored = SessionRegistry(json.loads(json.dumps(registry.data)))
 
     assert restored.get_user_data("h") == user_data
-
-
-def test_user_data_is_optional() -> None:
-    registry = SessionRegistry(_registry_data("docker", DOCKER))
-
-    assert registry.get_user_data("h") is None
 
 
 def test_any_user_data_object() -> None:

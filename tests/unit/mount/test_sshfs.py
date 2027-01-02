@@ -177,7 +177,7 @@ async def test_required_capabilities() -> None:
     transport.run.return_value = "__DIAVLOS_CAPABILITY__:sshfs\n__DIAVLOS_CAPABILITY__:findmnt\n"
     provider = SSHFSProvider(transport, SSHFSConfig("alice@caller"))
 
-    with pytest.raises(MountSetupError, match="timeout"):
+    with pytest.raises(MountSetupError, match="capability: timeout, stat"):
         await provider.check_capabilities()
 
     assert "command -v" in transport.run.call_args.args[0]
@@ -370,32 +370,6 @@ async def test_operations_wrap_transport_failures(
         await call
 
     assert excinfo.value.__cause__ is error
-
-
-async def test_stat_is_required() -> None:
-    """Without stat, health checks would report every healthy mount as stale."""
-    transport = MagicMock(spec=Transport)
-    transport.run.return_value = (
-        "__DIAVLOS_CAPABILITY__:sshfs\n"
-        "__DIAVLOS_CAPABILITY__:timeout\n"
-        "__DIAVLOS_CAPABILITY__:findmnt\n"
-        "__DIAVLOS_CAPABILITY__:fusermount3"
-    )
-    provider = SSHFSProvider(transport, SSHFSConfig("alice@caller"))
-
-    with pytest.raises(MountSetupError, match="stat"):
-        await provider.check_capabilities()
-
-
-async def test_a_tagged_mount_is_named_by_its_tag() -> None:
-    transport = MagicMock(spec=Transport)
-    provider = SSHFSProvider(transport, SSHFSConfig("alice@caller"))
-
-    await provider.mount(ResolvedMount(MountSpec("/source", "/target"), "/target", tag=TAG))
-
-    assert (
-        f"-o ro -o fsname={TAG} alice@caller:/source /target" in (transport.run.call_args.args[0])
-    )
 
 
 @pytest.mark.parametrize(

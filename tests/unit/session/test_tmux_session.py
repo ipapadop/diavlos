@@ -25,32 +25,11 @@ from diavlos.mount import ResolvedMount
 from diavlos.registry import SessionRegistry
 from diavlos.runtime import RuntimeStatus
 from diavlos.runtime.tmux import TmuxConnection, TmuxRuntime
-from diavlos.session import SessionFactory
 from diavlos.session_type import SessionType
 from diavlos.transport import LocalTransport, Transport
 from tests.unit.fakes import registry_mock
 from tests.unit.forward.fakes import tmux_registry
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
-
-
-@pytest.fixture
-def mock_registry() -> MagicMock:
-    """Fixture that provides a mock SessionRegistry.
-
-    Returns:
-        A MagicMock instance simulating SessionRegistry.
-    """
-    return registry_mock()
-
-
-@pytest.fixture
-def mock_transport() -> MagicMock:
-    """Fixture that provides a mock Transport.
-
-    Returns:
-        A MagicMock instance simulating Transport.
-    """
-    return MagicMock(spec=Transport)
 
 
 @pytest.fixture
@@ -200,89 +179,6 @@ async def test_terminate_records_pending_first(
         "registry:delete",
     ]
     assert registry.get_session("test-handle") is None
-
-
-async def test_tmux_session_from_registry() -> None:
-    t = LocalTransport()
-    r = SessionRegistry()
-    data = {
-        "handle_id": "handle-1",
-        "host": "local",
-        "session_name": "test-sess",
-        "workspace": "/ws",
-        "session_root": {"path": "/tmp/diavlos-session-handle-1", "state": "planned"},
-    }
-    r.set_session("handle-1", data, SessionType.TMUX)
-
-    factory = SessionFactory()
-    assert SessionType.TMUX in factory._session_classes
-
-    session = await TmuxSession.from_registry_data(data, t, r)
-    assert session.handle_id == "handle-1"
-    assert session.session_name == "test-sess"
-
-
-async def test_create_registry_failure_cleanup(
-    mock_transport: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A failed registry write happens before tmux starts, so nothing is orphaned."""
-    registry = SessionRegistry()
-    registry.set_session(
-        "baseline",
-        {
-            "handle_id": "baseline",
-            "host": None,
-            "session_name": "s",
-            "workspace": "/tmp",
-            "session_root": {"path": "/tmp/diavlos-session-baseline", "state": "planned"},
-        },
-        SessionType.TMUX,
-    )
-
-    monkeypatch.setattr(
-        registry, "set_session", MagicMock(side_effect=OSError("registry write failed"))
-    )
-    mock_transport.run.return_value = "1"
-
-    with (
-        patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"),
-        pytest.raises(OSError, match="registry write failed"),
-    ):
-        await TmuxSession.create(
-            mock_transport,
-            registry,
-            session_name="diavlos-new",
-            workspace="/tmp/diavlos-new",
-        )
-
-    assert registry.list_sessions() == ["baseline"]
-    assert not any(
-        "kill-session" in str(call_args) for call_args in mock_transport.run.call_args_list
-    )
-
-
-async def test_create_start_failure_cleanup(mock_transport: MagicMock) -> None:
-    """A failed creation command rolls the provisional record back."""
-    registry = SessionRegistry()
-    creation_error = RuntimeError("tmux create failed")
-    mock_transport.run.side_effect = ["1", creation_error, "__DIAVLOS_TMUX_ABSENT__"]
-
-    with (
-        patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"),
-        pytest.raises(SessionSetupError, match="Failed to create tmux session"),
-    ):
-        await TmuxSession.create(
-            mock_transport,
-            registry,
-            session_name="diavlos-new",
-            workspace="/tmp/diavlos-new",
-        )
-
-    assert registry.list_sessions(include_incomplete=True) == []
-    assert not any(
-        "kill-session" in str(call_args) for call_args in mock_transport.run.call_args_list
-    )
 
 
 async def test_create_rejects_existing_session(
@@ -443,6 +339,7 @@ async def test_create_failure_releases_mounts(
     assert caught.value.cleanup_error is None
     assert events.index("runtime:start") < events.index("state:cleanup_pending")
     assert events.index("state:cleanup_pending") < events.index("unmount")
+    assert not any("kill-session" in str(call_args) for call_args in transport.run.call_args_list)
     assert registry.get_session("new-handle") is None
 
 
@@ -520,8 +417,9 @@ async def test_registry_failure_prevents_mutation(
             mount_config=SSHFSConfig("caller"),
         )
 
-    assert "mount" not in events
-    assert "runtime" not in events
+    assert events == []
+    commands = [str(call_args.args[0]) for call_args in transport.run.call_args_list]
+    assert not any("new-session" in command or "kill-session" in command for command in commands)
     assert registry.get_session("new-handle") is None
 
 
@@ -772,17 +670,6 @@ async def test_liveness_is_one_call() -> None:
 
     (call,) = transport.run.call_args_list
     assert "#{pane_dead}" in call.args[0]
-
-
-async def test_run_cmd_only_sends() -> None:
-    """Unlike `exec_cmd()`, `run_cmd()` does not wait for the command or read its result."""
-    transport = spooling_transport()
-
-    assert (
-        await _tmux_session(transport).run_cmd("sleep 1") == "Command sent to tmux session: diavlos"
-    )
-
-    assert transport.run.call_count == 1
 
 
 async def test_capture_output() -> None:

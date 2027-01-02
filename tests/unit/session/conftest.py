@@ -1,9 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fixtures that several modules of session tests share."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from diavlos.transport import Transport
+from tests.unit.fakes import registry_mock
+
+
+@pytest.fixture
+def mock_registry() -> MagicMock:
+    """Provide a mock SessionRegistry."""
+    return registry_mock()
+
+
+@pytest.fixture
+def mock_transport() -> MagicMock:
+    """Provide a mock Transport."""
+    return MagicMock(spec=Transport)
 
 
 @pytest.fixture

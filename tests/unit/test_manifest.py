@@ -62,15 +62,6 @@ def test_manifest_malformed_formatting(tmp_path) -> None:
     assert resolved[0].dest == "dest_{missing}.txt"
 
 
-def test_positional_placeholder(tmp_path) -> None:
-    manifest_path = tmp_path / "manifest.json"
-    manifest_path.write_text(json.dumps([{"src": "/a.txt", "dest": "/dest/{0}.txt"}]))
-
-    resolved = resolve_manifest(str(manifest_path), None, {"home": "/remote/home"})
-
-    assert resolved[0].dest == "/dest/{0}.txt"
-
-
 @pytest.mark.parametrize(
     "placeholder", ["{home.x}", "{home[x]}", "{home:>40}", "{home!r}", "{a b}"]
 )

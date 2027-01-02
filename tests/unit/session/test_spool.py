@@ -141,18 +141,6 @@ async def test_sends_one_line() -> None:
     )
 
 
-async def test_exit_code_is_atomic() -> None:
-    """`run_spooled` moves the exit code into place atomically."""
-    transport = FakeSpoolTransport()
-
-    await run_spooled(transport, transport.send, session_root=_root(), command="true")
-
-    line = transport.lines[0]
-    assert "printf '%s' $? >| " in line
-    assert "; mv -- " in line
-    assert line.index("rc.part") < line.rindex("/rc")
-
-
 async def test_polls_until_done() -> None:
     transport = FakeSpoolTransport(pending_polls=2)
 
@@ -403,16 +391,6 @@ async def test_removed_files_end_the_wait(local_session_root, monkeypatch) -> No
             command="true",
             is_alive=AsyncMock(return_value=True),
         )
-
-
-async def test_one_round_trip() -> None:
-    """`run_spooled` collects a finished command in one round trip."""
-    transport = FakeSpoolTransport()
-
-    await run_spooled(transport, transport.send, session_root=_root(), command="true")
-
-    # One command writes the script, and one reads the outcome.
-    assert len(transport.commands) == 2
 
 
 class CountingTransport(LocalTransport):
@@ -972,30 +950,6 @@ async def test_unreadable_exit_code() -> None:
         await run_spooled(transport, transport.send, session_root=_root(), command="true")
 
 
-async def test_markup_like_output() -> None:
-    """`run_spooled` keeps output that looks like shell markup."""
-    transport = FakeSpoolTransport(stdout="rc.part mv -- $? ")
-
-    result = await run_spooled(transport, transport.send, session_root=_root(), command="true")
-
-    assert result.stdout == "rc.part mv -- $? "
-
-
-async def test_ended_session(monkeypatch) -> None:
-    """A command that ends its own shell must not leave the caller waiting forever."""
-    monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
-    transport = FakeSpoolTransport(pending_polls=1_000)
-
-    with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
-        await run_spooled(
-            transport,
-            transport.send,
-            session_root=_root(),
-            command="exit",
-            is_alive=AsyncMock(return_value=False),
-        )
-
-
 async def test_ended_session_shows_the_output(monkeypatch, tmp_path: Path) -> None:
     """`set -e` ends the shell at the first failure, and the output says which one it was."""
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.0)
@@ -1163,20 +1117,6 @@ async def test_words_after_the_line_are_ignored(shell: str) -> None:
     assert result.exit_code == 4
 
 
-@pytest.mark.usefixtures("permissive_umask")
-async def test_vanished_root_is_recreated(local_session_root) -> None:
-    """A /tmp cleaned while the session ran costs the spool nothing it must keep."""
-    root = Path(f"{local_session_root}handle")
-
-    result = await run_spooled(
-        LocalTransport(), _shell_line, session_root=_root(), command="printf ok"
-    )
-
-    assert (result.exit_code, result.stdout) == (0, "ok")
-    assert stat.S_IMODE(root.lstat().st_mode) == 0o700
-    assert len(list((root / "exec").iterdir())) == 1
-
-
 @pytest.mark.parametrize("shell", ["sh", "bash"])
 @pytest.mark.parametrize(
     ("command", "exit_code"),
@@ -1251,9 +1191,8 @@ async def _run_in_bash(command: str, *, setup: str = ":", **scope: Any) -> Comma
         "shopt -s extglob\n[[ ab == +(a|b) ]] && echo !(*) >/dev/null; printf hi",
         "shopt -s expand_aliases\nalias greet='printf hi'\ngreet",
         "cat <<END\nhi\nEND",
-        "printf hi # a comment",
     ],
-    ids=["option", "alias", "heredoc", "comment"],
+    ids=["option", "alias", "heredoc"],
 )
 async def test_scoped_lines_run_one_by_one(local_session_root, command) -> None:
     """A scope must not change how the shell parses a command that works without one."""

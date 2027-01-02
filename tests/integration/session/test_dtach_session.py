@@ -58,8 +58,6 @@ async def _create(
         with contextlib.suppress(Exception):
             session_root = session_root_path(handle_id)
             await transport.run(f"rm -rf -- {shlex.quote(str(session_root))}")
-        with contextlib.suppress(Exception):
-            registry.delete_session(handle_id)
 
     support.add_finalizer(request, cleanup)
 

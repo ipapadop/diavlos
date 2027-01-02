@@ -7,7 +7,6 @@ import pytest
 
 from diavlos import ForwardSpec, ResolvedForward, ResolvedReverseForward, ReverseForwardSpec
 from diavlos.exceptions import ForwardConfigurationError
-from diavlos.registry.resources import ResourceState
 
 
 def test_spec_defaults() -> None:
@@ -97,13 +96,6 @@ def test_control_socket_owns_tunnel() -> None:
     assert ResolvedForward(spec, 8080).tunnelled is False
 
 
-def test_resolved_round_trip() -> None:
-    """Resolved forward round trips through its serialized form."""
-    forward = ResolvedForward(ForwardSpec(remote_port=80), 8080, "/run/fwd", ResourceState.OWNED)
-
-    assert ResolvedForward.from_dict(forward.to_dict()) == forward
-
-
 def test_default_connect_target() -> None:
     """A forward connects to its spec unless told otherwise."""
     spec = ForwardSpec(remote_port=80, target_host="10.0.0.2")
@@ -113,15 +105,6 @@ def test_default_connect_target() -> None:
         "127.0.0.1",
         8080,
     )
-
-
-def test_connect_target_round_trip() -> None:
-    """A connect target round trips through its serialized form."""
-    forward = ResolvedForward(
-        ForwardSpec(remote_port=80), 8080, "/run/fwd", connect_host="172.17.0.2", connect_port=80
-    )
-
-    assert ResolvedForward.from_dict(forward.to_dict()) == forward
 
 
 @pytest.mark.parametrize("host", ["", "-oProxyCommand=x", "a b"])

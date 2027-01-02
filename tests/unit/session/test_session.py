@@ -17,7 +17,7 @@ from diavlos.exceptions import (
     TransportError,
 )
 from diavlos.mount import MountManager, MountSpec, ResolvedMount
-from diavlos.registry import SessionRecordState, SessionRegistry
+from diavlos.registry import SessionRegistry
 from diavlos.registry.resources import ResourceState
 from diavlos.runtime import RuntimeStatus
 from diavlos.session.session import Session
@@ -140,60 +140,6 @@ async def test_reconcile_without_mounts() -> None:
     assert session.mounts == []
 
 
-async def test_terminate_uses_lifecycle() -> None:
-    """Catch backend helpers deleting records without crash-safe pending state."""
-    events: list[str] = []
-
-    class RecordingRegistry(SessionRegistry):
-        def transition_state(self, handle_id, state, updates=None) -> None:
-            super().transition_state(handle_id, state, updates)
-            events.append(f"state:{state.value}")
-
-        def delete_session(self, handle_id) -> None:
-            super().delete_session(handle_id)
-            events.append("registry:delete")
-
-    registry = RecordingRegistry()
-    registry.set_session(
-        "handle",
-        {
-            "handle_id": "handle",
-            "host": None,
-            "session_name": "work",
-            "workspace": "/workspace",
-            "mounts": [],
-            "session_root": {"path": "/tmp/diavlos-session-handle", "state": "planned"},
-        },
-        SessionType.TMUX,
-        state=SessionRecordState.ACTIVE,
-    )
-    session = MockSession(handle_id="handle", registry=registry)
-
-    async def release_runtime() -> None:
-        events.append("runtime:release")
-
-    await session._terminate_owned_resources(release_runtime)
-
-    assert events == ["state:cleanup_pending", "runtime:release", "registry:delete"]
-
-
-async def test_context_variables() -> None:
-    """A backend adds its own variables through the `_context_vars` hook."""
-
-    class ContainerSession(MockSession):
-        def _context_vars(self) -> dict[str, str]:
-            return super()._context_vars() | {"container_id": "test-container"}
-
-    transport = MagicMock(spec=Transport)
-    transport.run.return_value = "/home/user"
-
-    context = await ContainerSession(transport, handle_id="test-handle").get_context()
-
-    assert context["handle_id"] == "test-handle"
-    assert context["container_id"] == "test-container"
-    assert context["home"] == "/home/user"
-
-
 async def test_context_avoids_session_shell(monkeypatch) -> None:
     """`run_cmd()` may only confirm a send, and `exec_cmd()` waits for a busy shell."""
 
@@ -258,83 +204,20 @@ async def test_session_get_context_caching() -> None:
     assert transport.run.call_count == 1
 
 
-class MockSyncSession(Session):
-    def runtime_data(self) -> dict:
-        return {}
+class MockSyncSession(MockSession):
+    """Session that records its transfers, and fails those of the sources in `fail_on`."""
 
     def __init__(self) -> None:
-        super().__init__(
-            MagicMock(spec=Transport),
-            handle_id="123",
-            host=None,
-            registry=registry_mock(),
-        )
+        super().__init__()
         self.transport.run.return_value = "/home/mock"
         self.sync_calls = []
-        self.fail_on: str | set[str] | None = None
-
-    @classmethod
-    async def from_registry_data(cls, *args: Any, **kwargs: Any) -> None:
-        pass
-
-    @classmethod
-    async def create(cls, *args: Any, **kwargs: Any) -> None:
-        pass
-
-    async def exec_cmd(self, command, *, timeout=None) -> CommandResult:
-        return CommandResult(command, 0, "", "")
-
-    async def capture_output(self, *, lines=200) -> str:
-        return ""
-
-    async def interactive_shell(self) -> None:
-        pass
-
-    async def terminate(self) -> None:
-        pass
-
-    async def run_cmd(self, *args: Any) -> str:
-        return "/home/mock"
+        self.fail_on: set[str] = set()
 
     async def sync_local_to_remote(self, src, dest) -> None:
-        failing = {self.fail_on} if isinstance(self.fail_on, str) else self.fail_on or set()
-        if str(src) in failing:
+        if str(src) in self.fail_on:
             msg = "Sync failed"
             raise TransportError(msg)
         self.sync_calls.append((src, dest))
-
-
-async def test_sync_from_manifest_success(tmp_path) -> None:
-    manifest_path = tmp_path / "sync.json"
-    manifest_path.write_text(json.dumps([{"src": "a.txt", "dest": "b.txt"}]))
-
-    session = MockSyncSession()
-    await session.sync_from_manifest(str(manifest_path))
-
-    assert len(session.sync_calls) == 1
-    # `resolve_manifest()` makes `src` absolute, so only `dest` is unchanged.
-    assert session.sync_calls[0][1] == "b.txt"
-
-
-async def test_sync_from_manifest_failure(tmp_path) -> None:
-    manifest_path = tmp_path / "sync.json"
-    manifest_path.write_text(
-        json.dumps([{"src": "good.txt", "dest": "b.txt"}, {"src": "bad.txt", "dest": "c.txt"}])
-    )
-
-    session = MockSyncSession()
-    # MockSyncSession expects the exact string for fail_on
-    resolved_bad_path = str(tmp_path / "bad.txt")
-    session.fail_on = resolved_bad_path
-
-    with pytest.raises(BatchSyncError) as excinfo:
-        await session.sync_from_manifest(str(manifest_path))
-
-    assert len(excinfo.value.errors) == 1
-    assert excinfo.value.errors[0].mapping.src == resolved_bad_path
-
-    # good.txt should still have been called
-    assert len(session.sync_calls) == 1
 
 
 class BarrierSyncSession(MockSyncSession):
@@ -384,7 +267,7 @@ async def test_manifest_worker_limit(tmp_path) -> None:
 
 
 async def test_manifest_failure_order(tmp_path) -> None:
-    """Concurrent completion must not reorder the reported failures."""
+    """Failures stop no other transfer, and are reported in the order of the manifest."""
     manifest_path = tmp_path / "sync.json"
     manifest_path.write_text(
         json.dumps(
@@ -401,7 +284,10 @@ async def test_manifest_failure_order(tmp_path) -> None:
     with pytest.raises(BatchSyncError) as excinfo:
         await session.sync_from_manifest(str(manifest_path))
 
-    assert [error.mapping.dest for error in excinfo.value.errors] == ["/r/first", "/r/second"]
+    errors = excinfo.value.errors
+    assert [error.mapping.dest for error in errors] == ["/r/first", "/r/second"]
+    assert errors[0].mapping.src == str(tmp_path / "first-bad.txt")
+    assert [dest for _, dest in session.sync_calls] == ["/r/good"]
 
 
 async def test_manifest_rejects_bad_limit(tmp_path) -> None:

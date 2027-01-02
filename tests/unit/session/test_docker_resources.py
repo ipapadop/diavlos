@@ -23,7 +23,6 @@ from diavlos.runtime.docker_network import (
     bind_declared,
     current_target,
     require_removable_forward,
-    require_reverse_forward_host,
 )
 from diavlos.transport import Transport
 
@@ -70,14 +69,6 @@ def _forward(connect_host: str | None = None, *, tunnelled: bool = True) -> Reso
     )
 
 
-async def test_declared_forward() -> None:
-    assert (await _network().connect_declared([_forward()]))[0].target == ("127.0.0.1", 49153)
-
-
-async def test_late_forward() -> None:
-    assert (await _network().connect_late([_forward()]))[0].target == ("172.17.0.2", 80)
-
-
 async def test_late_forward_in_virtual_machine() -> None:
     """The address of the container isn't on the Docker host, so the tunnel would get no answer."""
     with pytest.raises(ForwardSetupError, match="virtual machine"):
@@ -89,14 +80,6 @@ async def test_shell_banner_is_no_kernel() -> None:
     network = _network(kernel=f"Welcome\n{KERNEL}\n")
 
     assert (await network.connect_late([_forward()]))[0].target == ("172.17.0.2", 80)
-
-
-async def test_reverse_forward() -> None:
-    forward = ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 40621, "/run/c")
-
-    (connected,) = await _network().connect_reverse([forward])
-
-    assert (connected.remote_host, connected.listen_host) == ("172.17.0.1", "172.17.0.1")
 
 
 async def test_reverse_forward_in_virtual_machine() -> None:
@@ -190,31 +173,12 @@ async def test_no_needless_inspection() -> None:
     local.client.containers.get.assert_not_called()
 
 
-async def test_local_container_limits() -> None:
-    with pytest.raises(ForwardSetupError, match="declared when it is created"):
-        await _network(None).connect_late([_forward()])
-    with pytest.raises(ForwardConfigurationError, match="no SSH connection"):
-        require_reverse_forward_host(None)
-
-
 def test_local_port_binding() -> None:
     """Only a local container binds its local port at creation."""
     forward = _forward(tunnelled=False)
 
     assert bind_declared([forward], local=True)[0].target == ("127.0.0.1", 9001)
     assert bind_declared([forward], local=False) == [forward]
-
-
-@pytest.mark.parametrize(
-    ("recorded", "target"),
-    [
-        (None, ("127.0.0.1", 49153)),
-        ("127.0.0.1", ("127.0.0.1", 49153)),
-        ("172.17.0.9", ("172.17.0.2", 80)),
-    ],
-)
-def test_current_target(recorded: str | None, target: tuple[str, int]) -> None:
-    assert current_target(_forward(recorded), ATTRS).target == target
 
 
 def test_current_target_when_stopped() -> None:

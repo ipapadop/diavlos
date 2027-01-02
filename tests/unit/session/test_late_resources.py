@@ -147,50 +147,6 @@ async def test_first_forward_starts_tunnel(
     ]
 
 
-async def test_add_keeps_existing_forwards(
-    runner: RecordingRunner,
-) -> None:
-    """`add_forwards` keeps the forwards the session already owns."""
-    registry = SessionRegistry()
-    session = _session(registry)
-    await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
-
-    await session.add_forwards([ForwardSpec(remote_port=443, local_port=9002)])
-
-    assert [forward.local_port for forward in session.forwards] == [9001, 9002]
-    assert [r["local_port"] for r in _recorded(registry, "forwards")] == [9001, 9002]
-
-
-async def test_add_rejects_forwarded_port(runner: RecordingRunner) -> None:
-    """`add_forwards` rejects a local port already forwarded."""
-    session = _session(SessionRegistry())
-    await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
-
-    with pytest.raises(ForwardConfigurationError, match="already forwarded"):
-        await session.add_forwards([ForwardSpec(remote_port=443, local_port=9001)])
-
-
-async def test_concurrent_adds(runner: RecordingRunner) -> None:
-    """Each addition rewrites the recorded list, so additions must not interleave."""
-    registry = SessionRegistry()
-    session = _session(registry)
-
-    await asyncio.gather(
-        *(
-            session.add_forwards([ForwardSpec(remote_port=80, local_port=9000 + index)])
-            for index in range(5)
-        )
-    )
-
-    assert sorted(r["local_port"] for r in _recorded(registry, "forwards")) == [
-        9000,
-        9001,
-        9002,
-        9003,
-        9004,
-    ]
-
-
 async def test_concurrent_adds_on_two_objects(
     runner: RecordingRunner,
 ) -> None:

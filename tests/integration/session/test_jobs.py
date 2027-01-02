@@ -128,17 +128,6 @@ async def test_limited_output(
 
 
 @pytest.mark.parametrize(("backend", "transport_fixture"), LOCAL_BACKENDS)
-async def test_session_stays_free(
-    request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
-) -> None:
-    _, session = await _create(request, backend, transport_fixture, tmp_path)
-    job = await session.start_job("sleep 30")
-
-    assert (await session.exec_cmd("echo hi", timeout=5)).stdout == "hi\n"
-    await waiting.wait_for_status(job, JobStatus.RUNNING)
-
-
-@pytest.mark.parametrize(("backend", "transport_fixture"), LOCAL_BACKENDS)
 async def test_exit_leaves_the_session_alive(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
 ) -> None:

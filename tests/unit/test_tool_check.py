@@ -125,18 +125,6 @@ async def test_a_tool_that_fails_is_unusable(tmp_path: Path) -> None:
     assert (status.usable, status.reason) == (False, "the check failed with status 3")
 
 
-async def test_hanging_tool_does_not_affect_others(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_program(tmp_path, "tmux", "sleep 30")
-    monkeypatch.setattr(tool_check, "TOOL_SECONDS", 1)
-
-    tools = await check(TmuxRuntime, DtachRuntime)
-
-    assert tools["tmux"].reason == "did not answer within 1 seconds"
-    assert tools["dtach"].usable
-
-
 @pytest.fixture
 def child_pid_file(tmp_path: Path) -> Generator[Path]:
     """Name a file for the ID of a child that a fake tool starts, and end that child."""

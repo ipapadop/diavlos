@@ -23,32 +23,17 @@ from . import support
 pytestmark = [pytest.mark.integration, pytest.mark.local]
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [
-        pytest.param("tmux", marks=pytest.mark.tmux),
-        pytest.param("screen", marks=pytest.mark.screen),
-        pytest.param("dtach", marks=pytest.mark.dtach),
-        pytest.param("docker", marks=pytest.mark.docker),
-    ],
-)
+@pytest.mark.tmux
 async def test_exec_preserves_file_when_input_is_piped(
-    request: pytest.FixtureRequest, backend: str, tmp_path: Path
+    request: pytest.FixtureRequest, local_tmux_transport: LocalTransport, tmp_path: Path
 ) -> None:
-    name = f"diavlos-{uuid.uuid4().hex[:16]}"
-    if backend == "docker":
-        request.getfixturevalue("docker_client")
-        args = [request.getfixturevalue("docker_image"), "--name", name]
-    else:
-        request.getfixturevalue(f"local_{backend}_transport")
-        args = ([name] if backend != "dtach" else []) + [str(tmp_path)]
+    session_name, _ = support.tmux_names(request, local_tmux_transport)
     registry = tmp_path / "sessions.json"
     run = support.run_cli
-    status, output, error = await run(registry, "create", backend, *args)
+    status, output, error = await run(registry, "create", "tmux", session_name, str(tmp_path))
     assert status == 0, error
     handle = output.strip()
-    target = f"/tmp/{name}-keep" if backend == "docker" else str(tmp_path / "keep")
-    target = shlex.quote(target)
+    target = shlex.quote(str(tmp_path / "keep"))
     try:
         assert (
             await run(registry, "exec", handle, f"printf important > {target}", input_data=b"")

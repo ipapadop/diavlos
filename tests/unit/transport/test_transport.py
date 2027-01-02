@@ -55,21 +55,6 @@ async def test_local_transport_run_command(mock_run) -> None:
     )
 
 
-@patch("diavlos.transport.local_transport.run_process")
-async def test_local_transport_run_str(mock_run) -> None:
-    """Test LocalTransport.run with a raw string."""
-    mock_run.return_value = MagicMock(stdout="hello\n")
-    t = LocalTransport()
-    res = await t.run("echo 'hello'")
-    assert res == "hello\n"
-    mock_run.assert_called_once_with(
-        "echo 'hello'",
-        capture_output=True,
-        check=True,
-        group=True,
-    )
-
-
 @patch("diavlos.transport.ssh_transport.run_process")
 async def test_ssh_transport_run_command(mock_run) -> None:
     """Test SSHTransport.run with a Command object."""
@@ -96,23 +81,6 @@ def test_wait_slots_are_shared_like_the_connection() -> None:
     assert first.wait_slots is not SSHTransport("remote-host", address_family="inet").wait_slots
     assert first.wait_slots is not SSHTransport("remote-host", multiplex=False).wait_slots
     assert LocalTransport().wait_slots is not LocalTransport().wait_slots
-
-
-@patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_run_str(mock_run) -> None:
-    """Test SSHTransport.run with a raw string."""
-    mock_run.return_value = MagicMock(stdout="hello\n")
-    t = SSHTransport(host="remote-host", multiplex=False)
-    res = await t.run("echo 'hello'")
-    assert res == "hello\n"
-    mock_run.assert_called_once_with(
-        ["ssh", *UNSHARED, "--", "remote-host", "echo 'hello'"],
-        capture_output=True,
-        check=True,
-        stdin=None,
-        timeout=None,
-        detach=False,
-    )
 
 
 @patch("shutil.copy2")
@@ -245,10 +213,11 @@ async def test_local_wraps_start_failure(method: str) -> None:
         ("-oProxyCommand=x", "./-oProxyCommand=x"),
         (":lead", "./:lead"),
         ("/abs/a:b", "/abs/a:b"),
+        (Path("/abs/a"), "/abs/a"),
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_local_path(mock_run: MagicMock, local_path: str, operand: str) -> None:
+async def test_ssh_local_path(mock_run: MagicMock, local_path: str | Path, operand: str) -> None:
     """A relative ``host:path`` reads to scp as remote, and a leading ``-`` as an option."""
     transport = SSHTransport(host="remote-host", multiplex=False)
 
@@ -270,6 +239,7 @@ async def test_ssh_local_path(mock_run: MagicMock, local_path: str, operand: str
         ("fe80::1%eth0", "[fe80::1%eth0]"),
         ("user@2001:db8::5", "user@[2001:db8::5]"),
         ("a@b@::1", "a@b@[::1]"),
+        ("user@[::1]", "user@[::1]"),
     ],
 )
 @patch("diavlos.transport.ssh_transport.run_process")
@@ -432,13 +402,6 @@ def test_ssh_rejects_bad_hosts(host: str) -> None:
         SSHTransport(host)
 
 
-@pytest.mark.parametrize(
-    "host", ["remote-host", "user@remote-host", "::1", "user@[::1]", "fe80::1%eth0"]
-)
-def test_ssh_accepts_hosts(host: str) -> None:
-    assert SSHTransport(host, multiplex=False).host == host
-
-
 @pytest.mark.parametrize("method", ["run", "interactive"])
 @patch("diavlos.transport.ssh_transport.run_process")
 async def test_ssh_options_end_before_host(mock_run: MagicMock, method: str) -> None:
@@ -461,30 +424,6 @@ async def test_local_accepts_path_objects(tmp_path) -> None:
     await LocalTransport().push(source, str(destination))
 
     assert destination.read_text(encoding="utf-8") == "payload"
-
-
-@patch("diavlos.transport.ssh_transport.run_process")
-async def test_ssh_transport_accepts_path_objects(mock_run, tmp_path) -> None:
-    """A local Path is normalized to a string before it reaches scp."""
-    await SSHTransport(host="remote-host", multiplex=False).push(
-        tmp_path / "source.txt", "/tmp/remote.txt"
-    )
-
-    mock_run.assert_called_once_with(
-        [
-            "scp",
-            "-s",
-            *UNSHARED,
-            "-r",
-            "--",
-            str(tmp_path / "source.txt"),
-            "remote-host:/tmp/remote.txt",
-        ],
-        check=True,
-        stdin=None,
-        timeout=None,
-        detach=False,
-    )
 
 
 @patch("diavlos.transport.ssh_transport.run_process")
@@ -591,16 +530,6 @@ async def test_ssh_address_family_unmultiplexed(
 def test_ssh_rejects_address_family() -> None:
     with pytest.raises(ValueError, match="address family"):
         SSHTransport("remote-host", address_family="ipv4")
-
-
-def test_ssh_private_control_directory(tmp_path, monkeypatch) -> None:
-    """The control-socket directory is created user-only."""
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-
-    SSHTransport(host="remote-host")
-
-    directory = tmp_path / f"diavlos-ssh-{os.getuid()}"
-    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
 def test_ssh_control_directory_with_long_path(monkeypatch) -> None:

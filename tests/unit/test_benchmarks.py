@@ -199,16 +199,6 @@ def test_run_once_measures_and_checks(
     assert measure.read(results) == rows * 2
 
 
-def test_the_license_server_answers_with_the_key() -> None:
-    port = bench._free_port()
-
-    with (
-        bench._license_server(port, "secret"),
-        urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as reply,
-    ):
-        assert reply.read() == b"secret"
-
-
 def test_a_run_never_reaches_the_tmux_server_of_the_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -384,7 +374,8 @@ def test_the_license_server_sees_that_all_jobs_started() -> None:
     with bench._license_server(port, "secret") as all_started:
         for _ in range(bench.JOBS):
             assert not all_started.is_set()
-            opener.open(f"http://127.0.0.1:{port}/", timeout=5).close()
+            with opener.open(f"http://127.0.0.1:{port}/", timeout=5) as reply:
+                assert reply.read() == b"secret"
         assert all_started.is_set()
 
 
