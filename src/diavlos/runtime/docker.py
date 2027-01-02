@@ -2,6 +2,7 @@
 """The Docker runtime: one container per Diavlos session."""
 
 import logging
+import re
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, suppress
 from functools import partial
@@ -172,6 +173,7 @@ class DockerRuntime(Runtime):
     features = frozenset({Feature.ATTACH, Feature.CAPTURE, Feature.JOBS, Feature.ISOLATION})
     executable = "docker"
     ss_executable = "ss"
+    _valid_name = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+")
 
     def __init__(
         self,
@@ -219,6 +221,20 @@ class DockerRuntime(Runtime):
         self.late_mount_root = late_mount_root
         self.late_mount_source: str | None = None
         self.options = options if options is not None else ContainerOptions()
+
+    @classmethod
+    def validate_name(cls, name: str) -> None:
+        """Reject a container name that the daemon would refuse.
+
+        Args:
+            name: The container name.
+
+        Raises:
+            SessionNameError: If the name isn't valid.
+        """
+        if not cls._valid_name.fullmatch(name):
+            msg = f"Invalid container name {name!r}"
+            raise SessionNameError(msg)
 
     @classmethod
     async def check_service(cls, host: str | None) -> ToolStatus:

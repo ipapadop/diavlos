@@ -26,7 +26,7 @@ from diavlos.mount import MountSpec, SSHFSConfig
 from diavlos.session import Session, SessionFactory
 from diavlos.session.lifecycle import validate_mount_config
 from diavlos.session_root import validate_session_root_parent
-from diavlos.session_type import SessionType
+from diavlos.session_type import SessionType, session_type_name
 from diavlos.tool_check import check_host
 from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
@@ -157,8 +157,10 @@ async def create(
         ValueError: If `types` is empty, or names a type that takes no part.
     """
     allowed = None if types is None else _type_names(types)
-    # A caller that names Docker learns that it needs isolation.
-    docker = Feature.ISOLATION in request.needs or SessionType.DOCKER in (allowed or ())
+    # Docker is loaded only if it can be picked, or if the caller named it and learns why it can't.
+    docker = (
+        Feature.ISOLATION in request.needs if allowed is None else SessionType.DOCKER in allowed
+    )
     classes = await factory.automatic_classes(docker=docker)
     if allowed is not None:
         classes = _only(classes, allowed)
@@ -216,14 +218,14 @@ def _type_names(types: Iterable[SessionType | str]) -> frozenset[str]:
     """Return the session types that the caller named.
 
     Raises:
-        ValueError: If there is none, or `types` is a single string.
+        ValueError: If there is none, one is malformed, or `types` is a single string.
     """
     # A string would be read as one type for each character.
-    names = frozenset[str]() if isinstance(types, str) else frozenset(types)
-    if not names:
-        msg = f"types must be a collection of at least one session type: {types!r}"
+    names = [types] if isinstance(types, str) else list(types)
+    if isinstance(types, str) or not names:
+        msg = f"types must be a collection of at least one session type: {names!r}"
         raise ValueError(msg)
-    return names
+    return frozenset(map(session_type_name, names))
 
 
 def _only(classes: Sequence[type[Session]], allowed: frozenset[str]) -> list[type[Session]]:
@@ -233,7 +235,8 @@ def _only(classes: Sequence[type[Session]], allowed: frozenset[str]) -> list[typ
         ValueError: If an allowed type isn't among the classes.
     """
     if unknown := allowed.difference(_names(classes)):
-        msg = f"types has no automatic session type of the name {', '.join(map(repr, unknown))}"
+        names = ", ".join(map(repr, sorted(unknown)))
+        msg = f"types has no automatic session type of the name {names}"
         raise ValueError(msg)
     return [c for c in classes if c.runtime_class.session_type in allowed]
 
@@ -264,7 +267,7 @@ def _candidates(
             try:
                 options[name] = session_class.automatic_options(request)
             except SessionNameError:
-                # Another type would hide the mistake, and the result would depend on the host.
+                # Otherwise, the result would depend on the tools of the host.
                 raise
             except (ValueError, DiavlosError) as exc:
                 reasons[name] = _Reason.of_error(exc)

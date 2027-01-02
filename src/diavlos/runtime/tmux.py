@@ -334,8 +334,7 @@ class TmuxRuntime(NamedRuntime):
             raise SessionSetupError(msg) from exc
         self._require_minimum_version(version)
         if status == "0":
-            msg = f"Tmux session {self.session_name!r} already exists"
-            raise SessionNameError(msg)
+            raise self._name_taken()
         if status in map(str, TIMED_OUT_STATUSES):
             msg = f"The tmux server did not answer within {seconds} seconds"
             raise SessionSetupError(msg)
@@ -374,8 +373,7 @@ class TmuxRuntime(NamedRuntime):
         except TransportError as exc:
             if f"duplicate session: {self.session_name}" not in str(exc):
                 raise
-            msg = f"Tmux session {self.session_name!r} already exists"
-            raise SessionNameError(msg) from exc
+            raise self._name_taken() from exc
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
         pane_format = "#{pane_pid} TMUX=*,#{pid},#{session_id}"
         pane = self.targeted_command(
@@ -385,6 +383,10 @@ class TmuxRuntime(NamedRuntime):
             self.transport, f"{{ {self.bounded(pane)}; }} | tr -d '$'", self.pgrep_executable
         )
         return self.session_name
+
+    def _name_taken(self) -> SessionNameError:
+        """Return the error for a name that another tmux session has."""
+        return SessionNameError(f"Tmux session {self.session_name!r} already exists")
 
     @classmethod
     async def connect(cls, data: dict[str, Any], transport: Transport) -> TmuxConnection:

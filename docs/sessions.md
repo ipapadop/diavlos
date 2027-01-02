@@ -267,7 +267,8 @@ session = await diavlos.create_auto_session(
 - `session_name` names the tmux or screen session, or the container. A dtach session has no name, so
   dtach ignores it. The name must be valid for each type that Diavlos could pick, whichever tools the
   host has. If one of the types does not allow the name, the call raises `SessionNameError` before
-  it reaches the host. See the rules for [tmux](#tmux) and [screen](#screen).
+  it reaches the host. See the rules for [tmux](#tmux) and [screen](#screen). A container name has at
+  least two characters: letters, digits, `_`, `.`, and `-`, with a letter or digit first.
 - `types` takes `SessionType` values or strings, also those of custom types that take part. It does
   not change the order, so `("screen", "tmux")` still prefers tmux. Docker also needs
   `Feature.ISOLATION`. An empty collection, or a type that takes no part, raises `ValueError`.

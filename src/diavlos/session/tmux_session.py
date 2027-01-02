@@ -2,7 +2,6 @@
 """A session in a tmux session."""
 
 import logging
-import secrets
 from collections.abc import Sequence
 from typing import Any, Self, cast
 
@@ -134,10 +133,8 @@ class TmuxSession(NamedSession):
             ValueError: If the parent directory of the session root is too long.
         """
         TmuxRuntime.validate_parent_length(request.session_root_parent)
-        name = request.session_name or f"diavlos-{secrets.token_hex(4)}"
-        TmuxRuntime.validate_session_name(name)
         return {
-            "session_name": name,
+            "session_name": cls._automatic_name(request),
             "workspace": request.workspace,
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),

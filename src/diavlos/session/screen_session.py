@@ -147,10 +147,8 @@ class ScreenSession(NamedSession):
         if request.session_root_parent is not None:
             msg = "screen does not support session_root_parent"
             raise ValueError(msg)
-        name = request.session_name or f"diavlos-{secrets.token_hex(4)}"
-        ScreenRuntime.validate_session_name(name)
         return {
-            "session_name": name,
+            "session_name": cls._automatic_name(request),
             "workspace": request.workspace,
             **request.resource_options(),
         }
