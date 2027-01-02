@@ -117,7 +117,7 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
     for command in calls:
         assert command.startswith("SCREENDIR=")
         assert "/tmp/diavlos-session-test-handle/screen" in command
-        assert "-S 'test-session'" in command or "-S test-session" in command
+        assert '-S "$screen_session"' in command
         assert command.count("-X") == 1
         assert "-X stuff" in command
     # Dangerous characters are escaped for screen stuff; the Enter key rides with the last chunk.
@@ -145,7 +145,7 @@ async def test_interactive_shell_uses_private_screendir(
     )
     shell_pid, _, attached = result.stdout.partition("\n")
     assert attached == (
-        f"{shell_pid} /tmp/diavlos-session-test-handle/screen -S test-session -r\n"
+        f"{shell_pid} /tmp/diavlos-session-test-handle/screen -S test-session -x\n"
     ), result.stderr
 
 
@@ -286,7 +286,7 @@ async def test_session_lives_as_long_as_its_shell(
     session = await diavlos.create_session("screen", session_name=name, workspace=str(tmp_path))
     try:
         [recorded] = short_session_root_parent.glob("*/screen/shell")
-        assert (await session.exec_cmd("echo $$ $WINDOW", timeout=30)).stdout == (
+        assert (await session.exec_cmd("echo $$ $WINDOW $PPID", timeout=30)).stdout == (
             recorded.read_text()
         )
 

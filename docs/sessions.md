@@ -120,6 +120,14 @@ Screen matches `-S` names by prefix. To ensure commands act only on the session 
 owns, Diavlos runs each screen session in its own private `SCREENDIR` under
 `<session root>/screen`. The directory is created with mode 0700 and removed on termination.
 
+You can rename the screen session, for example with `screen -X sessionname NAME`, and Diavlos still
+reaches it. Diavlos keeps the name from the creation in the registry, and `diavlos-cli` still uses that
+name.
+
+The session does not inherit `COLORTERM`. GNU Screen 4 does not support 24-bit colors and shows them as
+other attributes, such as bold or a gray background, and programs send them if `COLORTERM` tells them
+to. If your version of screen supports them, set the variable with `setenv` in your `.screenrc`.
+
 Your `.screenrc` can open more windows. Diavlos uses only the window that it opened itself, and the
 session has ended when the shell in that window has. `terminate()` and `reconcile()` then also end
 your other windows.
@@ -723,6 +731,8 @@ session, it starts a new shell in the container: `bash` if the image has it, or 
 ```python
 await session.interactive_shell()
 ```
+
+Several terminals can be attached to one session at the same time.
 
 ## Secrets in commands
 

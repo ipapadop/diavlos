@@ -38,7 +38,9 @@ def test_start_enters_exactly_the_workspace(workspace: str, enter: str) -> None:
     tmux = TmuxNewSessionCommand("name", workspace, owner="h")
 
     assert dtach.render().startswith(f"{enter} && DIAVLOS_SESSION=h dtach -n /s ")
-    assert screen.render().startswith(f"{enter} && DIAVLOS_SESSION=h SCREENDIR=/s screen ")
+    assert screen.render().startswith(
+        f"{enter} && unset COLORTERM && DIAVLOS_SESSION=h SCREENDIR=/s screen "
+    )
     assert tmux.render().startswith(f"{enter} && diavlos_tmux_pane=$(tmux new-session ")
 
 
