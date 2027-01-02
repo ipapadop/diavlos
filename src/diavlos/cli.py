@@ -218,10 +218,7 @@ class RegistryFile:
 
     @asynccontextmanager
     async def new_session(self) -> AsyncGenerator[SessionRegistry]:
-        """Load a registry that locks a session before it records it for the first time.
-
-        Only the creation itself knows the handle. Without the lock, `reconcile --incomplete`
-        would release the session, because its record looks like one that a crash left.
+        """Load a registry that locks each session it creates, as `hold_new()` describes.
 
         Yields:
             The registry.

@@ -9,8 +9,6 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import TracebackType
-from typing import Self
 
 from diavlos.exceptions import RegistryLockError, SessionBusyError
 
@@ -40,7 +38,7 @@ _open_files: dict[tuple[int, Path], _LockFile] = {}
 
 
 class SessionLocks:
-    """The locks of one holder on sessions of a registry file, released together at its end.
+    """The locks of one holder on sessions of a registry file, released together by `close()`.
 
     One byte of `FILE.sessions.lock` stands for each session, at an offset that its handle gives,
     so no file is left for each session. A lock ends with its process, so a crash doesn't leave it
@@ -58,16 +56,7 @@ class SessionLocks:
         self._shared = shared
         self._offsets: set[int] = set()
 
-    def __enter__(self) -> Self:
-        """Return the locks."""
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
+    def close(self) -> None:
         """Release every lock of this holder."""
         for offset in self._offsets:
             self._release(offset)
@@ -121,16 +110,15 @@ class SessionLocks:
         holders = file.held.get(offset, 0)
         if holders is None or (holders and not self._shared):
             return False
-        if not holders:
-            operation = fcntl.LOCK_SH if self._shared else fcntl.LOCK_EX
-            try:
+        try:
+            if not holders:
+                operation = fcntl.LOCK_SH if self._shared else fcntl.LOCK_EX
                 fcntl.lockf(file.descriptor, operation | fcntl.LOCK_NB, 1, offset)
-            except OSError as exc:
-                self._close_unused(file)
-                if isinstance(exc, (BlockingIOError, PermissionError)):  # Systems differ.
-                    return False
-                raise
-        file.held[offset] = holders + 1 if self._shared else None
+            file.held[offset] = holders + 1 if self._shared else None
+        except (BlockingIOError, PermissionError):  # Systems differ in the error.
+            return False
+        finally:
+            self._close_unused(file)
         return True
 
     def _release(self, offset: int) -> None:

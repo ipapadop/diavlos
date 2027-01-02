@@ -109,8 +109,9 @@ context. The lock ends with the context, or with the process if it crashes.
   session, it raises `SessionBusyError` at once. With `wait`, it first tries again for that number of
   seconds.
 - `hold(path, handle_id, shared=True)` shares the session with other holders that pass `shared=True`,
-  and keeps out those that do not. Use it to connect to a session that nobody may end meanwhile. Do
-  not change the session then.
+  and keeps out those that do not. Use it to run commands in a session that nobody may end meanwhile.
+  Do not change the session then. If it has mounts, forwards, or reverse forwards, do not share it
+  while you connect, because `get_session()` restores those that are missing and changes the record.
 - `hold_new(path)` holds each session that the registry creates, from before its first record. Without
   it, another process that releases incomplete sessions can take the new session for one that a crash
   left.

@@ -63,6 +63,7 @@ from diavlos import (
 )
 from diavlos.concurrency import settled, was_abandoned
 from diavlos.registry import SessionRecordState, SessionRegistry
+from diavlos.registry.session_locks import SessionLocks
 from diavlos.runtime.runtime import RuntimeStatus
 from tests.unit.fakes import PerSessionTransport, tmux_data
 from tests.waiting import wait_until
@@ -109,31 +110,10 @@ def _add(
 
 @contextlib.contextmanager
 def _held(file: cli.RegistryFile, handle_id: str, *, alone: bool = True) -> Iterator[None]:
-    """Use a session in another process."""
-    script = """
-import asyncio, sys
-from pathlib import Path
-from diavlos import cli
-
-async def main():
-    async with cli.RegistryFile(Path(sys.argv[1])).session(sys.argv[2], alone=sys.argv[3] == "1"):
-        print("held", flush=True)
-        sys.stdin.read()
-
-asyncio.run(main())
-"""
-    with subprocess.Popen(
-        [sys.executable, "-c", script, str(file.path), handle_id, str(int(alone))],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-    ) as holder:
-        assert holder.stdout is not None
-        assert holder.stdin is not None
-        assert holder.stdout.readline() == b"held\n"
-        try:
-            yield
-        finally:
-            holder.stdin.close()
+    """Hold a session as another process or task does."""
+    with contextlib.closing(SessionLocks(file.path, shared=not alone)) as locks:
+        locks.lock(handle_id)
+        yield
 
 
 def _change_record(

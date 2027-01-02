@@ -93,7 +93,7 @@ class FileSessionRegistry(SessionRegistry):
             path: The JSON file. Its directory is created if it doesn't exist.
             handle_id: The handle of the session. It doesn't need a record.
             shared: `True` to share the session with holders that pass `True` too. Don't change the
-                session then.
+                session then. `Diavlos.get_session()` changes one that has mounts or forwards.
             wait: The number of seconds to try again if another holder has the session.
             lock_timeout: The number of seconds to wait for a program that locks the whole file, as
                 `diavlos-cli` 0.1.0 does, and that each change waits for its lock.
@@ -150,7 +150,7 @@ class FileSessionRegistry(SessionRegistry):
         resolved = _resolve(path)
         resolved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         async with share_file(resolved, lock_timeout):
-            with SessionLocks(resolved, shared=shared) as locks:
+            with contextlib.closing(SessionLocks(resolved, shared=shared)) as locks:
                 yield locks
 
     def _commit(self, handle_id: str, record: dict[str, Any] | None) -> None:
