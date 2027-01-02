@@ -18,7 +18,14 @@ import asyncio
 import sys
 from pathlib import Path
 
-from diavlos import Diavlos, DiavlosError, FileSessionRegistry, SessionFactory, SessionType
+from diavlos import (
+    Diavlos,
+    DiavlosError,
+    FileSessionRegistry,
+    SessionFactory,
+    SessionType,
+    terminating,
+)
 from diavlos.transport import LocalTransport
 
 COMMAND = 'for i in 1 2 3 4 5; do echo "step $i"; sleep 1; done'
@@ -65,14 +72,12 @@ async def resume(diavlos: Diavlos) -> None:
         if session is None:
             continue  # The session ended after the sweep.
         print(f"Session {handle_id}: {diavlos.registry.get_user_data(handle_id)}")
-        try:
+        async with terminating(session):
             for job in await session.list_jobs():
                 result = await job.wait(timeout=60)
                 print(f"Job {job.id} ended with exit code {result.exit_code}:")
                 print(result.stdout, end="")
-        finally:
-            await session.terminate()
-            print("Terminated the session")
+        print("Terminated the session")
 
 
 async def main() -> None:
