@@ -17,6 +17,9 @@ All notable changes to this project are documented in this file. The format is b
 - A tmux session could not start in a directory whose name is not valid UTF-8 if the `timeout` of the
   session host comes from uutils coreutils, as on Ubuntu 26.04. `create_auto_session()` refused such a
   directory too.
+- `interactive_shell()` of a dtach session showed an empty screen if a terminal of the same size had
+  been attached before. The program in the session now draws its screen on each attach. See
+  [dtach](docs/sessions.md#dtach).
 
 ## [0.2.0] - 2027-01-01
 
