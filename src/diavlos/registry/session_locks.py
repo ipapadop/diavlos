@@ -5,8 +5,8 @@ import asyncio
 import fcntl
 import hashlib
 import os
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -151,6 +151,24 @@ class SessionLocks:
             os.close(file.descriptor)
 
 
+@contextmanager
+def open_file(path: Path, flags: int = os.O_RDWR | os.O_CREAT) -> Generator[int]:
+    """Open a file, by default a lock file that only its owner can use, and close it at the end.
+
+    Args:
+        path: The file, or a directory.
+        flags: The flags of `os.open()`.
+
+    Yields:
+        The descriptor.
+    """
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
 @asynccontextmanager
 async def share_file(path: Path, timeout: float) -> AsyncGenerator[None]:
     """Keep out a program that locks the whole registry file, as `diavlos-cli` 0.1.0 does.
@@ -165,8 +183,7 @@ async def share_file(path: Path, timeout: float) -> AsyncGenerator[None]:
     lock_path = path.with_name(f"{path.name}.lock")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
+    with open_file(lock_path) as descriptor:
         while True:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -177,5 +194,3 @@ async def share_file(path: Path, timeout: float) -> AsyncGenerator[None]:
                     raise RegistryLockError(msg) from None
             await asyncio.sleep(POLL_SECONDS)
         yield
-    finally:
-        os.close(descriptor)

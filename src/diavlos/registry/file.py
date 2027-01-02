@@ -14,7 +14,7 @@ from typing import Any, ClassVar, Self, cast
 from diavlos.exceptions import RegistryConflictError, RegistryDataError, RegistryLockError
 from diavlos.registry.registry import SessionRegistry, UnreadableRecord
 from diavlos.registry.schema import SessionRecordState, validate_entry, validate_session_data
-from diavlos.registry.session_locks import SessionLocks, share_file
+from diavlos.registry.session_locks import SessionLocks, open_file, share_file
 
 
 class FileSessionRegistry(SessionRegistry):
@@ -298,8 +298,7 @@ class FileSessionRegistry(SessionRegistry):
         """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock_path = self.path.with_name(f"{self.path.name}.save.lock")
-        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
+        with open_file(lock_path) as descriptor:
             deadline = time.monotonic() + self.lock_timeout
             while True:
                 try:
@@ -311,8 +310,6 @@ class FileSessionRegistry(SessionRegistry):
                         raise RegistryLockError(msg) from None
                 time.sleep(self._LOCK_POLL_SECONDS)
             yield
-        finally:
-            os.close(descriptor)
 
     def _replace(self, data: dict[str, Any]) -> None:
         """Replace the file at once, so that a crash leaves the old contents or the new.
@@ -335,11 +332,8 @@ class FileSessionRegistry(SessionRegistry):
 
     def _sync_directory(self) -> None:
         """Sync the directory, without which a power failure could bring the old file back."""
-        directory = os.open(self.path.parent, os.O_RDONLY)
-        try:
+        with open_file(self.path.parent, os.O_RDONLY) as directory:
             os.fsync(directory)
-        finally:
-            os.close(directory)
 
 
 def _resolve(path: str | os.PathLike[str]) -> Path:
