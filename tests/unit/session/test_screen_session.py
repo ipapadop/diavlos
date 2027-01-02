@@ -46,6 +46,11 @@ needs_screen = pytest.mark.skipif(
     reason="screen, its timeout, or pgrep missing",
 )
 
+needs_timeout = pytest.mark.skipif(
+    shutil.which("timeout") is None,
+    reason="timeout missing, as on macOS; a screen session needs it",
+)
+
 
 @pytest.fixture
 def screen_session(mock_transport: MagicMock, mock_registry: MagicMock) -> ScreenSession:
@@ -514,6 +519,7 @@ async def test_find_process_sessions_reads_the_window_shells(mock_transport: Mag
     assert "-P" in command
 
 
+@needs_timeout
 @pytest.mark.parametrize("shell", SHELLS)
 def test_windows_ignore_the_names_of_the_sockets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
@@ -571,6 +577,7 @@ async def test_kill_refuses_the_session_of_init(mock_transport: MagicMock, ids: 
     mock_transport.run.assert_not_called()
 
 
+@needs_timeout
 @pytest.mark.parametrize(
     ("found", "windows", "lives"),
     [
