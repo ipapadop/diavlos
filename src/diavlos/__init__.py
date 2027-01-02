@@ -51,6 +51,7 @@ from .session import (
     SessionFactory,
     TmuxSession,
     register_session,
+    terminating,
 )
 from .session_type import SessionType
 from .tools import Feature, ToolStatus
@@ -131,6 +132,7 @@ __all__: list[str] = [
     "UnrecordedSession",
     "register_session",
     "resolve_manifest",
+    "terminating",
 ]
 
 

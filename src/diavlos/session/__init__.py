@@ -12,6 +12,7 @@ from .screen_session import ScreenSession, ScreenSessionData
 from .session import Session
 from .session_factory import SessionFactory, register_session
 from .spooled_session import SpooledSession
+from .terminating import terminating
 from .tmux_session import TmuxSession, TmuxSessionData
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ __all__: list[str] = [
     "TmuxSessionData",
     "create_session",
     "register_session",
+    "terminating",
 ]
 
 

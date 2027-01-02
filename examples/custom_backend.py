@@ -22,6 +22,7 @@ from diavlos import (
     SessionRegistry,
     SessionSetupError,
     register_session,
+    terminating,
 )
 from diavlos.command import enter_directory
 from diavlos.host_fallbacks import timeout_fallback
@@ -402,7 +403,7 @@ async def main() -> None:
     try:
         print("--- Step 1: Creating a session of the custom type ---")
         session = await diavlos.create_session(SESSION_TYPE)
-        try:
+        async with terminating(session):
             print(f"Session ready. Handle: {session.handle_id}")
 
             print("\n--- Step 2: Running a command and reading its result ---")
@@ -417,9 +418,7 @@ async def main() -> None:
                 # The shell keeps its state between commands and between entry points.
                 kept = await reconnected.exec_cmd('echo "$greeting again"', timeout=30)
                 print(f"Reconnected to a {type(reconnected).__name__}: {kept.stdout.strip()}")
-        finally:
-            await session.terminate()
-            print("\n--- Step 4: Terminated the session ---")
+        print("\n--- Step 4: Terminated the session ---")
     except DiavlosError as e:
         sys.exit(f"Error: {e}")
 

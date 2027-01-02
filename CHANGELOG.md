@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format is b
   find the name in `AutomaticRequest.session_name`. See [Choose the name and the
   types](docs/sessions.md#choose-the-name-and-the-types).
 - `SessionNameError`, a `SessionSetupError` for a session name that is taken or not valid.
+- `terminating()`, which ends a session at the end of an `async with` block, also after an error or a
+  cancellation. See [End a session with a block](docs/sessions.md#end-a-session-with-a-block).
 
 ### Fixed
 

@@ -109,7 +109,15 @@ The snippets on this page run in a coroutine. Later snippets use the names that 
 defines, and a `session` that still runs:
 
 ```python
-from diavlos import Diavlos, MountAccess, MountSpec, SessionFactory, SessionType, SSHFSConfig
+from diavlos import (
+    Diavlos,
+    MountAccess,
+    MountSpec,
+    SessionFactory,
+    SessionType,
+    SSHFSConfig,
+    terminating,
+)
 from diavlos.transport import SSHTransport
 
 host = "user@session-host.example"
@@ -129,14 +137,12 @@ session = await diavlos.create_session(
     mounts=mounts,
     mount_config=config,
 )
-try:
+async with terminating(session):
     print((await session.exec_cmd("ls /workspace/source")).stdout)
-finally:
-    await session.terminate()
 ```
 
-`session.terminate()` unmounts every mount that the session made. It removes only the directories
-that Diavlos made.
+The end of the block calls `session.terminate()`, which unmounts every mount that the session made. It
+removes only the directories that Diavlos made.
 
 `diavlos.get_session(handle_id)` rebuilds the session and checks each mount. For tmux, screen, and
 dtach sessions, it restores each missing mount. It cannot repair the declared mounts of a container.
