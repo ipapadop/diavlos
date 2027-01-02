@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shell commands, their scope, and their results."""
 
+import os
 import posixpath
 import shlex
 from abc import ABC, abstractmethod
@@ -58,9 +59,18 @@ def enter_directory(path: str) -> str:
         path: The directory. A relative path is below the directory in which the command runs.
 
     Returns:
-        The shell command, which fails if the directory can't be entered.
+        The shell command, which fails if the directory can't be entered. It is valid UTF-8 whatever
+        the path is, because the `timeout` of uutils refuses another argument.
     """
-    return f"cd -- {shlex.quote(exact_directory(path))}"
+    directory = exact_directory(path)
+    try:
+        directory.encode()
+    except UnicodeEncodeError:
+        # Python holds each byte that isn't UTF-8 as a surrogate. The slash keeps a newline at the
+        # end of the name, which `$(...)` would remove.
+        escaped = "".join(f"\\{byte:03o}" for byte in os.fsencode(f"{directory}/"))
+        return f"cd -- \"$(printf '{escaped}')\""
+    return f"cd -- {shlex.quote(directory)}"
 
 
 def validate_output_limit(limit: int | None, name: str) -> None:

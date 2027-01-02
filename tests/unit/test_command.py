@@ -1,14 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
+import os
 import shlex
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from diavlos import CommandResult
-from diavlos.command import PARTIAL_OUTPUT_BYTES, OutputEnd, partial_text, validate_command_scope
+from diavlos.command import (
+    PARTIAL_OUTPUT_BYTES,
+    OutputEnd,
+    enter_directory,
+    partial_text,
+    validate_command_scope,
+)
 from diavlos.exceptions import SessionExecutionError
 from diavlos.runtime import DtachStartCommand, TmuxNewSessionCommand
 from diavlos.runtime.screen import ScreenStartCommand
-from tests.unit.fakes import dtach_feed
+from tests.unit.fakes import SHELLS, dtach_feed
 
 
 @pytest.mark.parametrize(
@@ -145,3 +154,20 @@ def test_output_end_drops_the_rest() -> None:
     assert end.size == 1_000_000
     assert end.text() == "x" * 9 + "y"
     assert len(end.data) < 2 * PARTIAL_OUTPUT_BYTES
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("name", [b"a\xff b", b"%s'\\\xfe$(x)", b"\xff\n"])
+def test_enter_directory_that_is_not_utf8(tmp_path: Path, shell: str, name: bytes) -> None:
+    """The command stays UTF-8, because the `timeout` of uutils refuses another argument."""
+    directory = tmp_path / os.fsdecode(name)
+    try:
+        directory.mkdir()
+    except OSError:
+        pytest.skip("the file system takes only UTF-8 names, as on macOS")
+
+    command = enter_directory(str(directory))
+
+    command.encode()
+    output = subprocess.check_output([shell, "-c", f"{command} && printf '%s' \"$PWD\""])
+    assert output == os.fsencode(directory)
