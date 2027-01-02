@@ -63,6 +63,7 @@ from diavlos import (
 )
 from diavlos.concurrency import settled, was_abandoned
 from diavlos.registry import SessionRecordState, SessionRegistry
+from diavlos.registry.session_locks import SessionLocks
 from diavlos.runtime.runtime import RuntimeStatus
 from tests.unit.fakes import PerSessionTransport, tmux_data
 from tests.waiting import wait_until
@@ -109,31 +110,10 @@ def _add(
 
 @contextlib.contextmanager
 def _held(file: cli.RegistryFile, handle_id: str, *, alone: bool = True) -> Iterator[None]:
-    """Use a session in another process, because the locks of one process don't exclude it."""
-    script = """
-import asyncio, sys
-from pathlib import Path
-from diavlos import cli
-
-async def main():
-    async with cli.RegistryFile(Path(sys.argv[1])).session(sys.argv[2], alone=sys.argv[3] == "1"):
-        print("held", flush=True)
-        sys.stdin.read()
-
-asyncio.run(main())
-"""
-    with subprocess.Popen(
-        [sys.executable, "-c", script, str(file.path), handle_id, str(int(alone))],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-    ) as holder:
-        assert holder.stdout is not None
-        assert holder.stdin is not None
-        assert holder.stdout.readline() == b"held\n"
-        try:
-            yield
-        finally:
-            holder.stdin.close()
+    """Hold a session as another process or task does."""
+    with contextlib.closing(SessionLocks(file.path, shared=not alone)) as locks:
+        locks.lock(handle_id)
+        yield
 
 
 def _change_record(
@@ -671,7 +651,7 @@ def test_a_busy_session_is_an_error(
         assert _run(file, *arguments) == cli.FAILURE
 
     error = capsys.readouterr().err
-    assert error == "diavlos-cli: Session 'h' is in use by another command; try again\n"
+    assert error == "diavlos-cli: Session 'h' is in use by another process or task; try again\n"
 
 
 def test_a_busy_session_does_not_block_another(
@@ -704,7 +684,7 @@ def test_commands_share_a_session_with_nothing_to_restore(
         file.read().update_session_data("h", {"forwards": [forward.to_dict()]})
         assert _run(file, "exec", "h", "true") == cli.FAILURE
 
-    assert capsys.readouterr().err.count("in use by another command") == 2
+    assert capsys.readouterr().err.count("in use by another process or task") == 2
 
 
 def test_a_session_being_created_is_not_released(

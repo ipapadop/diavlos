@@ -19,7 +19,7 @@ so check stderr to tell the two apart:
 | 1 | `diavlos-cli: Command did not finish within ...` | The timeout elapsed, and the command still runs. Its output so far is printed | Wait, or [interrupt it](#stop-a-command-that-hangs). Do not run it again |
 | 1 | `diavlos-cli: Job ... did not end within ...` | The timeout of `wait` elapsed, and the job still runs | Call `wait` again |
 | 1 | `diavlos-cli: The session did not answer within ...` | The timeout elapsed before the command started, so it did not run | Run it again, with a longer timeout |
-| 1 | `diavlos-cli: Session ... is in use by another command` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
+| 1 | `diavlos-cli: Session ... is in use ...` | Another command changes the session or connects to it, so this one did not run | Run it again after a second |
 | 1 | `diavlos-cli: Session ... no longer runs` | The session ended, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |
 | 1 | `diavlos-cli: Session ended before reporting ...` | The session ended while the command ran, for example because of `exit` or `set -e`. The output so far is printed | Check what the command did, then create a new session |
 | 1 | `diavlos-cli: Session ended before it took ...` | The session ended first, so the command did not run | [Get the output of its jobs](#find-your-sessions-again), then create a new session |

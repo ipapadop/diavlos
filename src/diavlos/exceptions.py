@@ -137,6 +137,10 @@ class SessionStateError(DiavlosError):
     """Raised when an operation is incompatible with a session lifecycle state."""
 
 
+class SessionBusyError(SessionStateError):
+    """Raised when another process or task holds the session of a registry file."""
+
+
 class SessionHostError(DiavlosError):
     """Raised when a session is on a host that the `Diavlos` it is asked of doesn't reach."""
 

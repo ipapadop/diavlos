@@ -683,7 +683,8 @@ or of the lock.
 `cli.py` is also an example application, so it imports only the public `diavlos` package. It
 follows these rules:
 
-- It keeps its registry in a `FileSessionRegistry`.
+- It keeps its registry in a `FileSessionRegistry`, and locks a session with its `hold()` and
+  `hold_new()`.
 - It reaches each session through a `Diavlos` object for the host of that session.
 - A command that changes a session holds the lock of that session from the load to the last save, so
   that no other command changes the session halfway through. `exec`, `attach`, the copies, and the
@@ -738,6 +739,7 @@ See [Command line](cli.md).
 |---|---|
 | `registry.py` | `SessionRegistry`: storage, mutation, and the `on_change` persistence callback. |
 | `file.py` | `FileSessionRegistry`: the optional registry that saves each change to a JSON file. It locks the file for one change at a time, and refuses a change to a record that another process changed. |
+| `session_locks.py` | `SessionLocks`, the locks behind `FileSessionRegistry.hold()` and `hold_new()`. All holders in a process share one open file, because the system drops every lock of a process that closes the file once. |
 | `resource_lock.py` | `ResourceLock`, the lock between the tasks of a session. |
 | `records.py` | The resource-ownership fields that the session-data schemas of the backends share. |
 | `schema.py` | The shape of an entry, the lifecycle states, the handle rule, and schema validation for each type. Keeps `stages_mounts` with the schema of each type. |

@@ -17,9 +17,17 @@ All notable changes to this project are documented in this file. The format is b
 - `SessionNameError`, a `SessionSetupError` for a session name that is taken or not valid.
 - `terminating()`, which ends a session at the end of an `async with` block, also after an error or a
   cancellation. See [End a session with a block](docs/sessions.md#end-a-session-with-a-block).
+- `FileSessionRegistry.hold()` and `FileSessionRegistry.hold_new()`, which keep other processes and
+  tasks, and `diavlos-cli`, from a session while you create, change, or end it. If another holder has
+  the session, they raise `SessionBusyError`. See [Hold a session](docs/registry.md#hold-a-session).
+  `diavlos-cli` uses them too. `SessionBusyError` of `diavlos.cli` is therefore the one of `diavlos`,
+  and its message now ends with `in use by another process or task`.
 
 ### Fixed
 
+- `RegistryFile` of `diavlos.cli` lost the lock of a session if the same process locked and released
+  another session of the file. `diavlos-cli` itself holds one session at a time, so it was not
+  affected.
 - The release of a screen session could end processes that do not belong to it. Diavlos took the process
   ID of screen from the name of the first socket in the directory of the session. If a file such as
   `1.name` was there, the release ended the children of process 1 that belong to the user, and with

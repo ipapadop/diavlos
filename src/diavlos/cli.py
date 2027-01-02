@@ -14,7 +14,6 @@ import array
 import asyncio
 import contextlib
 import fcntl
-import hashlib
 import io
 import json
 import logging
@@ -32,7 +31,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Coroutine,
-    Generator,
     Iterable,
     Sequence,
 )
@@ -63,6 +61,7 @@ from diavlos import (
     ReverseForwardSpec,
     RuntimeStatus,
     Session,
+    SessionBusyError,
     SessionCleanupError,
     SessionExecutionError,
     SessionFactory,
@@ -97,10 +96,6 @@ _T = TypeVar("_T")
 _Item = TypeVar("_Item")
 
 
-class SessionBusyError(SessionStateError):
-    """Raised when another command uses the session that a command needs."""
-
-
 class SessionEndedError(SessionStateError):
     """Raised when a command needs a session that no longer runs."""
 
@@ -112,8 +107,6 @@ class RegistryFile:
     changed. That can happen halfway through a command, so a command here first locks its session,
     and fails at once if another command has it. Commands on other sessions go on, however long the
     host of this one takes. Reading needs no lock.
-
-    A lock ends with its process, so a crash doesn't leave it behind.
 
     Attributes:
         path: The JSON file, with symbolic links resolved so that every name of it shares a lock.
@@ -217,17 +210,15 @@ class RegistryFile:
             RegistryDataError: If the file doesn't hold a valid registry.
             SessionBusyError: If another command has the session.
         """
-        async with self._shared():
-            with self._session_locks(alone=alone) as lock:
-                lock(handle_id)
-                yield self.read()
+        async with (
+            self._shared(),
+            FileSessionRegistry.hold(self.path, handle_id, shared=not alone) as registry,
+        ):
+            yield registry
 
     @asynccontextmanager
     async def new_session(self) -> AsyncGenerator[SessionRegistry]:
-        """Load a registry that locks a session before it records it for the first time.
-
-        Only the creation itself knows the handle. Without the lock, `reconcile --incomplete`
-        would release the session, because its record looks like one that a crash left.
+        """Load a registry that locks each session it creates, as `hold_new()` describes.
 
         Yields:
             The registry.
@@ -235,13 +226,15 @@ class RegistryFile:
         Raises:
             RegistryDataError: If the file doesn't hold a valid registry.
         """
-        async with self._shared():
-            with self._session_locks() as lock:
-                yield _NewSessionRegistry(self.path, lock)
+        async with self._shared(), FileSessionRegistry.hold_new(self.path) as registry:
+            yield registry
 
     @asynccontextmanager
     async def _shared(self) -> AsyncGenerator[None]:
         """Keep out a program that locks the whole file, as version 0.1.0 of this one does.
+
+        `FileSessionRegistry.hold()` does this too, but gives up after a time. A command waits for
+        as long as it takes, and says so.
 
         The commands here share this lock. If another program has it, it is tried again at
         intervals, because a blocking wait would keep the event loop from delivering an interrupt.
@@ -258,64 +251,6 @@ class RegistryFile:
             yield
         finally:
             os.close(descriptor)
-
-    @contextlib.contextmanager
-    def _session_locks(self, *, alone: bool = True) -> Generator[Callable[[str], None]]:
-        """Open the file whose bytes are the locks of the sessions.
-
-        One byte stands for each session, at an offset that its handle gives, so no lock file is
-        left for each session. The system drops these locks as soon as the process closes the
-        file anywhere, so a command must not open it twice.
-
-        Args:
-            alone: `True` to keep every other command from a session; `False` to share it.
-
-        Yields:
-            A function that locks the session with a handle until this context ends. It raises
-            `SessionBusyError` if another command has the session.
-        """
-        lock_path = self.path.with_name(f"{self.path.name}.sessions.lock")
-        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-
-        def lock(handle_id: str) -> None:
-            # 7 bytes: an offset is a signed number of 8.
-            offset = int.from_bytes(hashlib.sha256(os.fsencode(handle_id)).digest()[:7])
-            operation = fcntl.LOCK_EX if alone else fcntl.LOCK_SH
-            try:
-                fcntl.lockf(descriptor, operation | fcntl.LOCK_NB, 1, offset)
-            except (BlockingIOError, PermissionError) as exc:  # Systems differ in the error.
-                msg = f"Session {handle_id!r} is in use by another command; try again"
-                raise SessionBusyError(msg) from exc
-
-        try:
-            yield lock
-        finally:
-            os.close(descriptor)
-
-
-class _NewSessionRegistry(FileSessionRegistry):
-    """A registry that locks a session before its record becomes visible to other commands."""
-
-    def __init__(self, path: Path, lock: Callable[[str], None]) -> None:
-        """Load the registry.
-
-        Args:
-            path: The JSON file.
-            lock: The function that locks a session.
-        """
-        super().__init__(path)
-        self._lock_session = lock
-
-    def set_session(self, handle_id: str, *args: Any, **kwargs: Any) -> None:
-        """Lock a session, and store it as `SessionRegistry.set_session()` does.
-
-        Args:
-            handle_id: The handle of the session.
-            *args: The other arguments.
-            **kwargs: The other keyword arguments.
-        """
-        self._lock_session(handle_id)
-        super().set_session(handle_id, *args, **kwargs)
 
 
 def _try_share(descriptor: int) -> bool:
