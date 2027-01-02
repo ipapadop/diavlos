@@ -2,10 +2,20 @@
 import asyncio
 import contextlib
 import dataclasses
+import fcntl
+import os
+import pty
+import select
 import shlex
 import stat
+import struct
+import subprocess
+import sys
+import termios
+import time
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -69,6 +79,77 @@ async def _create(
 
     await waiting.wait_until(socket_exists, description="dtach socket creation")
     return session
+
+
+_ATTACH = """
+import asyncio, sys
+from diavlos.transport import LocalTransport, SSHTransport
+host, command = sys.argv[1:]
+asyncio.run((SSHTransport(host) if host else LocalTransport()).interactive(command))
+"""
+
+
+def _attach_once(host: str | None, command: str, expected: bytes) -> bytes:
+    """Attach from a new terminal of a fixed size, and detach once the output is there."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    caller = subprocess.Popen(
+        [sys.executable, "-c", _ATTACH, host or "", command],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        start_new_session=True,
+        env={**os.environ, "TERM": "xterm"},
+    )
+    os.close(slave)
+    shown = b""
+    try:
+        deadline = time.monotonic() + 10
+        while expected not in shown and time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                shown += os.read(master, 65536)
+        os.write(master, b"\x1c")
+        # Read on, because a process on macOS ends only once its output is read.
+        while caller.poll() is None and time.monotonic() < deadline + 10:
+            if select.select([master], [], [], 0.1)[0]:
+                with contextlib.suppress(OSError):
+                    os.read(master, 65536)
+        assert caller.poll() == 0
+    finally:
+        caller.kill()
+        os.close(master)
+        caller.wait()
+    return shown
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        pytest.param("trap 'echo DRAWN' WINCH; while :; do sleep 0.1; done", id="on-signal"),
+        # Ignores the signal if the size is the same, but takes Ctrl+L.
+        pytest.param("PS1=DRAWN exec bash --norc --noprofile -i </dev/tty", id="prompt"),
+    ],
+)
+@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
+async def test_every_attach_shows_the_screen(
+    request: pytest.FixtureRequest,
+    transport_fixture: str,
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_registry: SessionRegistry,
+    program: str,
+) -> None:
+    """A second terminal of the same size shows what the program had drawn."""
+    transport: Transport = request.getfixturevalue(transport_fixture)
+    session = await _create(request, transport, isolated_registry, "/tmp")
+    await session.run_cmd(program)
+    interactive = AsyncMock()
+    monkeypatch.setattr(transport, "interactive", interactive)
+    await session.interactive_shell()
+    command = interactive.call_args.args[0]
+
+    for _ in range(2):
+        shown = await asyncio.to_thread(_attach_once, session.host, command, b"DRAWN")
+        assert b"DRAWN" in shown
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
