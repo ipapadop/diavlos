@@ -871,6 +871,7 @@ lists the pages.
 |---|---|
 | [`README.md`](../README.md) | Overview, installation, quick start, and links |
 | [`AGENTS.md`](../AGENTS.md) | Rules for agents that work on this repository |
+| [`CLAUDE.md`](../CLAUDE.md) | Makes Claude Code load `AGENTS.md` |
 | [`llms.txt`](../llms.txt) | Index of the documentation for agents |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow |
 | [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting, threat model, and known limits |
