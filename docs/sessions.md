@@ -987,6 +987,7 @@ Every exception of Diavlos derives from `DiavlosError`. An invalid argument can 
 | `SessionNameError` | The name of a new session is taken, or not valid for its type. It is a `SessionSetupError`. |
 | `NoUsableToolError` | No type can start an [automatic session](#automatic-sessions). It is a `SessionSetupError`. |
 | `SessionStateError` | The state of the session does not allow the call, for example after `terminate()`. |
+| `SessionBusyError` | Another process or task [holds the session](registry.md#hold-a-session). It is a `SessionStateError`. |
 | `SessionHostError` | The session is on a host that the `Diavlos` object does not serve. |
 | `SessionExecutionError` | The session cannot run a command or a job to its end, or cannot read its result or output. A nonzero exit code raises it from [`CommandResult.check()`](#running-commands), and from `run_cmd()` in a Docker session, but not from `exec_cmd()`. |
 | `SessionTimeoutError` | A command or job does not end before its `timeout`. |

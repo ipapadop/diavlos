@@ -14,6 +14,7 @@ under its handle. `FileSessionRegistry` also saves each change to a file.
 The registry is not saved unless you choose how:
 
 - [Save to a file](#save-to-a-file) with `FileSessionRegistry`.
+- [Hold a session](#hold-a-session), if several processes use the file.
 - [Save each change](#save-each-change) in your own way, for example to a database.
 
 You can also save the registry by hand. Serialize `registry.data`, a JSON-compatible dictionary, in
@@ -72,6 +73,59 @@ These limits apply:
 - Use the file from one machine only, and on a local filesystem. The record of a local session does
   not name the machine, so from another machine the session looks vanished.
 - Write to the file only through `FileSessionRegistry`. The lock does not stop other programs.
+
+### Hold a session
+
+A `FileSessionRegistry` refuses a conflicting change, but two processes can still work on the same
+session until then. To keep others from a session for longer than one change, hold it:
+
+```python
+import asyncio
+
+from diavlos import Diavlos, FileSessionRegistry, LocalTransport, SessionFactory
+
+FILE = "~/.local/state/my-app/sessions.json"
+
+
+async def create() -> str:
+    async with FileSessionRegistry.hold_new(FILE) as registry:
+        diavlos = Diavlos(LocalTransport(), SessionFactory(), registry)
+        session = await diavlos.create_auto_session(workspace="/tmp")
+        return session.handle_id
+
+
+async def end(handle_id: str) -> None:
+    async with FileSessionRegistry.hold(FILE, handle_id, wait=5) as registry:
+        await Diavlos(LocalTransport(), SessionFactory(), registry).terminate_session(handle_id)
+
+
+asyncio.run(end(asyncio.run(create())))
+```
+
+Both give a registry that is loaded after the lock is taken, so build the `Diavlos` object inside the
+context. The lock ends with the context, or with the process if it crashes.
+
+- `hold(path, handle_id)` holds one session, with or without a record. If another holder has the
+  session, it raises `SessionBusyError` at once. With `wait`, it first tries again for that number of
+  seconds.
+- `hold(path, handle_id, shared=True)` shares the session with other holders that pass `shared=True`,
+  and keeps out those that do not. Use it to connect to a session that nobody may end meanwhile. Do
+  not change the session then.
+- `hold_new(path)` holds each session that the registry creates, from before its first record. Without
+  it, another process that releases incomplete sessions can take the new session for one that a crash
+  left.
+
+These limits apply:
+
+- The lock keeps out only other holders: callers of these methods, in any process, and
+  [`diavlos-cli`](cli.md#commands-at-the-same-time). A plain `FileSessionRegistry` takes no such lock,
+  and neither does `Diavlos.reconcile()`. To release the sessions that no longer run, hold each one,
+  and check its `session_status()` again before you end it.
+- A task that holds a session cannot hold it again: the second call raises `SessionBusyError`.
+- Hold the sessions of one file from one event loop, as for [the other objects of a
+  registry](concurrency.md#concurrency).
+- If a program holds the lock of the whole file, as `diavlos-cli` 0.1.0 does, both methods raise
+  `RegistryLockError` after `lock_timeout`, by default 2 seconds.
 
 ### Save each change
 

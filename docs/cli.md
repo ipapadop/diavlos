@@ -491,7 +491,7 @@ Commands on different sessions do not wait for each other. A host that does not 
 image pull, delays only the commands on its own session.
 
 If a command needs a session that another command uses, it fails at once with `Session ... is in use
-by another command`, and changes nothing. Try it again. A command uses its session for this long:
+by another process or task`, and changes nothing. Try it again. A command uses its session for this long:
 
 - `create`, `terminate`, and the commands that add or remove a mount or forward: until they end.
 - `reconcile`: while it releases that session. It keeps a session that another command uses.
@@ -506,6 +506,8 @@ connect to it at the same time. If it has some, only one command can connect at 
 `diavlos-cli` locks its session in `FILE.sessions.lock`, and shares a lock on `FILE.lock` with its other
 commands. An application that uses the same file must do one of these:
 
+- [Hold](registry.md#hold-a-session) each session that it creates or changes. The application and a
+  command on the same session then keep each other out.
 - Open it with [`FileSessionRegistry`](registry.md#save-to-a-file). The application and a command do
   not wait for each other, but neither overwrites the changes of the other: a change to a session that
   the other one changed fails. Do not use this together with `diavlos-cli` 0.1.0, which writes the

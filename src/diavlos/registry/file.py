@@ -7,13 +7,14 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Self, cast
 
 from diavlos.exceptions import RegistryConflictError, RegistryDataError, RegistryLockError
 from diavlos.registry.registry import SessionRegistry, UnreadableRecord
 from diavlos.registry.schema import SessionRecordState, validate_entry, validate_session_data
+from diavlos.registry.session_locks import SessionLocks, share_file
 
 
 class FileSessionRegistry(SessionRegistry):
@@ -25,6 +26,8 @@ class FileSessionRegistry(SessionRegistry):
     `user_data` of a session and the rest of its record are compared separately. A session that
     another process removed can still be released. This registry doesn't show the changes of
     other processes: build another one to see them.
+
+    `hold()` and `hold_new()` keep other holders from a session for longer than one change.
 
     A record that this version can't read, such as one of a later version, doesn't affect the other
     sessions. It stays in the file as it is, and `unreadable` holds it with the reason.
@@ -53,8 +56,9 @@ class FileSessionRegistry(SessionRegistry):
         Raises:
             RegistryDataError: If the file isn't JSON, or doesn't have the shape of a registry.
         """
-        self.path = Path(path).expanduser().resolve()
+        self.path = _resolve(path)
         self.lock_timeout = lock_timeout
+        self._new_session_locks: SessionLocks | None = None
         data = self._load()
         unreadable: dict[str, UnreadableRecord] = {}
         for handle_id, record in list(data["sessions"].items()):
@@ -69,6 +73,86 @@ class FileSessionRegistry(SessionRegistry):
             handle_id: _parts(record) for handle_id, record in data["sessions"].items()
         }
 
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def hold(
+        cls,
+        path: str | os.PathLike[str],
+        handle_id: str,
+        *,
+        shared: bool = False,
+        wait: float = 0,
+        lock_timeout: float = 2,
+    ) -> AsyncGenerator[Self]:
+        """Load the registry while no other holder can have one session.
+
+        It keeps out the other callers of this method, in this process too, and `diavlos-cli`. It
+        doesn't stop a program that changes the session without holding it.
+
+        Args:
+            path: The JSON file. Its directory is created if it doesn't exist.
+            handle_id: The handle of the session. It doesn't need a record.
+            shared: `True` to share the session with holders that pass `True` too. Don't change the
+                session then.
+            wait: The number of seconds to try again if another holder has the session.
+            lock_timeout: The number of seconds to wait for a program that locks the whole file, as
+                `diavlos-cli` 0.1.0 does, and that each change waits for its lock.
+
+        Yields:
+            The registry, loaded after the session was locked. The lock ends with the context.
+
+        Raises:
+            RegistryDataError: If the file doesn't hold a registry.
+            RegistryLockError: If another program holds the whole file for too long.
+            SessionBusyError: If another holder has the session.
+        """
+        async with cls._holding(path, lock_timeout, shared=shared) as locks:
+            await locks.wait_for(handle_id, wait)
+            yield cls(path, lock_timeout=lock_timeout)
+
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def hold_new(
+        cls, path: str | os.PathLike[str], *, lock_timeout: float = 2
+    ) -> AsyncGenerator[Self]:
+        """Load a registry that holds each session that it creates.
+
+        Only the creation itself knows the handle. Without the lock, another process that releases
+        incomplete sessions could take the new one for what a crash left.
+
+        Args:
+            path: The JSON file. Its directory is created if it doesn't exist.
+            lock_timeout: The number of seconds to wait for a lock, as for `hold()`.
+
+        Yields:
+            The registry. It locks each new session before it saves the first record, until the
+            context ends.
+
+        Raises:
+            RegistryDataError: If the file doesn't hold a registry.
+            RegistryLockError: If another program holds the whole file for too long.
+        """
+        async with cls._holding(path, lock_timeout) as locks:
+            registry = cls(path, lock_timeout=lock_timeout)
+            registry._new_session_locks = locks
+            try:
+                yield registry
+            finally:
+                # A lock that is taken later would have no end.
+                registry._new_session_locks = None
+
+    @classmethod
+    @contextlib.asynccontextmanager
+    async def _holding(
+        cls, path: str | os.PathLike[str], lock_timeout: float, *, shared: bool = False
+    ) -> AsyncGenerator[SessionLocks]:
+        """Share the whole file, and give the locks of its sessions, none of them taken yet."""
+        resolved = _resolve(path)
+        resolved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        async with share_file(resolved, lock_timeout):
+            with SessionLocks(resolved, shared=shared) as locks:
+                yield locks
+
     def _commit(self, handle_id: str, record: dict[str, Any] | None) -> None:
         """Save one record, or its removal, and change it in memory.
 
@@ -81,7 +165,11 @@ class FileSessionRegistry(SessionRegistry):
             RegistryDataError: If the file no longer holds a registry, or couldn't be loaded
                 again with the record.
             RegistryLockError: If another process holds the lock for too long.
+            SessionBusyError: If this registry holds its new sessions, and another holder has this
+                one.
         """
+        if self._new_session_locks is not None and handle_id not in self._known:
+            self._new_session_locks.lock(handle_id)
         # Encoded and decoded, so that it equals what a later load returns, such as a list for a
         # tuple. Checked in that form, because a later load would find a bad record unreadable.
         saved = None if record is None else json.loads(json.dumps(record))
@@ -252,6 +340,11 @@ class FileSessionRegistry(SessionRegistry):
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+def _resolve(path: str | os.PathLike[str]) -> Path:
+    """Return the path of a registry file that every name of it shares."""
+    return Path(path).expanduser().resolve()
 
 
 def _parts(record: object) -> tuple[str, str]:
