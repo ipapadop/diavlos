@@ -173,6 +173,10 @@ class SessionSetupError(DiavlosError):
         self.failed_step = failed_step
 
 
+class SessionNameError(SessionSetupError):
+    """Raised when the name of a new session is taken, or not valid for its type."""
+
+
 class NoUsableToolError(SessionSetupError):
     """Raised when no tool on the host can start an automatic session.
 

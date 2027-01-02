@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from diavlos.command import Command, enter_directory
-from diavlos.exceptions import SessionSetupError, TransportError
+from diavlos.exceptions import SessionNameError, SessionSetupError, TransportError
 from diavlos.host_fallbacks import has_program, timeout_fallback
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
@@ -154,7 +154,7 @@ class TmuxRuntime(NamedRuntime):
                 `/tmp`.
 
         Raises:
-            SessionSetupError: If tmux wouldn't keep or resolve `session_name` verbatim.
+            SessionNameError: If tmux wouldn't keep or resolve `session_name` verbatim.
             ValueError: If `session_root_parent` isn't a usable absolute path, or is too long for
                 the lines that Diavlos types.
         """
@@ -201,11 +201,11 @@ class TmuxRuntime(NamedRuntime):
             session_name: The tmux session name.
 
         Raises:
-            SessionSetupError: If the name isn't valid.
+            SessionNameError: If the name isn't valid.
         """
         if not session_name or cls._invalid_session_name.search(session_name):
             msg = f"Invalid tmux session name {session_name!r}"
-            raise SessionSetupError(msg)
+            raise SessionNameError(msg)
 
     @classmethod
     def targeted_command(
@@ -312,8 +312,9 @@ class TmuxRuntime(NamedRuntime):
         accepted.
 
         Raises:
-            SessionSetupError: If tmux is older than `minimum_version`, the name is taken,
-                inspection fails, or the tmux server doesn't answer in time.
+            SessionNameError: If the name is taken.
+            SessionSetupError: If tmux is older than `minimum_version`, inspection fails, or the
+                tmux server doesn't answer in time.
         """
         executable = shlex.quote(self.executable)
         quoted_session_name = shlex.quote(f"={self.session_name}")
@@ -334,7 +335,7 @@ class TmuxRuntime(NamedRuntime):
         self._require_minimum_version(version)
         if status == "0":
             msg = f"Tmux session {self.session_name!r} already exists"
-            raise SessionSetupError(msg)
+            raise SessionNameError(msg)
         if status in map(str, TIMED_OUT_STATUSES):
             msg = f"The tmux server did not answer within {seconds} seconds"
             raise SessionSetupError(msg)
@@ -357,6 +358,9 @@ class TmuxRuntime(NamedRuntime):
 
         Returns:
             The tmux session name.
+
+        Raises:
+            SessionNameError: If another session took the name since `preflight()`.
         """
         start = TmuxNewSessionCommand(
             self.session_name, self.workspace, self.executable, owner=handle_id
@@ -365,7 +369,13 @@ class TmuxRuntime(NamedRuntime):
         if (limit := self.transport.call_time_limit()) is not None:
             # Just less, so that a hung tmux is told apart from a host that doesn't answer.
             seconds = max(1, min(seconds, int(limit) - self._answer_seconds))
-        await self.transport.run(self.bounded(start.render(), seconds))
+        try:
+            await self.transport.run(self.bounded(start.render(), seconds))
+        except TransportError as exc:
+            if f"duplicate session: {self.session_name}" not in str(exc):
+                raise
+            msg = f"Tmux session {self.session_name!r} already exists"
+            raise SessionNameError(msg) from exc
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
         pane_format = "#{pane_pid} TMUX=*,#{pid},#{session_id}"
         pane = self.targeted_command(

@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from diavlos.command import Command, enter_directory
-from diavlos.exceptions import SessionSetupError
+from diavlos.exceptions import SessionNameError, SessionSetupError
 from diavlos.mount.models import ResolvedMount
 from diavlos.private_directory import owned_root_command, private_directory_command
 from diavlos.registry import SessionRegistry
@@ -239,7 +239,7 @@ class ScreenRuntime(NamedRuntime):
             shell: The shell the screen session runs.
 
         Raises:
-            SessionSetupError: If the name isn't safe for screen.
+            SessionNameError: If the name isn't safe for screen.
         """
         super().__init__(
             transport, registry, session_name=session_name, workspace=workspace, host=host
@@ -255,17 +255,17 @@ class ScreenRuntime(NamedRuntime):
             session_name: The screen session name.
 
         Raises:
-            SessionSetupError: If the name isn't valid.
+            SessionNameError: If the name isn't valid.
         """
         if not session_name or cls._invalid_session_name.search(session_name):
             msg = f"Invalid screen session name {session_name!r}"
-            raise SessionSetupError(msg)
+            raise SessionNameError(msg)
         if len(os.fsencode(session_name)) > MAX_SESSION_NAME_BYTES:
             msg = (
                 f"Screen session name {session_name!r} is longer than "
                 f"{MAX_SESSION_NAME_BYTES} bytes"
             )
-            raise SessionSetupError(msg)
+            raise SessionNameError(msg)
 
     @classmethod
     def session_directory(cls, handle_id: str) -> PurePosixPath:

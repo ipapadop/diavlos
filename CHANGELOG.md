@@ -8,6 +8,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `session_name` and `types` for `Diavlos.create_auto_session()`. They set the name of the tmux or
+  screen session or of the container, and limit the types that Diavlos can pick. Custom backends
+  find the name in `AutomaticRequest.session_name`. See [Choose the name and the
+  types](docs/sessions.md#choose-the-name-and-the-types).
+- `SessionNameError`, a `SessionSetupError` for a session name that is taken or not valid.
+
 ### Fixed
 
 - The release of a screen session could end processes that do not belong to it. Diavlos took the process

@@ -17,6 +17,7 @@ from diavlos.command import exact_directory
 from diavlos.exceptions import (
     DiavlosError,
     NoUsableToolError,
+    SessionNameError,
     SessionSetupError,
     TransportError,
 )
@@ -25,6 +26,7 @@ from diavlos.mount import MountSpec, SSHFSConfig
 from diavlos.session import Session, SessionFactory
 from diavlos.session.lifecycle import validate_mount_config
 from diavlos.session_root import validate_session_root_parent
+from diavlos.session_type import SessionType
 from diavlos.tool_check import check_host
 from diavlos.tools import Feature, ToolStatus
 from diavlos.transport import Transport
@@ -66,6 +68,7 @@ def make_request(
     forwards: Sequence[ForwardSpec],
     reverse_forwards: Sequence[ReverseForwardSpec],
     session_root_parent: str | None,
+    session_name: str | None,
 ) -> AutomaticRequest:
     """Check the arguments that no type could take, and return them as a request.
 
@@ -78,6 +81,7 @@ def make_request(
         forwards: The ports of the session to make reachable on the caller's machine.
         reverse_forwards: The ports of the caller's machine to make reachable from the session.
         session_root_parent: The directory that holds the session root, or `None`.
+        session_name: The name of the session, or `None` for a generated one.
 
     Returns:
         The request.
@@ -85,12 +89,16 @@ def make_request(
     Raises:
         ForwardConfigurationError: If two forwards or two reverse forwards ask for the same port.
         MountConfigurationError: If the mounts or their configuration are invalid.
-        ValueError: If `workspace` is empty, `needs` has an unknown feature, `image` is given
-            without isolation, or `session_root_parent` isn't a usable absolute path.
+        ValueError: If `workspace` or `session_name` is empty, `needs` has an unknown feature,
+            `image` is given without isolation, or `session_root_parent` isn't a usable absolute
+            path.
     """
     # Some shells enter the current directory for an empty path, and others refuse it.
     if not workspace:
         msg = "workspace must not be empty"
+        raise ValueError(msg)
+    if session_name is not None and not session_name:
+        msg = "session_name must not be empty"
         raise ValueError(msg)
     features = _features(needs)
     isolation = Feature.ISOLATION in features
@@ -111,12 +119,14 @@ def make_request(
         forwards=tuple(forwards),
         reverse_forwards=tuple(reverse_forwards),
         session_root_parent=session_root_parent,
+        session_name=session_name,
     )
 
 
 async def create(
     request: AutomaticRequest,
     *,
+    types: Iterable[SessionType | str] | None,
     transport: Transport,
     factory: SessionFactory,
     host: str | None,
@@ -127,6 +137,7 @@ async def create(
 
     Args:
         request: The arguments of the caller, from `make_request()`.
+        types: The types that may be picked, or `None` for all of them.
         transport: The transport reaching the host.
         factory: The factory that knows the session classes.
         host: The host string, such as `user@address`, or `None` for the local machine.
@@ -139,11 +150,18 @@ async def create(
 
     Raises:
         NoUsableToolError: If no type can start the session, and nothing is left of the attempts.
+        SessionNameError: If the name is taken, or not valid for a type that could be picked.
         SessionSetupError: If the workspace can't be entered, or a creation fails in a way that
             forbids another attempt.
         TransportError: If the command that checks the host fails.
+        ValueError: If `types` is empty, or names a type that takes no part.
     """
-    classes = await factory.automatic_classes(docker=Feature.ISOLATION in request.needs)
+    allowed = None if types is None else _type_names(types)
+    # A caller that names Docker learns that it needs isolation.
+    docker = Feature.ISOLATION in request.needs or SessionType.DOCKER in (allowed or ())
+    classes = await factory.automatic_classes(docker=docker)
+    if allowed is not None:
+        classes = _only(classes, allowed)
     options, reasons = _candidates(classes, request)
     candidates = [c for c in classes if c.runtime_class.session_type in options]
     workspace_in_mount = _in_mount(request)
@@ -194,6 +212,32 @@ def _features(needs: Iterable[Feature | str]) -> frozenset[Feature]:
     return frozenset(map(Feature, names))
 
 
+def _type_names(types: Iterable[SessionType | str]) -> frozenset[str]:
+    """Return the session types that the caller named.
+
+    Raises:
+        ValueError: If there is none, or `types` is a single string.
+    """
+    # A string would be read as one type for each character.
+    names = frozenset[str]() if isinstance(types, str) else frozenset(types)
+    if not names:
+        msg = f"types must be a collection of at least one session type: {types!r}"
+        raise ValueError(msg)
+    return names
+
+
+def _only(classes: Sequence[type[Session]], allowed: frozenset[str]) -> list[type[Session]]:
+    """Return the classes of the allowed types, in the same order.
+
+    Raises:
+        ValueError: If an allowed type isn't among the classes.
+    """
+    if unknown := allowed.difference(_names(classes)):
+        msg = f"types has no automatic session type of the name {', '.join(map(repr, unknown))}"
+        raise ValueError(msg)
+    return [c for c in classes if c.runtime_class.session_type in allowed]
+
+
 def _names(classes: Sequence[type[Session]]) -> list[str]:
     """Return the session type of each class."""
     return [session_class.runtime_class.session_type for session_class in classes]
@@ -202,7 +246,11 @@ def _names(classes: Sequence[type[Session]]) -> list[str]:
 def _candidates(
     classes: Sequence[type[Session]], request: AutomaticRequest
 ) -> tuple[dict[str, dict[str, Any]], dict[str, _Reason]]:
-    """Return the creation arguments of each type that fits, and why each other type doesn't."""
+    """Return the creation arguments of each type that fits, and why each other type doesn't.
+
+    Raises:
+        SessionNameError: If the name isn't valid for a type that fits otherwise.
+    """
     options: dict[str, dict[str, Any]] = {}
     reasons: dict[str, _Reason] = {}
     for session_class in classes:
@@ -215,6 +263,9 @@ def _candidates(
         else:
             try:
                 options[name] = session_class.automatic_options(request)
+            except SessionNameError:
+                # Another type would hide the mistake, and the result would depend on the host.
+                raise
             except (ValueError, DiavlosError) as exc:
                 reasons[name] = _Reason.of_error(exc)
             continue
@@ -275,6 +326,9 @@ def _allows_next_tool(error: SessionSetupError, *, workspace_in_mount: bool) -> 
         workspace_in_mount: `True` if the workspace wasn't checked because of a mount, and can
             therefore be why the runtime didn't start.
     """
+    # The caller chose the name, so another tool would only hide that it can't be used.
+    if isinstance(error, SessionNameError):
+        return False
     if error.failed_step not in _TOOL_STEPS or error.cleanup_error is not None:
         return False
     if workspace_in_mount and error.failed_step == "runtime":

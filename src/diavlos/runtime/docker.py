@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, suppress
 from functools import partial
+from http import HTTPStatus
 from importlib.util import find_spec
 from typing import Any, cast
 
@@ -15,7 +16,7 @@ from docker.types import DeviceRequest
 
 from diavlos.concurrency import SETTLE_SECONDS, call_in_thread, settled, within
 from diavlos.container_options import ContainerOptions
-from diavlos.exceptions import MountSetupError, SessionSetupError
+from diavlos.exceptions import MountSetupError, SessionNameError, SessionSetupError
 from diavlos.forward.models import ResolvedForward, ResolvedReverseForward
 from diavlos.mount.models import ResolvedMount
 from diavlos.registry import SessionRegistry
@@ -384,6 +385,7 @@ class DockerRuntime(Runtime):
             The container name.
 
         Raises:
+            SessionNameError: If another container has the name.
             SessionSetupError: If the daemon refuses the container, with the daemon's reason, such
                 as an image it can't find or pull.
             Exception: If the SDK fails otherwise. Unless it refused the arguments itself, the
@@ -416,6 +418,8 @@ class DockerRuntime(Runtime):
             container = await call_in_thread(start)
         except APIError as exc:
             msg = f"Could not start a container from image {self.image!r}: {exc.explanation or exc}"
+            if exc.status_code == HTTPStatus.CONFLICT and "container name" in str(exc.explanation):
+                raise SessionNameError(msg) from exc
             raise SessionSetupError(msg) from exc
         except (DockerException, TypeError, ValueError):
             raise

@@ -367,6 +367,7 @@ class DockerSession(Session):
         validate_forward_targets(request.forwards)
         return {
             "image": request.image,
+            "name": request.session_name,
             "options": ContainerOptions(working_dir=request.workspace),
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),

@@ -127,14 +127,17 @@ class TmuxSession(NamedSession):
             request: The arguments of the automatic creation.
 
         Returns:
-            The arguments, with a random session name.
+            The arguments, with a random session name if the caller chose none.
 
         Raises:
+            SessionNameError: If the name isn't valid.
             ValueError: If the parent directory of the session root is too long.
         """
         TmuxRuntime.validate_parent_length(request.session_root_parent)
+        name = request.session_name or f"diavlos-{secrets.token_hex(4)}"
+        TmuxRuntime.validate_session_name(name)
         return {
-            "session_name": f"diavlos-{secrets.token_hex(4)}",
+            "session_name": name,
             "workspace": request.workspace,
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),

@@ -80,7 +80,8 @@ A tmux session needs tmux 2.1 or later on the session host. On an older version,
 The session starts in the `workspace`. It must be a directory that the shell can enter, or creation
 fails.
 
-The session name must meet these rules, or creation raises `SessionSetupError`:
+The session name must not be taken. It must also meet these rules, or creation raises
+`SessionNameError`:
 
 - It is not empty.
 - It contains no whitespace, control character, `:`, `.`, `/`, `#`, or backslash.
@@ -110,7 +111,7 @@ The `workspace` must be a directory that the shell can enter, or creation fails.
 `screen` reports success before the session runs. Creation therefore waits until the session answers,
 and raises `SessionSetupError` if it does not within about 5 seconds.
 
-The session name must meet these rules, or creation raises `SessionSetupError`:
+The session name must meet these rules, or creation raises `SessionNameError`:
 
 - It is not empty.
 - It contains no whitespace, control character, `/`, or backslash.
@@ -252,6 +253,25 @@ The mounts, the forwards, `session_root_parent`, `host`, and `user_data` mean th
 `create_session()`. Diavlos also passes over a type that cannot take one of these arguments. For
 example, screen does not take a `session_root_parent`.
 
+### Choose the name and the types
+
+By default, a tmux or screen session gets the name `diavlos-` with random characters. `session_name`
+sets a name that your users recognize, and `types` limits the types that Diavlos can pick:
+
+```python
+session = await diavlos.create_auto_session(
+    workspace="/tmp", session_name="review-1a2b", types=("tmux", "screen")
+)
+```
+
+- `session_name` names the tmux or screen session, or the container. A dtach session has no name, so
+  dtach ignores it. The name must be valid for each type that Diavlos could pick, whichever tools the
+  host has. If one of the types does not allow the name, the call raises `SessionNameError` before
+  it reaches the host. See the rules for [tmux](#tmux) and [screen](#screen).
+- `types` takes `SessionType` values or strings, also those of custom types that take part. It does
+  not change the order, so `("screen", "tmux")` still prefers tmux. Docker also needs
+  `Feature.ISOLATION`. An empty collection, or a type that takes no part, raises `ValueError`.
+
 ### Isolation
 
 Docker takes part only if `needs` has `Feature.ISOLATION`, because the files of the host are not in
@@ -279,6 +299,7 @@ Diavlos tries the next type only if the tool is the problem and nothing is left 
 |---|---|
 | The tool is not usable, or fails to start the session | The next type is tried |
 | No type is left | `NoUsableToolError`. Its `tools` attribute holds the reason for each type |
+| The `session_name` is taken | `SessionNameError`, because another type would hide the conflict. A screen session has a directory of its own, so its name is never taken |
 | The `workspace` cannot be entered | `SessionSetupError`, before any type is tried |
 | A forward finds no free local port, or no private directory for its control socket | `ForwardSetupError`, before the session is recorded |
 | The session root, a mount, or the start of a forward fails | `SessionSetupError`, because another tool would fail too. Its `failed_step` names the step |
@@ -961,6 +982,7 @@ Every exception of Diavlos derives from `DiavlosError`. An invalid argument can 
 | Exception | Raised when |
 |---|---|
 | `SessionSetupError` | A creation fails. `failed_step` names the step: `preflight`, `session_root`, `mounts`, `runtime`, or `forwards`. It is `None` for any other failure. `handle_id` names the session, and `cleanup_error` holds a failure of the rollback. |
+| `SessionNameError` | The name of a new session is taken, or not valid for its type. It is a `SessionSetupError`. |
 | `NoUsableToolError` | No type can start an [automatic session](#automatic-sessions). It is a `SessionSetupError`. |
 | `SessionStateError` | The state of the session does not allow the call, for example after `terminate()`. |
 | `SessionHostError` | The session is on a host that the `Diavlos` object does not serve. |
