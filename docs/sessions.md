@@ -142,8 +142,13 @@ The record holds the `workspace`, but the shell does not start there. To start i
 `workspace`, pass `enter_workspace=True`. Creation then fails if the shell cannot enter the
 directory.
 
-To attach without Diavlos, run `dtach -a <session.socket_path>` on the session host. To detach,
-press `Ctrl-\`.
+dtach keeps no screen. `interactive_shell()` therefore changes the height of the session's terminal by
+one row before it attaches, so that the program in the session draws its screen again. A program that
+does not react to a new size, such as a command that only prints lines, shows nothing until its next
+output. If another terminal is attached at that time, the size changes there for a moment too.
+
+To attach without Diavlos, run `dtach -a <session.socket_path>` on the session host. The screen can
+then stay empty until the program writes something. To detach, press `Ctrl-\`.
 
 ### Stop timeout
 

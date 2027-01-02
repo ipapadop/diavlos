@@ -4,7 +4,7 @@
 import logging
 import shlex
 from collections.abc import Sequence
-from typing import Any, NotRequired, Self
+from typing import Any, NotRequired, Self, cast
 
 from diavlos.automatic_request import AutomaticRequest
 from diavlos.exceptions import SessionExecutionError, TransportError
@@ -332,9 +332,8 @@ class DtachSession(SpooledSession):
     async def interactive_shell(self) -> None:
         """Attach the terminal to the dtach session."""
         logger.debug("Attaching to session %r", self.handle_id)
-        await self.transport.interactive(
-            f"exec {shlex.quote(self.runtime_class.executable)} -a {shlex.quote(self.socket_path)}"
-        )
+        runtime = cast("type[DtachRuntime]", self.runtime_class)
+        await self.transport.interactive(runtime.attach_command(self.socket_path))
 
     async def _send_interrupt(self) -> None:
         """Send `SIGINT` to the shell and to the command that it runs.

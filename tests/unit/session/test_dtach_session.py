@@ -598,3 +598,18 @@ async def test_release_rejects_negative_timeout() -> None:
         await DtachRuntime.release(transport, registry, "new-handle", data)
 
     assert not any("kill -s" in str(call) for call in transport.run.call_args_list)
+
+
+@pytest.mark.parametrize("stty", ["exit 1", "echo 24 80"], ids=["no-terminal", "no-session"])
+async def test_attach_without_a_new_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stty: str
+) -> None:
+    """The new height only helps the program to draw, so the attach doesn't depend on it."""
+    for name, body in {"stty": stty, "dtach": f'echo "$@" > {tmp_path}/args'}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+
+    await LocalTransport().interactive(DtachRuntime.attach_command("/tmp/no such/socket"))
+
+    assert (tmp_path / "args").read_text() == "-a /tmp/no such/socket\n"
