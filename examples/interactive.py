@@ -17,7 +17,7 @@ import argparse
 import asyncio
 import sys
 
-from diavlos import Diavlos, DiavlosError, Session, SessionFactory, SessionType
+from diavlos import Diavlos, DiavlosError, Session, SessionFactory, SessionType, terminating
 from diavlos.transport import LocalTransport, SSHTransport
 
 
@@ -73,7 +73,7 @@ async def main() -> None:
     try:
         print(f"--- Step 1: Creating a {args.type} session on {host_label} ---")
         session = await create_session(diavlos, args)
-        try:
+        async with terminating(session):
             print(f"Session ready. Handle: {session.handle_id}")
 
             print("\n--- Step 2: Running a command ---")
@@ -92,9 +92,7 @@ async def main() -> None:
             else:
                 with found:  # Closes the connections of this object, not the session.
                     print(f"Found the session on {found.host or 'this machine'}")
-        finally:
-            await session.terminate()
-            print("\n--- Step 5: Terminated the session ---")
+        print("\n--- Step 5: Terminated the session ---")
     except DiavlosError as e:
         sys.exit(f"Error: {e}")
 

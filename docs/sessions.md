@@ -914,6 +914,22 @@ If one of these resources cannot be released, `terminate()` raises `SessionClean
 the session root in place. To release a session that you know only by its handle, use
 `Diavlos.terminate_session()`. See [Interrupted sessions](registry.md#interrupted-sessions).
 
+### End a session with a block
+
+A session does not end with your program. To end it also after an error or a cancellation, use
+`terminating()`:
+
+```python
+from diavlos import terminating
+
+session = await diavlos.create_auto_session(workspace="/tmp")
+async with terminating(session):
+    print((await session.exec_cmd("pwd")).stdout)
+```
+
+It calls `terminate()` at the end of the block, and raises what that raises. `with session:` is
+different: it closes only the connections of the object, and the session keeps running.
+
 ### Processes that outlive the terminal
 
 When a tmux, screen, or dtach session closes its terminal, a process can ignore the hangup. An

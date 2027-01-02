@@ -25,6 +25,7 @@ from diavlos import (
     SessionFactory,
     SessionType,
     SSHFSConfig,
+    terminating,
 )
 from diavlos.transport import SSHTransport
 
@@ -108,12 +109,10 @@ async def main() -> None:
                 mounts=[declared],
                 mount_config=config,
             )
-            try:
+            # The end of the block also releases each mount that is still there.
+            async with terminating(session):
                 await use_mounts(session, declared, added)
-            finally:
-                # This call also releases each mount that is still there.
-                await session.terminate()
-                print("\n--- Step 5: Terminated the session and its mount ---")
+            print("\n--- Step 5: Terminated the session and its mount ---")
         except DiavlosError as e:
             sys.exit(f"Error: {e}")
 

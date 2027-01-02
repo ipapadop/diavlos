@@ -15,7 +15,14 @@ import asyncio
 import shlex
 import sys
 
-from diavlos import Diavlos, DiavlosError, ReverseForwardSpec, SessionFactory, SessionType
+from diavlos import (
+    Diavlos,
+    DiavlosError,
+    ReverseForwardSpec,
+    SessionFactory,
+    SessionType,
+    terminating,
+)
 from diavlos.transport import SSHTransport
 
 CLIENT = """
@@ -58,7 +65,7 @@ async def main() -> None:
                 workspace=args.workspace,
                 reverse_forwards=[ReverseForwardSpec(local_port=local_port)],
             )
-            try:
+            async with terminating(session):
                 # The spec names no remote_port, so the session host chose a free one.
                 service = session.reverse_forwards[0]
                 address = f"{service.remote_host}:{service.remote_port}"
@@ -70,9 +77,7 @@ async def main() -> None:
                     timeout=30,
                 )
                 print(f"The session received: {result.check().stdout.strip()}")
-            finally:
-                await session.terminate()
-                print("\n--- Step 3: Terminated the session and its reverse forward ---")
+            print("\n--- Step 3: Terminated the session and its reverse forward ---")
         except DiavlosError as e:
             sys.exit(f"Error: {e}")
 

@@ -19,6 +19,7 @@ from diavlos import (
     SessionExecutionError,
     SessionFactory,
     SessionType,
+    terminating,
 )
 from diavlos.transport import LocalTransport
 
@@ -75,12 +76,10 @@ async def main() -> None:
             session = await diavlos.create_session(
                 SessionType.TMUX, session_name="diavlos-jobs", workspace=workspace
             )
-            try:
+            # The end of the block also ends each job that still runs, and deletes all output.
+            async with terminating(session):
                 await run_jobs(session)
-            finally:
-                # This call also ends each job that still runs, and deletes the output of all jobs.
-                await session.terminate()
-                print("\n--- Step 8: Terminated the session ---")
+            print("\n--- Step 8: Terminated the session ---")
         except DiavlosError as e:
             sys.exit(f"Error: {e}")
 

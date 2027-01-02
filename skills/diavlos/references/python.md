@@ -36,7 +36,8 @@ except DiavlosError as error:
 ```
 
 - **End each session in a `finally` block**, unless its work must go on. A session does not end with
-  your program.
+  your program. In a version after 0.2.0, `async with terminating(session):` from `diavlos` does the
+  same.
 - **A command that fails is a result, not an exception.** Use `result.ok`, `result.exit_code`,
   `result.stdout`, and `result.stderr`, or `result.check()` to raise an error. All package errors
   derive from `DiavlosError`.

@@ -22,6 +22,7 @@ from diavlos import (
     SessionFactory,
     SessionTimeoutError,
     SessionType,
+    terminating,
 )
 from diavlos.transport import LocalTransport
 
@@ -87,11 +88,9 @@ async def main() -> None:
             session = await diavlos.create_session(
                 SessionType.TMUX, session_name="diavlos-commands", workspace=workspace
             )
-            try:
+            async with terminating(session):
                 await run_commands(session, workspace)
-            finally:
-                await session.terminate()
-                print("\n--- Step 8: Terminated the session ---")
+            print("\n--- Step 8: Terminated the session ---")
         except DiavlosError as e:
             sys.exit(f"Error: {e}")
 
