@@ -359,14 +359,18 @@ class DockerSession(Session):
 
         Raises:
             ForwardConfigurationError: If a forward names a `target_host`.
+            SessionNameError: If the name isn't valid.
             ValueError: If there is no image.
         """
         if not request.image:
             msg = "needs an image"
             raise ValueError(msg)
         validate_forward_targets(request.forwards)
+        if request.session_name is not None:
+            DockerRuntime.validate_name(request.session_name)
         return {
             "image": request.image,
+            "name": request.session_name,
             "options": ContainerOptions(working_dir=request.workspace),
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),

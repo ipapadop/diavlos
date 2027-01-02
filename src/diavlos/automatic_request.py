@@ -27,6 +27,8 @@ class AutomaticRequest:
         reverse_forwards: The ports of the caller's machine to make reachable from the session.
         session_root_parent: The normalized absolute directory on the host that holds the
             session root, or `None` for `/tmp`.
+        session_name: The name that the user sees in the tool, or `None` for a generated one. A type
+            whose sessions have no name ignores it.
     """
 
     workspace: str
@@ -37,6 +39,7 @@ class AutomaticRequest:
     forwards: tuple[ForwardSpec, ...]
     reverse_forwards: tuple[ReverseForwardSpec, ...]
     session_root_parent: str | None
+    session_name: str | None = None
 
     def resource_options(self) -> dict[str, Any]:
         """Return the arguments that every built-in type takes under the same name.

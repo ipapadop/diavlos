@@ -46,6 +46,18 @@ class NamedRuntime(Runtime):
         self.workspace = workspace
         self.host = host
 
+    @classmethod
+    @abstractmethod
+    def validate_session_name(cls, session_name: str) -> None:
+        """Reject a name that the multiplexer wouldn't keep or resolve as it is.
+
+        Args:
+            session_name: The name.
+
+        Raises:
+            SessionNameError: If the name isn't valid.
+        """
+
     @property
     def locator(self) -> str:
         """The session name this creation intends to own.

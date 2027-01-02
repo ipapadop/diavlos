@@ -138,16 +138,17 @@ class ScreenSession(NamedSession):
             request: The arguments of the automatic creation.
 
         Returns:
-            The arguments, with a random session name.
+            The arguments, with a random session name if the caller chose none.
 
         Raises:
+            SessionNameError: If the name isn't valid.
             ValueError: If the caller chose a parent directory for the session root.
         """
         if request.session_root_parent is not None:
             msg = "screen does not support session_root_parent"
             raise ValueError(msg)
         return {
-            "session_name": f"diavlos-{secrets.token_hex(4)}",
+            "session_name": cls._automatic_name(request),
             "workspace": request.workspace,
             **request.resource_options(),
         }

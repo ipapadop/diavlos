@@ -2,12 +2,15 @@
 """The base class of sessions that a terminal multiplexer keeps under a session name."""
 
 import logging
-from typing import Any, Self
+import secrets
+from typing import Any, Self, cast
 
+from diavlos.automatic_request import AutomaticRequest
 from diavlos.forward import ForwardManager, ReverseForwardManager
 from diavlos.mount import MountManager
 from diavlos.registry import SessionRegistry
 from diavlos.registry.records import SessionResourceData
+from diavlos.runtime.named_runtime import NamedRuntime
 from diavlos.transport import Transport
 
 from .spooled_session import SpooledSession
@@ -130,3 +133,17 @@ class NamedSession(SpooledSession):
         logger.debug("Sending a command to session %r", self.handle_id)
         await self._deliver(command)
         return f"Command sent to {self.session_type} session: {self.session_name}"
+
+    @classmethod
+    def _automatic_name(cls, request: AutomaticRequest) -> str:
+        """Return the name that the caller chose, or else a random one.
+
+        Args:
+            request: The arguments of the automatic creation.
+
+        Raises:
+            SessionNameError: If the name isn't valid.
+        """
+        name = request.session_name or f"diavlos-{secrets.token_hex(4)}"
+        cast("type[NamedRuntime]", cls.runtime_class).validate_session_name(name)
+        return name

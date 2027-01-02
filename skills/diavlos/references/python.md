@@ -71,7 +71,9 @@ print(session.session_type)
 ```
 
 `needs={Feature.ISOLATION}, image="debian"` gives a container. If no type works, the call raises
-`NoUsableToolError`, whose `tools` holds the reason for each type. To name a type, use
+`NoUsableToolError`, whose `tools` holds the reason for each type. `session_name=NAME` names the tmux
+or screen session, and raises `SessionNameError` if the name is taken. `types=("tmux", "screen")`
+limits the types that can be picked. They need a version after 0.2.0. To name one type, use
 `create_session(SessionType.TMUX, session_name=NAME, workspace=DIR)`.
 
 More: [sessions](https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md),
