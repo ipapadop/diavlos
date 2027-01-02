@@ -214,6 +214,9 @@ failed.
 - **Stop in case of doubt.** In the `runtime` step, only a `SessionSetupError` of the runtime, or a
   command that exits with an error, says that the tool refused. After any other error, such as a lost
   connection to the Docker daemon, the tool can still start the session later. This rule holds for every type, so `automatic.py` knows no error of a backend.
+- **A name that cannot be used stops the call.** The caller chose the name, so a
+  `SessionNameError` never leads to the next type. A name that is not valid is refused before the
+  check of the host, so that the result does not depend on its tools.
 - **A class opts in itself.** An inherited `automatic` does not count. Otherwise, a registered
   subclass would take part although its author did not choose that.
 - **Nothing is remembered.** Each call checks the host again, so the same host and arguments give
@@ -748,7 +751,7 @@ See [Command line](cli.md).
 |---|---|
 | `runtime.py` | `Runtime`, the base class: the check of the tool, plan, acquire, probe, kill, and release from the record, and killing the processes that outlive a runtime. `stages_mounts` and `publishes_ports` state whether a backend has a mount namespace and a network of its own. |
 | `process_sessions.py` | `ProcessSessions`, the recorded POSIX session IDs of processes that can outlive a runtime, and `Terminal`, the recorded POSIX session of its shell. |
-| `named_runtime.py` | `NamedRuntime`, the base class of the tmux and screen runtimes, which the caller names: the record, and the lookup of the shells. |
+| `named_runtime.py` | `NamedRuntime`, the base class of the tmux and screen runtimes, which the caller names: the rule for the name, the record, and the lookup of the shells. |
 | `tmux.py` | The tmux runtime. |
 | `screen.py` | The screen runtime. |
 | `dtach.py` | The dtach runtime. |
@@ -763,7 +766,7 @@ See [Command line](cli.md).
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
 | `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
-| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, and `run_cmd()`. |
+| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, `run_cmd()`, and the name of an automatic session. |
 | `spool.py` | Collects exit codes and output for tmux, screen, and dtach. |
 | `ended_session.py` | `EndedSession`, the jobs of a session whose runtime is gone. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
@@ -870,6 +873,7 @@ lists the pages.
 |---|---|
 | [`README.md`](../README.md) | Overview, installation, quick start, and links |
 | [`AGENTS.md`](../AGENTS.md) | Rules for agents that work on this repository |
+| [`CLAUDE.md`](../CLAUDE.md) | Makes Claude Code load `AGENTS.md` |
 | [`llms.txt`](../llms.txt) | Index of the documentation for agents |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow |
 | [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting, threat model, and known limits |

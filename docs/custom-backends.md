@@ -222,7 +222,7 @@ In the session class, define these members:
 | Member | Contract |
 |---|---|
 | `automatic` | Set it to `True`. A class takes part only if it sets the variable itself. A registered subclass of `TmuxSession`, for example, does not inherit it. |
-| `automatic_options(request)` | Return the arguments of `create()` for an `AutomaticRequest`, without `host`. The session must start in `request.workspace`. If the type cannot take something that the request holds, such as a mount, raise `ValueError` with the reason. Diavlos then passes over the type. This class method must not reach the host. |
+| `automatic_options(request)` | Return the arguments of `create()` for an `AutomaticRequest`, without `host`. The session must start in `request.workspace`. If the type cannot take something that the request holds, such as a mount, raise `ValueError` with the reason. Diavlos then passes over the type. `request.session_name` is the name that the caller chose, or `None`. Ignore it if your sessions have no name, and raise `SessionNameError` if it is not valid. This class method must not reach the host. |
 
 In the runtime class, define what the type can do and how to check its tool:
 
@@ -240,7 +240,8 @@ All of them are class members, because the check runs before a runtime object ex
 no check, automatic creation tries it when its turn comes, and `check_tools()` leaves it out.
 
 If the tool is not usable after all, raise `SessionSetupError` in `preflight()`. Diavlos then tries
-the next type. Any other exception there stops the call.
+the next type. If the name of the session is taken, raise `SessionNameError`, there or in
+`acquire()`, which stops the call. Any other exception in `preflight()` stops it too.
 
 If the tool refuses to start the session, raise `SessionSetupError` in `acquire()`, or let the
 `TransportError` of a command that exits with an error pass. Diavlos then tries the next type if the

@@ -16,6 +16,7 @@ from diavlos.exceptions import (
     MountCleanupError,
     MountConfigurationError,
     SessionCleanupError,
+    SessionNameError,
     SessionSetupError,
     SessionStateError,
     SetupStep,
@@ -619,6 +620,7 @@ async def create_session(
             directory for its control socket.
         MountConfigurationError: If the mounts or SSHFS configuration are untyped, or two
             targets are duplicate or nested.
+        SessionNameError: If the name of the session is taken.
         SessionSetupError: If preflight or any step fails; its `failed_step` names the step,
             and its `cleanup_error` holds any rollback failure.
     """
@@ -665,7 +667,8 @@ async def create_session(
         if isinstance(exc, asyncio.CancelledError):
             raise
         msg = f"Failed to create {session_type} session {runtime.locator!r}: {exc}"
-        raise SessionSetupError(
+        error_class = SessionNameError if isinstance(exc, SessionNameError) else SessionSetupError
+        raise error_class(
             msg, handle_id=handle_id, cleanup_error=cleanup_error, failed_step=creation.step
         ) from exc
     logger.info("Created %s session %r (%s)", session_type, handle_id, locator)

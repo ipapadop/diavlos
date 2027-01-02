@@ -237,6 +237,8 @@ class Diavlos:
         forwards: Sequence[ForwardSpec] = (),
         reverse_forwards: Sequence[ReverseForwardSpec] = (),
         session_root_parent: str | None = None,
+        session_name: str | None = None,
+        types: Iterable[SessionType | str] | None = None,
         user_data: object = None,
     ) -> Session:
         """Create a session without naming its type.
@@ -263,6 +265,10 @@ class Diavlos:
             reverse_forwards: The ports of the caller's machine to make reachable from the session.
             session_root_parent: The absolute directory on the host that holds the session root,
                 or `None` for `/tmp`. A type that can't use it is passed over.
+            session_name: The name of the tmux or screen session, or of the container. Defaults to a
+                generated name. A type whose sessions have no name, such as dtach, ignores it.
+            types: The types that may be picked, as `SessionType` values or their names. This
+                doesn't change their order. Defaults to all types that take part.
             user_data: A value stored in the registry alongside the session.
 
         Returns:
@@ -274,12 +280,15 @@ class Diavlos:
             MountConfigurationError: If the mounts or their configuration are invalid.
             NoUsableToolError: If no type can start the session. Its `tools` holds the reason for
                 each type.
+            SessionNameError: If `session_name` is taken, or not valid for one of the types that
+                could be picked. No other type is tried.
             SessionHostError: If `host` isn't one this instance reaches.
             SessionSetupError: If the workspace can't be entered, or the creation fails in a way
                 that another tool can't repair. Its `cleanup_error` holds any rollback failure.
             TransportError: If the command that checks the host fails.
-            ValueError: If `workspace` is empty, `needs` has an unknown feature, `image` is given
-                without `Feature.ISOLATION`, or `session_root_parent` is invalid.
+            ValueError: If `workspace`, `session_name`, or `types` is empty, `needs` has an unknown
+                feature, `types` names a type that takes no part, `image` is given without
+                `Feature.ISOLATION`, or `session_root_parent` is invalid.
         """
         session_host = self.host if isinstance(host, EllipsisType) else host
         self._check_host(session_host)
@@ -292,9 +301,11 @@ class Diavlos:
             forwards=forwards,
             reverse_forwards=reverse_forwards,
             session_root_parent=session_root_parent,
+            session_name=session_name,
         )
         return await automatic.create(
             request,
+            types=types,
             transport=self.transport,
             factory=self.factory,
             host=session_host,

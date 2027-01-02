@@ -36,8 +36,10 @@ from diavlos import (
     SessionCleanupError,
     SessionFactory,
     SessionHostError,
+    SessionNameError,
     SessionRegistry,
     SessionSetupError,
+    SessionType,
     SSHFSConfig,
     SSHTransport,
     ToolStatus,
@@ -214,6 +216,56 @@ async def test_session_names(host: _Host, session_type: str) -> None:
     assert all(re.fullmatch(r"diavlos-[0-9a-f]{8}", name) for name in names)
 
 
+@pytest.mark.parametrize(
+    ("session_type", "arguments", "option"),
+    [
+        ("tmux", {}, "session_name"),
+        ("screen", {}, "session_name"),
+        ("docker", ISOLATED, "name"),
+        ("dtach", {}, None),
+    ],
+)
+async def test_chosen_name(
+    host: _Host, session_type: str, arguments: dict[str, Any], option: str | None
+) -> None:
+    """A type whose sessions have no name ignores it."""
+    session = await host.auto(session_name="mine", types=[session_type], **arguments)
+
+    assert session.session_type == session_type
+    named = {key: value for key, value in host.options().items() if value == "mine"}
+    assert named == ({} if option is None else {option: "mine"})
+
+
+async def test_name_only_has_to_suit_the_allowed_types(host: _Host) -> None:
+    await host.auto(session_name="a.b", types=["screen"])
+    await host.auto(session_name="n" * 35, types=["tmux"])
+
+    assert host.tried == ["screen", "tmux"]
+
+
+async def test_types_keep_the_order(host: _Host) -> None:
+    await host.auto(types=iter(["dtach", SessionType.SCREEN]))
+
+    assert host.tried == ["screen"]
+    assert [runtime.session_type for runtime in host.check.await_args.args[1]] == [
+        "screen",
+        "dtach",
+    ]
+
+
+async def test_only_the_allowed_types_are_tried_and_reported(host: _Host) -> None:
+    host.failures = {"tmux": _failure()}
+
+    with pytest.raises(NoUsableToolError) as excinfo:
+        await host.auto(types=["tmux", "docker"])
+
+    assert host.tried == ["tmux"]
+    reasons = dict(excinfo.value.tools)
+    assert list(reasons) == ["tmux", "docker"]
+    assert "isolation" in reasons["docker"]
+    host.service.assert_not_awaited()
+
+
 @pytest.mark.parametrize("session_type", SHELL_TYPES)
 @pytest.mark.parametrize("workspace", ["-", "sub", "../sub"])
 async def test_relative_workspace(host: _Host, session_type: str, workspace: str) -> None:
@@ -266,6 +318,16 @@ async def test_isolation_needs_an_image(host: _Host) -> None:
         ({"workspace": "", **ISOLATED}, ValueError, "workspace"),
         ({"image": "debian"}, ValueError, "isolation"),
         ({"image": ""}, ValueError, "isolation"),
+        ({"session_name": ""}, ValueError, "session_name"),
+        ({"session_name": "a.b"}, SessionNameError, "tmux"),
+        ({"session_name": "a\udce9b"}, SessionNameError, "tmux"),
+        ({"session_name": "n" * 35}, SessionNameError, "34 bytes"),
+        ({"session_name": "a b", **ISOLATED}, SessionNameError, "container"),
+        ({"session_name": "a", **ISOLATED}, SessionNameError, "container"),
+        ({"types": [None]}, ValueError, "session type"),
+        ({"types": ()}, ValueError, "types"),
+        ({"types": "tmux"}, ValueError, "types"),
+        ({"types": ("tmux", "nope")}, ValueError, "nope"),
         ({"needs": {"nope"}}, ValueError, "nope"),
         ({"needs": "attach"}, ValueError, "attach"),
         ({"session_root_parent": "work"}, ValueError, "session_root_parent"),
@@ -431,7 +493,7 @@ async def test_workspace_beside_a_mount(host: _Host) -> None:
 
 async def test_no_tool_left(host: _Host) -> None:
     last = SessionSetupError("no socket", failed_step="runtime")
-    host.failures = {"tmux": SessionSetupError("name taken", failed_step="preflight")}
+    host.failures = {"tmux": SessionSetupError("too old", failed_step="preflight")}
     host.failures["dtach"] = last
     host.unusable = {"screen": "needs 4.0 or later"}
 
@@ -439,7 +501,7 @@ async def test_no_tool_left(host: _Host) -> None:
         await host.auto()
 
     assert excinfo.value.tools == [
-        ("tmux", "name taken"),
+        ("tmux", "too old"),
         ("screen", "needs 4.0 or later"),
         ("dtach", "no socket"),
     ]
@@ -643,6 +705,32 @@ async def test_real_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         await session.terminate()
 
     assert diavlos.list_sessions(include_incomplete=True) == []
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux missing")
+@pytest.mark.usefixtures("local_session_root")
+@pytest.mark.parametrize("raced", [False, True])
+async def test_taken_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, raced: bool) -> None:
+    """The call stops, also if the name is taken only after the check, and the first stays."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    # In this locale, the error of tmux has `_` in place of the last letter.
+    monkeypatch.setenv("LC_ALL", "C")
+    diavlos = Diavlos(LocalTransport(), SessionFactory(), SessionRegistry())
+    first = await diavlos.create_auto_session(
+        workspace=str(tmp_path), session_name="café", types=["tmux"]
+    )
+    try:
+        if raced:
+            monkeypatch.setattr(TmuxRuntime, "preflight", AsyncMock())
+        with pytest.raises(SessionNameError, match="'café' already exists") as caught:
+            await diavlos.create_auto_session(workspace=str(tmp_path), session_name="café")
+
+        assert caught.value.failed_step == ("runtime" if raced else "preflight")
+        assert caught.value.cleanup_error is None
+        assert diavlos.list_sessions(include_incomplete=True) == [first.handle_id]
+        assert (await first.exec_cmd("echo here", timeout=30)).stdout == "here\n"
+    finally:
+        await first.terminate()
 
 
 @pytest.fixture
@@ -960,3 +1048,16 @@ async def test_docker_daemon_refuses_the_container(docker_host: MagicMock) -> No
         )
 
     assert "no space" in dict(caught.value.tools)["docker"]
+
+
+async def test_docker_name_taken(docker_host: MagicMock) -> None:
+    docker_host.containers.run.side_effect = docker.errors.APIError(
+        "409",
+        response=MagicMock(status_code=409),
+        explanation='Conflict. The container name "/mine" is already in use by container "1"',
+    )
+
+    with pytest.raises(SessionNameError, match="already in use"):
+        await Diavlos(LocalTransport(), SessionFactory()).create_auto_session(
+            workspace="/w", session_name="mine", **ISOLATED
+        )
