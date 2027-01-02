@@ -31,7 +31,8 @@ All notable changes to this project are documented in this file. The format is b
   `1.name` was there, the release ended the children of process 1 that belong to the user, and with
   them the whole login session. Diavlos now finds screen by its owner and its command line.
 - A screen session that a user renamed counted as vanished, and `reconcile()` then ended it. Diavlos
-  now finds it by the process ID of screen.
+  now finds it by the process ID of screen. If the new name is too long for screen, Diavlos keeps the
+  session too.
 - A tmux session that a user renamed counted as vanished, and `reconcile()` then ended the programs
   in it. Diavlos now finds a tmux session by its tag, whatever its name is.
   `terminate_unrecorded_session()` also no longer refuses a tmux session whose name Diavlos would not

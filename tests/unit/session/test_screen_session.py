@@ -107,7 +107,8 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
 
     assert result == "Command sent to screen session: test-session"
     [command] = [call.args[0] for call in mock_transport.run.call_args_list]
-    calls = command[command.index("SCREENDIR=") :].removesuffix(
+    assert command.count("export SCREENDIR=/tmp/diavlos-session-test-handle/screen; ") == 1
+    calls = command[command.index('screen -S "$screen_session"') :].removesuffix(
         "; else printf __DIAVLOS_NO_SHELL__; fi"
     )
     calls = calls.split(" && ")
@@ -115,9 +116,7 @@ async def test_run_cmd_uses_private_screendir_and_escaped_chunks(
     # payloads in one call type nothing while screen still exits 0.
     assert len(calls) >= 2
     for command in calls:
-        assert command.startswith("SCREENDIR=")
-        assert "/tmp/diavlos-session-test-handle/screen" in command
-        assert '-S "$screen_session"' in command
+        assert command.startswith('screen -S "$screen_session"')
         assert command.count("-X") == 1
         assert "-X stuff" in command
     # Dangerous characters are escaped for screen stuff; the Enter key rides with the last chunk.

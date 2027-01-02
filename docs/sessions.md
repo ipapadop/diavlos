@@ -124,7 +124,9 @@ owns, Diavlos runs each screen session in its own private `SCREENDIR` under
 
 You can rename the screen session, for example with `screen -X sessionname NAME`, and Diavlos still
 reaches it. Diavlos keeps the name from the creation in the registry, and `diavlos-cli` still uses that
-name.
+name. Keep the new name at 34 bytes or fewer. With a longer one, screen can no longer find the
+session. It stays active and you can terminate it, but commands fail until you give it a short name
+from a terminal that is attached to it.
 
 The session does not inherit `COLORTERM`. GNU Screen 4 does not support 24-bit colors and shows them as
 other attributes, such as bold or a gray background, and programs send them if `COLORTERM` tells them
