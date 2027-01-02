@@ -13,7 +13,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-from diavlos import ContainerOptions, Diavlos, DiavlosError, SessionFactory, SessionType
+from diavlos import (
+    ContainerOptions,
+    Diavlos,
+    DiavlosError,
+    SessionFactory,
+    SessionType,
+    terminating,
+)
 from diavlos.transport import LocalTransport
 
 
@@ -44,7 +51,7 @@ async def main() -> None:
             # The shell of a container ignores SIGTERM, so a longer timeout only delays the removal.
             stop_timeout=0,
         )
-        try:
+        async with terminating(session):
             print("\n--- Step 2: Reading the configuration from inside ---")
             # On Docker, exec_cmd() runs a shell, but run_cmd() doesn't.
             result = await session.exec_cmd(
@@ -57,9 +64,7 @@ async def main() -> None:
                 copy = Path(directory) / "greeting.txt"
                 await session.sync_remote_to_local("/tmp/greeting.txt", copy)
                 print(f"Copied: {copy.read_text(encoding='utf-8').strip()}")
-        finally:
-            await session.terminate()
-            print("\n--- Step 4: Removed the container ---")
+        print("\n--- Step 4: Removed the container ---")
     except DiavlosError as e:
         sys.exit(f"Error: {e}")
 

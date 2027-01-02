@@ -15,7 +15,7 @@ import asyncio
 import tempfile
 import time
 
-from diavlos import Diavlos, SessionFactory, SessionType
+from diavlos import Diavlos, SessionFactory, SessionType, terminating
 from diavlos.transport import LocalTransport
 
 
@@ -33,11 +33,9 @@ async def work(diavlos: Diavlos, index: int, workspace: str) -> str:
     session = await diavlos.create_session(
         SessionType.TMUX, session_name=f"diavlos-parallel-{index}", workspace=workspace
     )
-    try:
+    async with terminating(session):
         result = await session.exec_cmd(f"sleep 2; echo result of worker {index}", timeout=60)
         return result.check().stdout.strip()
-    finally:
-        await session.terminate()
 
 
 async def main() -> None:

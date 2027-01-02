@@ -17,7 +17,7 @@ import http.client
 import shlex
 import time
 
-from diavlos import Diavlos, ForwardSpec, SessionFactory, SessionType
+from diavlos import Diavlos, ForwardSpec, SessionFactory, SessionType, terminating
 from diavlos.transport import SSHTransport
 
 
@@ -88,7 +88,7 @@ async def main() -> None:
         workspace=args.workspace,
         forwards=[ForwardSpec(remote_port=args.remote_port)],
     )
-    try:
+    async with terminating(session):
         local_port = session.forwards[0].local_port
         print(f"Remote port {args.remote_port} is reachable on local port {local_port}")
 
@@ -106,9 +106,7 @@ async def main() -> None:
         )
         for index, size in enumerate(sizes, start=1):
             print(f"Connection {index}: {size} bytes")
-    finally:
-        await session.terminate()
-        print("\n--- Step 4: Terminated the session and its forward ---")
+    print("\n--- Step 4: Terminated the session and its forward ---")
 
 
 if __name__ == "__main__":

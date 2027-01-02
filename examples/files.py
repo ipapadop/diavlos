@@ -13,7 +13,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-from diavlos import BatchSyncError, Diavlos, DiavlosError, Session, SessionFactory, SessionType
+from diavlos import (
+    BatchSyncError,
+    Diavlos,
+    DiavlosError,
+    Session,
+    SessionFactory,
+    SessionType,
+    terminating,
+)
 from diavlos.transport import LocalTransport
 
 
@@ -87,11 +95,9 @@ async def main() -> None:
             session = await diavlos.create_session(
                 SessionType.TMUX, session_name="diavlos-files", workspace=workspace
             )
-            try:
+            async with terminating(session):
                 await copy_files(session, Path(caller), workspace)
-            finally:
-                await session.terminate()
-                print("\n--- Step 6: Terminated the session ---")
+            print("\n--- Step 6: Terminated the session ---")
         except DiavlosError as e:
             sys.exit(f"Error: {e}")
 

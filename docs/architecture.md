@@ -772,6 +772,7 @@ See [Command line](cli.md).
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
 | `job_files.py` | The files of a job, and the shell commands that write, probe, read, and cancel it. |
 | `lifecycle.py` | Crash-safe state transitions, the shared creation protocol, and aggregate cleanup. |
+| `terminating.py` | `terminating()`, which ends a session at the end of an `async with` block. |
 | `docker_session.py` | The Docker session, based on the Docker SDK. `SessionFactory` or the `__getattr__` of a package imports it on first use, so that importing Diavlos skips the SDK. |
 | `docker_data.py` | The schema of a Docker record, registered without importing the SDK. |
 | `tmux_session.py` | The tmux session. |
