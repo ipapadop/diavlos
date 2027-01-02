@@ -248,7 +248,7 @@ names from untrusted users. Before you give a session code that you do not contr
 
 ## License
 
-Copyright 2026 Yiannis Papadopoulos.
+Copyright Yiannis Papadopoulos.
 
 Diavlos is released under the Apache License, Version 2.0. See [`LICENSE`][license].
 
