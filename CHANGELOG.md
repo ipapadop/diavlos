@@ -58,6 +58,10 @@ All notable changes to this project are documented in this file. The format is b
   is `--late-mount-root`.
 - `diavlos-cli forward` and `reverse-forward` exit with 2 if a port or an address is not valid, as for
   other arguments. Before, they exited with 1.
+- `attach()` of a screen session attaches also if another terminal is attached, as it does in a tmux
+  session. Before, it failed. See [Opening an interactive shell](docs/sessions.md#opening-an-interactive-shell).
+- A screen session no longer inherits `COLORTERM`, so that programs do not send 24-bit colors, which
+  GNU Screen 4 does not support. See [screen](docs/sessions.md#screen).
 
 ### Removed
 
@@ -71,6 +75,9 @@ All notable changes to this project are documented in this file. The format is b
   ID of screen from the name of the first socket in the directory of the session. If a file such as
   `1.name` was there, the release ended the children of process 1 that belong to the user, and with
   them the whole login session. Diavlos now finds screen by its owner and its command line.
+- A screen session that a user renamed counted as vanished, and `reconcile()` then ended it. Diavlos
+  now finds it by the process ID of screen. If the new name is too long for screen, Diavlos keeps the
+  session too.
 - A tmux session that a user renamed counted as vanished, and `reconcile()` then ended the programs
   in it. Diavlos now finds a tmux session by its tag, whatever its name is.
   `terminate_unrecorded_session()` also no longer refuses a tmux session whose name Diavlos would not
@@ -78,9 +85,9 @@ All notable changes to this project are documented in this file. The format is b
 - A tmux session could not start in a directory whose name is not valid UTF-8 if the `timeout` of the
   session host comes from uutils coreutils, as on Ubuntu 26.04. `create_auto_session()` refused such a
   directory too.
-- `attach()` of a dtach session, `interactive_shell()` until now, showed an empty screen if a terminal of the same size had
-  been attached before. The program in the session now draws its screen on each attach. See
-  [dtach](docs/sessions.md#dtach).
+- `attach()` of a dtach session, `interactive_shell()` until now, showed an empty screen if a terminal
+  of the same size had been attached before. The program in the session now draws its screen on each
+  attach. See [dtach](docs/sessions.md#dtach).
 - A tmux session whose name is not valid UTF-8 kept running without a tag after its creation failed,
   because tmux changes such a name. Diavlos now refuses the name with `SessionNameError`.
 
