@@ -23,18 +23,18 @@ _BRACES = re.compile(r"\{\{|\}\}|\{([^{}]*)\}")
 def resolve_manifest(
     path: str | os.PathLike[str],
     base_path: str | os.PathLike[str] | None,
-    context: Mapping[str, str],
+    variables: Mapping[str, str],
 ) -> list[SyncMapping]:
     """Load a JSON manifest and return its resolved source-to-destination mappings.
 
     In `src` and `dest`, environment variables such as `$NAME` are expanded from the caller's
-    environment, then `{name}` placeholders are filled from `context`. Unset variables and
+    environment, then `{name}` placeholders are filled from `variables`. Unset variables and
     unknown placeholders stay as they are. `{{` and `}}` stand for literal braces.
 
     Args:
         path: The path to the JSON manifest file.
         base_path: The base directory for relative sources. Defaults to the manifest directory.
-        context: The values substituted into `{name}` placeholders.
+        variables: The values substituted into `{name}` placeholders.
 
     Returns:
         The resolved mappings.
@@ -70,8 +70,8 @@ def resolve_manifest(
             msg = f"Mapping at index {i} must have string 'src' and 'dest' values"
             raise ValueError(msg)
 
-        src = _substitute(os.path.expandvars(raw_src), context)
-        dest = _substitute(os.path.expandvars(raw_dest), context)
+        src = _substitute(os.path.expandvars(raw_src), variables)
+        dest = _substitute(os.path.expandvars(raw_dest), variables)
 
         if not src:
             # Joined to the base, it would name the whole base directory.
@@ -85,17 +85,17 @@ def resolve_manifest(
     return resolved
 
 
-def _substitute(value: str, context: Mapping[str, str]) -> str:
+def _substitute(value: str, variables: Mapping[str, str]) -> str:
     """Fill `{name}` placeholders, leaving unknown and malformed ones untouched.
 
     Args:
         value: The manifest value to substitute into.
-        context: The values substituted into `{name}` placeholders.
+        variables: The values substituted into `{name}` placeholders.
 
     Returns:
         The substituted value, with each doubled brace replaced by a single one.
     """
     # Group 1 is `None` only for a doubled brace.
     return _BRACES.sub(
-        lambda match: match[0][0] if match[1] is None else context.get(match[1], match[0]), value
+        lambda match: match[0][0] if match[1] is None else variables.get(match[1], match[0]), value
     )

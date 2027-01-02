@@ -81,7 +81,7 @@ class Session(ABC):
         session_root: The private directory on the session host that holds the working files.
     """
 
-    DEFAULT_SYNC_WORKERS: ClassVar[int] = 4
+    DEFAULT_PUSH_CONCURRENCY: ClassVar[int] = 4
     """Transfers a manifest sync runs at once when the caller names no limit."""
 
     DEFAULT_CAPTURE_LINES: ClassVar[int] = 200
@@ -135,7 +135,7 @@ class Session(ABC):
         self.host = host
         self.registry = registry
         # Kept, because `terminate()` also has to find the root when the record is gone.
-        record = registry.get_session(self.handle_id)
+        record = registry.get_record(self.handle_id)
         self.session_root = (
             session_root_path(self.handle_id)
             if record is None
@@ -217,29 +217,27 @@ class Session(ABC):
         msg = f"{cls.__name__} sets automatic but does not define automatic_options()"
         raise NotImplementedError(msg)
 
-    @abstractmethod
-    async def run_cmd(self, command: str) -> str:
-        """Run a command in the session.
+    async def send_command(self, command: str) -> str:  # noqa: ARG002
+        """Type a command into the session's shell, without waiting for it to finish.
 
-        Docker runs the command synchronously and returns its output. Backends
-        that only send it to a detached shell, such as tmux, screen, and dtach,
-        return a confirmation string instead.
+        Only a backend whose commands share one shell can do this. In a Docker session, use
+        `run()`, or `start_job()` for a command that runs on its own.
 
         Args:
-            command: The command string to execute.
+            command: The command string to send.
 
         Returns:
-            The standard output and standard error of the command, combined, or a confirmation
-            that it was sent.
+            A confirmation that the command was sent.
 
         Raises:
-            SessionExecutionError: If a backend that runs the command synchronously can't run it, or
-                if the command exits non-zero.
-            TransportError: If the command can't be sent to a detached shell.
+            SessionExecutionError: If the backend has no shared shell, or the session ended.
+            TransportError: If the command can't be sent.
         """
+        msg = f"A {type(self).__name__} has no shared shell to send a command to; use run()"
+        raise SessionExecutionError(msg)
 
     @abstractmethod
-    async def exec_cmd(
+    async def run(
         self,
         command: str,
         *,
@@ -250,7 +248,7 @@ class Session(ABC):
     ) -> CommandResult:
         """Run a command to completion and report how it ended.
 
-        Unlike `run_cmd()`, this method behaves the same on every backend. The command runs
+        Unlike `send_command()`, this method behaves the same on every backend. The command runs
         through a shell in the session, and its exit code and output are reported rather than
         interpreted. A non-zero exit isn't an error; call `CommandResult.check()` to treat
         it as one.
@@ -367,7 +365,7 @@ class Session(ABC):
     ) -> None:
         """Stop the command that keeps the session's shell busy, as Ctrl+C does.
 
-        Use it if `exec_cmd()` timed out and its command still runs, because the next command
+        Use it if `run()` timed out and its command still runs, because the next command
         waits for the shell. Running jobs go on. The call returns once the shell is free.
 
         Only a backend whose commands share one shell can do this. In a Docker session, commands
@@ -391,7 +389,7 @@ class Session(ABC):
         """Return what the session has written out, most recent last.
 
         The result is the session's own scrollback, not the output of any one command. To get
-        the output of one command, use `exec_cmd()`.
+        the output of one command, use `run()`.
 
         Args:
             lines: The maximum number of trailing lines to return. A tmux session returns the lines
@@ -408,12 +406,10 @@ class Session(ABC):
         """
 
     @abstractmethod
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         """Open an interactive shell in the session."""
 
-    async def sync_local_to_remote(
-        self, local_path: str | os.PathLike[str], remote_path: str
-    ) -> None:
+    async def push(self, local_path: str | os.PathLike[str], remote_path: str) -> None:
         """Copy a local file or directory to the session.
 
         Args:
@@ -425,9 +421,7 @@ class Session(ABC):
         """
         await self.transport.push(local_path, remote_path)
 
-    async def sync_remote_to_local(
-        self, remote_path: str, local_path: str | os.PathLike[str]
-    ) -> None:
+    async def pull(self, remote_path: str, local_path: str | os.PathLike[str]) -> None:
         """Copy a file or directory from the session to the local machine.
 
         Args:
@@ -463,7 +457,7 @@ class Session(ABC):
         """
         return self._forward_manager.items
 
-    async def reconcile_forwards(self) -> None:
+    async def restore_forwards(self) -> None:
         """Restart any forward of this session whose tunnel is gone or whose endpoint has moved.
 
         Raises:
@@ -489,7 +483,7 @@ class Session(ABC):
         """
         return self._reverse_forward_manager.items
 
-    async def reconcile_reverse_forwards(self) -> None:
+    async def restore_reverse_forwards(self) -> None:
         """Restart any reverse forward of this session whose tunnel is gone or has moved.
 
         Raises:
@@ -501,7 +495,7 @@ class Session(ABC):
         async with self._while_active():
             await self._reverse_forward_manager.reconcile(await self._reverse_forward_retarget())
 
-    async def reconcile_mounts(self) -> None:
+    async def restore_mounts(self) -> None:
         """Verify or restore every resolved mount owned by this session.
 
         Raises:
@@ -556,25 +550,25 @@ class Session(ABC):
             resolved = manager.resolve(specs, published=published)
             return await manager.start(await self._bind_late_forwards(resolved))
 
-    async def remove_forward(self, local_port: int) -> None:
+    async def remove_forward(self, caller_port: int) -> None:
         """Close one port forward while the session runs.
 
         Args:
-            local_port: The local port the forward is offered on.
+            caller_port: The local port the forward is offered on.
 
         Raises:
-            ForwardConfigurationError: If no forward is offered on `local_port`, or the backend
+            ForwardConfigurationError: If no forward is offered on `caller_port`, or the backend
                 can't take it back while it runs.
             ForwardCleanupError: If the forward couldn't be closed; it stays owned.
             SessionStateError: If the session isn't active.
         """
         async with self._resources_lock:
             self._require_active()
-            forward = next((f for f in self.forwards if f.local_port == local_port), None)
+            forward = next((f for f in self.forwards if f.caller_port == caller_port), None)
             if forward is not None:
                 self._require_removable_forward(forward)
             # Raises for a port this session doesn't forward.
-            await self._forward_manager.remove(local_port)
+            await self._forward_manager.remove(caller_port)
 
     async def add_reverse_forwards(
         self, specs: Sequence[ReverseForwardSpec]
@@ -604,20 +598,20 @@ class Session(ABC):
                 await self._bind_late_reverse_forwards(manager.resolve(specs))
             )
 
-    async def remove_reverse_forward(self, local_port: int) -> None:
+    async def remove_reverse_forward(self, caller_port: int) -> None:
         """Close one reverse port forward while the session runs.
 
         Args:
-            local_port: The port of the caller's machine the reverse forward reaches.
+            caller_port: The port of the caller's machine the reverse forward reaches.
 
         Raises:
-            ForwardConfigurationError: If no reverse forward reaches `local_port`.
+            ForwardConfigurationError: If no reverse forward reaches `caller_port`.
             ForwardCleanupError: If the reverse forward couldn't be closed; it stays owned.
             SessionStateError: If the session isn't active.
         """
         async with self._resources_lock:
             self._require_active()
-            await self._reverse_forward_manager.remove(local_port)
+            await self._reverse_forward_manager.remove(caller_port)
 
     async def add_mounts(
         self, specs: Sequence[MountSpec], mount_config: SSHFSConfig | None = None
@@ -708,7 +702,7 @@ class Session(ABC):
         """
         logger.debug("Terminating session %r", self.handle_id)
         async with self._resources_lock:
-            record = self.registry.get_session(self.handle_id)
+            record = self.registry.get_record(self.handle_id)
             data = self._locating_data() if record is None else record["data"]
 
             release_runtime = partial(
@@ -763,7 +757,7 @@ class Session(ABC):
             cls._record_process_sessions(registry, handle_id, None)
             await release_runtime()
             return
-        record = registry.get_session(handle_id)
+        record = registry.get_record(handle_id)
         raw = (data if record is None else record["data"]).get(PROCESS_SESSIONS_FIELD)
         recorded = ProcessSessions() if raw is None else ProcessSessions.from_record(raw)
         if raw is None:
@@ -818,7 +812,7 @@ class Session(ABC):
             handle_id: The handle of the session.
             sessions: The processes, or `None` if they are to be left running.
         """
-        record = registry.get_session(handle_id)
+        record = registry.get_record(handle_id)
         value = None if sessions is None else sessions.to_dict()
         if record is not None and record["data"].get(PROCESS_SESSIONS_FIELD) != value:
             registry.update_session_data(handle_id, {PROCESS_SESSIONS_FIELD: value})
@@ -902,7 +896,7 @@ class Session(ABC):
         """
         async with registry.resource_lock(handle_id):
             # Another task may have changed or released the session since the caller read it.
-            record = registry.get_session(handle_id) or record
+            record = registry.get_record(handle_id) or record
             data = record["data"]
             lifecycle = SessionLifecycle(
                 registry,
@@ -938,43 +932,43 @@ class Session(ABC):
                 processes_to_kill() if kill_children else None,
             )
 
-    async def sync_from_manifest(
+    async def push_manifest(
         self,
         manifest_path: str | os.PathLike[str],
         base_path: str | os.PathLike[str] | None = None,
         *,
-        max_workers: int | None = None,
+        max_concurrency: int | None = None,
     ) -> None:
         """Copy the files a JSON manifest lists to the session.
 
         Transfers run concurrently, since each one is an independent copy that spends its
         time waiting on the network. Manifest order therefore doesn't decide which
         transfer lands last: entries that overwrite one another, such as a file copied
-        over a directory copied earlier, need `max_workers=1` to resolve predictably.
+        over a directory copied earlier, need `max_concurrency=1` to resolve predictably.
         Failures are reported in manifest order.
 
-        A subclass that overrides `sync_local_to_remote` must make it safe to run several
+        A subclass that overrides `push` must make it safe to run several
         calls at once.
 
         Args:
             manifest_path: The path to the JSON manifest file.
             base_path: The base directory for relative source paths. Defaults to the directory of
                 the manifest.
-            max_workers: The maximum number of transfers to run at once. Defaults to
-                `DEFAULT_SYNC_WORKERS`; pass 1 to transfer serially, in manifest order.
+            max_concurrency: The maximum number of transfers to run at once. Defaults to
+                `DEFAULT_PUSH_CONCURRENCY`; pass 1 to transfer serially, in manifest order.
 
         Raises:
-            ValueError: If `max_workers` isn't positive, or the manifest can't be read or is
+            ValueError: If `max_concurrency` isn't positive, or the manifest can't be read or is
                 malformed.
             BatchSyncError: If one or more transfers fail.
         """
-        if max_workers is not None and max_workers < 1:
-            msg = "max_workers must be a positive integer"
+        if max_concurrency is not None and max_concurrency < 1:
+            msg = "max_concurrency must be a positive integer"
             raise ValueError(msg)
 
-        context = await self.get_context()
+        variables = await self.manifest_variables()
         resolved_mappings = await call_in_thread(
-            partial(resolve_manifest, manifest_path, base_path, context)
+            partial(resolve_manifest, manifest_path, base_path, variables)
         )
         if not resolved_mappings:
             return
@@ -982,12 +976,12 @@ class Session(ABC):
         logger.debug(
             "Session %r: copying %d manifest entries", self.handle_id, len(resolved_mappings)
         )
-        workers = max_workers or self.DEFAULT_SYNC_WORKERS
+        workers = max_concurrency or self.DEFAULT_PUSH_CONCURRENCY
 
         async def transfer(mapping: SyncMapping) -> SyncFailure | None:
             """Copy one entry, returning its failure rather than raising it."""
             try:
-                await self.sync_local_to_remote(mapping.src, mapping.dest)
+                await self.push(mapping.src, mapping.dest)
             except Exception as e:
                 return SyncFailure(mapping, e)
             return None
@@ -999,7 +993,7 @@ class Session(ABC):
             msg = f"{len(errors)} transfers failed during batch sync"
             raise BatchSyncError(msg, errors)
 
-    async def get_context(self) -> dict[str, str]:
+    async def manifest_variables(self) -> dict[str, str]:
         """Return the session-specific variables substituted into manifest paths.
 
         If the session has no home directory, a warning is logged and `home` is `/root`.
@@ -1011,7 +1005,7 @@ class Session(ABC):
             DiavlosError: If the home directory can't be looked up, for example because the
                 connection was lost, or if its path can't be decoded.
         """
-        context = self._context_vars()
+        variables = self._manifest_variables()
 
         if self._remote_home is None:
             # A failed lookup raises: a guess would send the caller's files somewhere else.
@@ -1026,9 +1020,9 @@ class Session(ABC):
                 )
             self._remote_home = home or "/root"
 
-        context["home"] = self._remote_home
+        variables["home"] = self._remote_home
 
-        return context
+        return variables
 
     @staticmethod
     def _capture_lines(lines: int) -> int:
@@ -1048,7 +1042,7 @@ class Session(ABC):
             raise ValueError(msg)
         return lines
 
-    def _context_vars(self) -> dict[str, str]:
+    def _manifest_variables(self) -> dict[str, str]:
         """Return the session-specific variables this backend substitutes into paths.
 
         Returns:
@@ -1209,8 +1203,8 @@ class Session(ABC):
         reconciliation may read them. A forward that can't be restored is only logged: commands
         don't need it, and only a rebuilt session can remove it.
         """
-        await self.reconcile_mounts()
-        for reconcile in (self.reconcile_forwards, self.reconcile_reverse_forwards):
+        await self.restore_mounts()
+        for reconcile in (self.restore_forwards, self.restore_reverse_forwards):
             try:
                 await reconcile()
             except ForwardSetupError as exc:
@@ -1228,7 +1222,7 @@ class Session(ABC):
         Raises:
             SessionStateError: If the record is gone or not active.
         """
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         if record is None or record["state"] != SessionRecordState.ACTIVE:
             msg = f"Session {self.handle_id!r} is not active"
             raise SessionStateError(msg)

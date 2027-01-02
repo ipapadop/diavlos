@@ -39,7 +39,7 @@ async def run_jobs(session: Session) -> None:
     print(f"Started {counter.id} and {sleeper.id}")
 
     print("\n--- Step 3: Using the session while the jobs run ---")
-    result = await session.exec_cmd("echo the shell is free", timeout=30)
+    result = await session.run("echo the shell is free", timeout=30)
     print(result.stdout.strip())
 
     print("\n--- Step 4: Streaming the output of the first job ---")
@@ -74,7 +74,7 @@ async def main() -> None:
         try:
             print("--- Step 1: Creating a local tmux session ---")
             session = await diavlos.create_session(
-                SessionType.TMUX, session_name="diavlos-jobs", workspace=workspace
+                SessionType.TMUX, name="diavlos-jobs", workspace=workspace
             )
             # The end of the block also ends each job that still runs, and deletes all output.
             async with terminating(session):

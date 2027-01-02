@@ -2,7 +2,7 @@
 
 # Custom backends
 
-This page explains how to write a backend and register it with `register_session`. A backend is a
+This page explains how to write a backend and register it with `register_session_type`. A backend is a
 session type, such as tmux or Docker. After registration, Diavlos creates, rebuilds, probes, and
 releases the sessions of your backend in the same way as the built-in types. The registry stores
 their records.
@@ -135,13 +135,13 @@ Set `registry_schema` and `runtime_class`, then implement these methods. All of 
 | `create(transport, registry, *, host=None, ...)` | Build the runtime, call `diavlos.session.create_session(runtime)`, and return the session for the handle that it returns. `Diavlos.create_session()` always passes `host`. |
 | `from_registry_data(data, transport, registry)` | Build the session from its record, then call `session._reconcile_resources()`, which restores the mounts and forwards. |
 | `runtime_data()` | Return the fields that locate the runtime when the record is gone. |
-| `run_cmd(command)` | Send a command and do not wait for it. |
-| `exec_cmd(command, ...)` | Run a command and return its exit code and output. If you take `max_output_bytes`, return the end of a longer output, and set the sizes and `truncated` of the `CommandResult`. Diavlos itself never passes it. |
+| `send_command(command)` | Optional. Type a command into the shared shell of the session and do not wait for it. The default raises `SessionExecutionError`. |
+| `run(command, ...)` | Run a command and return its exit code and output. If you take `max_output_bytes`, return the end of a longer output, and set the sizes and `truncated` of the `CommandResult`. Diavlos itself never passes it. |
 | `capture_output(lines=...)` | Return the recent output of the session. |
-| `interactive_shell()` | Attach the terminal of the caller to the session. |
+| `attach()` | Attach the terminal of the caller to the session. |
 
 If the backend can only send a line of text to a shell, extend `SpooledSession`. You then implement
-the coroutine `_send_line(line)`, and `SpooledSession` supplies `exec_cmd()`. This `exec_cmd()`
+the coroutine `_send_line(line)`, and `SpooledSession` supplies `run()`. This `run()`
 collects the exit code and the output through files in the session root. The command runs in the
 shell of the session, so a command such as `exit 3` ends the session. `SpooledSession` also supplies
 [durable jobs](sessions.md#durable-jobs).
@@ -151,9 +151,9 @@ shell of the session, so a command such as `exit 3` ends the session. `SpooledSe
 of that job.
 
 If you write a transport that limits the time of each command, return that limit from
-`call_time_limit()`. `exec_cmd()` then waits on the host for less than that time.
+`call_time_limit()`. `run()` then waits on the host for less than that time.
 
-If a call fails with a `TransportError` without an `exit_code`, `exec_cmd()` reads the result again for up
+If a call fails with a `TransportError` without an `exit_code`, `run()` reads the result again for up
 to a minute. If the transport can tell that another attempt would fail too, override `may_recover()`.
 
 A backend that extends `Session` directly has no jobs, and `start_job()` raises
@@ -164,7 +164,7 @@ files outlive the runtime, also override `record_job_host()`, so that `get_ended
 them. `SpooledSession` does both.
 
 If the backend cannot support a method, raise `SessionExecutionError` with a message that says so.
-The example does this for `capture_output()` and `interactive_shell()`.
+The example does this for `capture_output()` and `attach()`.
 
 `interrupt()` raises `SessionExecutionError` by default. If a `SpooledSession` can interrupt the
 foreground command of its shell, override the coroutine `_send_interrupt()`. The shell must survive
@@ -180,11 +180,11 @@ This excerpt uses `FifoShellData` from step 1 and the `FifoShellRuntime` class o
 example contains the methods that the excerpt omits.
 
 ```python
-from diavlos import register_session
+from diavlos import register_session_type
 from diavlos.session import SpooledSession
 
 
-@register_session("fifo-shell")
+@register_session_type("fifo-shell")
 class FifoShellSession(SpooledSession):
     registry_schema = FifoShellData
     runtime_class = FifoShellRuntime
@@ -222,7 +222,7 @@ In the session class, define these members:
 | Member | Contract |
 |---|---|
 | `automatic` | Set it to `True`. A class takes part only if it sets the variable itself. A registered subclass of `TmuxSession`, for example, does not inherit it. |
-| `automatic_options(request)` | Return the arguments of `create()` for an `AutomaticRequest`, without `host`. The session must start in `request.workspace`. If the type cannot take something that the request holds, such as a mount, raise `ValueError` with the reason. Diavlos then passes over the type. `request.session_name` is the name that the caller chose, or `None`. Ignore it if your sessions have no name, and raise `SessionNameError` if it is not valid. This class method must not reach the host. |
+| `automatic_options(request)` | Return the arguments of `create()` for an `AutomaticRequest`, without `host`. The session must start in `request.workspace`. If the type cannot take something that the request holds, such as a mount, raise `ValueError` with the reason. Diavlos then passes over the type. `request.name` is the name that the caller chose, or `None`. Ignore it if your sessions have no name, and raise `SessionNameError` if it is not valid. This class method must not reach the host. |
 
 In the runtime class, define what the type can do and how to check its tool:
 
@@ -259,7 +259,7 @@ from typing import Any
 
 from custom_backend import FifoShellRuntime, FifoShellSession
 
-from diavlos import AutomaticRequest, Feature, ToolStatus, register_session
+from diavlos import AutomaticRequest, Feature, ToolStatus, register_session_type
 
 
 class WorkspaceShellRuntime(FifoShellRuntime):
@@ -276,7 +276,7 @@ class WorkspaceShellRuntime(FifoShellRuntime):
         return ToolStatus(cls.session_type, None, cls.features, reason)
 
 
-@register_session("workspace-shell")
+@register_session_type("workspace-shell")
 class WorkspaceShellSession(FifoShellSession):
     runtime_class = WorkspaceShellRuntime
     automatic = True
@@ -317,19 +317,19 @@ a daemon was lost, set `self.may_still_start = True` before you raise the error.
 released, the record is kept, and the error has a `cleanup_error`.
 
 If the process stops between two steps, the record shows how far the creation went.
-`Diavlos.cleanup_session()` then releases the remainder. See [Interrupted
+`Diavlos.release_incomplete_session()` then releases the remainder. See [Interrupted
 sessions](registry.md#interrupted-sessions).
 
 ### Session operations
 
 The session base class supplies the rest:
 
-- `terminate()`, `Diavlos.terminate_session()`, and `Diavlos.cleanup_session()` release the runtime,
-  the forwards, the mounts, and then the session root.
+- `terminate()`, `Diavlos.terminate_session()`, and `Diavlos.release_incomplete_session()` release
+  the runtime, the forwards, the mounts, and then the session root.
 - `Diavlos.session_status()` and `Diavlos.reconcile()` call `probe()` through the record.
 - Callers can add and remove mounts, forwards, and reverse forwards while the session runs.
 - File copies go through the transport. If the backend has a file system of its own, as Docker does,
-  override `sync_local_to_remote()` and `sync_remote_to_local()`.
+  override `push()` and `pull()`.
 
 ### The session lock
 
@@ -378,7 +378,7 @@ concurrency](architecture.md#locking-and-concurrency).
 
 | Name | Import from |
 |---|---|
-| `register_session`, `Session`, `SessionFactory`, `SessionRegistry`, `ResourceState`, `RuntimeStatus`, `ResolvedMount`, `MountSpec`, `SSHFSConfig`, `Transport`, `AutomaticRequest`, `Feature`, `ToolStatus`, the exceptions | `diavlos` |
+| `register_session_type`, `Session`, `SessionFactory`, `SessionRegistry`, `ResourceState`, `RuntimeStatus`, `ResolvedMount`, `MountSpec`, `SSHFSConfig`, `Transport`, `AutomaticRequest`, `Feature`, `ToolStatus`, the exceptions | `diavlos` |
 | `SpooledSession`, `create_session` | `diavlos.session` |
 | `Runtime` | `diavlos.runtime` |
 | `SessionResourceData`, `OwnedResource` | `diavlos.registry` |

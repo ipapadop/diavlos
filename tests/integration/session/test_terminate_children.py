@@ -85,7 +85,7 @@ async def _start(
 ) -> tuple[Session, _Child]:
     host = transport.host if isinstance(transport, SSHTransport) else None
     named = kind in {SessionType.TMUX, SessionType.SCREEN}
-    name = {"session_name": f"diavlos-{uuid.uuid4().hex[:8]}"} if named else {}
+    name = {"name": f"diavlos-{uuid.uuid4().hex[:8]}"} if named else {}
     session = await SessionFactory().create(
         kind, transport, registry, host=host, workspace="/tmp", **name
     )
@@ -97,7 +97,7 @@ async def _start(
             await session.terminate()
 
     support.add_finalizer(request, cleanup)
-    await session.run_cmd(line.format(child.command))
+    await session.send_command(line.format(child.command))
     started = child.started if exact else child.runs
     await waiting.wait_until(started, description="the child process to start")
     return session, child
@@ -133,7 +133,7 @@ async def test_terminate_ignoring_hangup(
     await session.terminate()
 
     assert not await child.runs()
-    assert isolated_registry.get_session(session.handle_id) is None
+    assert isolated_registry.get_record(session.handle_id) is None
 
 
 class _LostConnection:
@@ -176,7 +176,7 @@ async def test_retry_kills_leftovers(
     )
 
     assert not await child.runs()
-    assert isolated_registry.get_session(session.handle_id) is None
+    assert isolated_registry.get_record(session.handle_id) is None
 
 
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
@@ -278,7 +278,7 @@ async def test_busy_mount_is_released(
     async def start() -> tuple[Session, _Child]:
         session = await diavlos.create_session(
             SessionType.TMUX,
-            session_name=f"diavlos-{uuid.uuid4().hex}",
+            name=f"diavlos-{uuid.uuid4().hex}",
             workspace="/tmp",
             mounts=[MountSpec(sshfs_environment.source_path, target)],
             mount_config=sshfs_environment.config,
@@ -288,10 +288,10 @@ async def test_busy_mount_is_released(
         async def cleanup() -> None:
             await child.kill()
             with contextlib.suppress(Exception):
-                await diavlos.cleanup_session(session.handle_id)
+                await diavlos.release_incomplete_session(session.handle_id)
 
         support.add_finalizer(request, cleanup)
-        await session.run_cmd(f"cd {shlex.quote(target)}; {NOHUP.format(child.command)}")
+        await session.send_command(f"cd {shlex.quote(target)}; {NOHUP.format(child.command)}")
         await waiting.wait_until(child.started, description="the child process to start")
         return session, child
 
@@ -300,7 +300,7 @@ async def test_busy_mount_is_released(
         await session.terminate(kill_children=False)
     assert await child.runs()
     await child.kill()
-    await diavlos.cleanup_session(session.handle_id)
+    await diavlos.release_incomplete_session(session.handle_id)
 
     session, child = await start()
     await session.terminate()
@@ -311,10 +311,10 @@ async def test_busy_mount_is_released(
 
 async def _end_shell(diavlos: Diavlos, session: Session) -> None:
     """Kill the shell of a session, as a crash does."""
-    await session.run_cmd('kill -9 "$$"')
+    await session.send_command('kill -9 "$$"')
 
     async def vanished() -> bool:
-        return await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+        return await diavlos.session_status(session.handle_id) is SessionStatus.ENDED
 
     await waiting.wait_until(vanished, description="the end of the session")
 
@@ -346,7 +346,7 @@ async def test_job_of_an_ended_session(
         await diavlos.terminate_session(session.handle_id, kill_children=release == "terminate")
 
     assert await child.runs() == (release == "keep")
-    assert isolated_registry.get_session(session.handle_id) is None
+    assert isolated_registry.get_record(session.handle_id) is None
 
 
 @pytest.mark.parametrize(
@@ -386,15 +386,15 @@ async def test_job_of_an_ended_window(
         request, SessionType.TMUX, local_tmux_transport, isolated_registry, NOHUP
     )
     # As if the host hid the environment, so that only the files of the job lead to the terminal.
-    record = isolated_registry.get_session(session.handle_id)
+    record = isolated_registry.get_record(session.handle_id)
     assert record is not None
     terminal = record["data"]["terminal"] | {"seen_at": 1, "mark": "TMUX=*,0,0"}
     isolated_registry.update_session_data(session.handle_id, {"terminal": terminal})
     job = await session.start_job("exec sleep 600")
     await waiting.wait_for_status(job, JobStatus.RUNNING)
-    target = shlex.quote(f"={session.runtime_data()['session_name']}:")
+    target = shlex.quote(f"={session.runtime_data()['name']}:")
     await local_tmux_transport.run(f"tmux new-window -d -t {target}")
-    await session.run_cmd('kill -9 "$$"')
+    await session.send_command('kill -9 "$$"')
 
     async def ended() -> bool:
         panes = await local_tmux_transport.run(f"tmux list-panes -s -t {target}")

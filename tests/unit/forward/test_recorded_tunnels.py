@@ -52,10 +52,10 @@ class RecordingRunner(LocalTransport):
         return ""
 
 
-def _forward_record(control_path: str, local_port: int = 9001) -> dict[str, object]:
+def _forward_record(control_path: str, caller_port: int = 9001) -> dict[str, object]:
     return {
-        "spec": {"remote_port": 80, "local_port": local_port, "target_host": "127.0.0.1"},
-        "local_port": local_port,
+        "spec": {"session_port": 80, "caller_port": caller_port, "target_host": "127.0.0.1"},
+        "caller_port": caller_port,
         "control_path": control_path,
         "state": "owned",
         "connect_host": None,
@@ -64,14 +64,14 @@ def _forward_record(control_path: str, local_port: int = 9001) -> dict[str, obje
 
 
 def _reverse_record(
-    control_path: str, remote_host: str = "127.0.0.1", state: str = "owned"
+    control_path: str, session_host: str = "127.0.0.1", state: str = "owned"
 ) -> dict[str, object]:
     return {
-        "spec": {"local_port": 1883, "remote_port": None, "local_host": "127.0.0.1"},
-        "remote_port": 40621,
+        "spec": {"caller_port": 1883, "session_port": None, "target_host": "127.0.0.1"},
+        "session_port": 40621,
         "control_path": control_path,
         "state": state,
-        "remote_host": remote_host,
+        "session_host": session_host,
     }
 
 
@@ -195,7 +195,7 @@ async def test_stale_socket_is_removed(tmp_path: Path) -> None:
     await _forward_manager(registry, RecordingRunner(alive=False)).release_all()
 
     assert not stale.exists()
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "released"
 
 
 async def test_missing_socket_is_accepted(tmp_path: Path) -> None:
@@ -206,7 +206,7 @@ async def test_missing_socket_is_accepted(tmp_path: Path) -> None:
 
     await _forward_manager(registry, RecordingRunner(alive=False)).release_all()
 
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "released"
 
 
 async def test_restore_makes_control_directory(tmp_path: Path) -> None:
@@ -257,7 +257,7 @@ async def test_control_directory_of_another_user(
 
     directory.chmod(0o700)
     assert (directory / "fwd-h-9001").read_text() == "keep me"
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "released"
     assert runner.commands == []
 
 
@@ -271,8 +271,8 @@ async def test_resolved_forwards_round_trip(
     forwards = _forward_manager(registry, runner)
     reverse = _reverse_manager(registry, runner)
 
-    await forwards.start(forwards.resolve([ForwardSpec(remote_port=80, local_port=9001)]))
-    await reverse.start(reverse.resolve([ReverseForwardSpec(local_port=1883)]))
+    await forwards.start(forwards.resolve([ForwardSpec(session_port=80, caller_port=9001)]))
+    await reverse.start(reverse.resolve([ReverseForwardSpec(caller_port=1883)]))
 
     assert [forward.state for forward in forwards.items] == [ResourceState.OWNED]
     assert [forward.state for forward in reverse.items] == [ResourceState.OWNED]
@@ -289,7 +289,7 @@ async def test_other_runtime_directory(tmp_path: Path, monkeypatch: pytest.Monke
     registry = tmux_registry()
     runner = RecordingRunner(alive=True)
     manager = _forward_manager(registry, runner)
-    await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9001)]))
+    await manager.start(manager.resolve([ForwardSpec(session_port=80, caller_port=9001)]))
 
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "elsewhere"))
     await _forward_manager(registry, runner).release_all()
@@ -301,51 +301,54 @@ async def test_other_runtime_directory(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize(
-    "remote_host",
+    "session_host",
     ["*", "0.0.0.0", "::", "[::]", "localhost", "224.0.0.1"],  # refused, not bound
 )
-async def test_wildcard_is_not_reopened(tmp_path: Path, remote_host: str) -> None:
+async def test_wildcard_is_not_reopened(tmp_path: Path, session_host: str) -> None:
     """A reverse forward recorded on a wildcard is never reopened."""
     control_path = str(_control_directory(tmp_path) / "rfwd-h-1883")
     registry = tmux_registry()
     registry.update_session_data(
         "h",
-        {"reverse_forwards": [_reverse_record(control_path, remote_host, state="acquiring")]},
+        {"reverse_forwards": [_reverse_record(control_path, session_host, state="acquiring")]},
     )
     runner = RecordingRunner(alive=False)
 
-    with pytest.raises(ForwardConfigurationError, match="remote_host"):
+    with pytest.raises(ForwardConfigurationError, match="session_host"):
         await _reverse_manager(registry, runner).reconcile()
 
     assert runner.commands == []
 
 
-@pytest.mark.parametrize("remote_host", ["*", "0.0.0.0", "::"])  # refused
-def test_wildcard_tunnel_is_refused(remote_host: str) -> None:
+@pytest.mark.parametrize("session_host", ["*", "0.0.0.0", "::"])  # refused
+def test_wildcard_tunnel_is_refused(session_host: str) -> None:
     """A tunnelled reverse forward cannot be built on a wildcard."""
-    with pytest.raises(ForwardConfigurationError, match="remote_host"):
+    with pytest.raises(ForwardConfigurationError, match="session_host"):
         ResolvedReverseForward(
-            ReverseForwardSpec(local_port=1883), 40621, "/run/rfwd-h-1883", remote_host=remote_host
+            ReverseForwardSpec(caller_port=1883),
+            40621,
+            "/run/rfwd-h-1883",
+            session_host=session_host,
         )
 
 
-@pytest.mark.parametrize("remote_host", ["127.0.0.1", "::1", "172.17.0.1", "fd00::1"])
-def test_recorded_addresses_load(tmp_path: Path, remote_host: str) -> None:
+@pytest.mark.parametrize("session_host", ["127.0.0.1", "::1", "172.17.0.1", "fd00::1"])
+def test_recorded_addresses_load(tmp_path: Path, session_host: str) -> None:
     """The addresses Diavlos records for a reverse forward load."""
     control_path = str(_control_directory(tmp_path) / "rfwd-h-1883")
     registry = tmux_registry()
     registry.update_session_data(
-        "h", {"reverse_forwards": [_reverse_record(control_path, remote_host)]}
+        "h", {"reverse_forwards": [_reverse_record(control_path, session_host)]}
     )
 
     [forward] = _reverse_manager(registry, RecordingRunner(alive=True)).items
 
-    assert forward.remote_host == remote_host
+    assert forward.session_host == session_host
 
 
 def test_local_keeps_caller_address() -> None:
     """A local session owns no tunnel, so its address is the caller's and is never bound."""
-    spec = ReverseForwardSpec(local_port=1883, local_host="0.0.0.0")  # never bound
+    spec = ReverseForwardSpec(caller_port=1883, target_host="0.0.0.0")  # never bound
     forward = ResolvedReverseForward(spec, 1883)
 
     assert ResolvedReverseForward.from_dict(forward.to_dict()) == forward
@@ -353,7 +356,7 @@ def test_local_keeps_caller_address() -> None:
 
 def test_untunnelled_forwards_still_load() -> None:
     registry = tmux_registry()
-    forward = ResolvedForward(ForwardSpec(remote_port=80), 8080, "", ResourceState.OWNED)
+    forward = ResolvedForward(ForwardSpec(session_port=80), 8080, "", ResourceState.OWNED)
     registry.update_session_data("h", {"forwards": [forward.to_dict()]})
 
     assert ForwardManager(None, registry, "h", RecordingRunner(alive=True)).items == [forward]
@@ -372,7 +375,7 @@ async def test_control_directory_is_accepted(
     registry = tmux_registry()
     manager = _forward_manager(registry, RecordingRunner(alive=True))
 
-    await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9001)]))
+    await manager.start(manager.resolve([ForwardSpec(session_port=80, caller_port=9001)]))
 
     assert [forward.state for forward in manager.items] == [ResourceState.OWNED]
 
@@ -384,5 +387,5 @@ async def test_unusable_gateway_is_setup_error() -> None:
     client = MagicMock()
     client.containers.get.return_value = MagicMock(attrs=attrs)
 
-    with pytest.raises(ForwardSetupError, match="remote_host"):
+    with pytest.raises(ForwardSetupError, match="session_host"):
         await ContainerNetwork(client, "c", "user@host", MagicMock()).gateway()

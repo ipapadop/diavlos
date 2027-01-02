@@ -48,7 +48,7 @@ async def main() -> None:
     """Start the service, connect to it from a session, and release both."""
     parser = argparse.ArgumentParser(description="Reach a port of this machine from a session.")
     parser.add_argument("host", help="SSH host string (e.g., user@host)")
-    parser.add_argument("session_name", help="Name of the tmux session")
+    parser.add_argument("name", help="Name of the tmux session")
     parser.add_argument("workspace", help="Remote workspace directory")
     args = parser.parse_args()
 
@@ -56,24 +56,25 @@ async def main() -> None:
 
     # Port 0 lets the system choose a free port.
     async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
-        local_port = server.sockets[0].getsockname()[1]
+        caller_port = server.sockets[0].getsockname()[1]
         try:
             print(f"--- Step 1: Creating a tmux session on {args.host} with a reverse forward ---")
             session = await diavlos.create_session(
                 SessionType.TMUX,
-                session_name=args.session_name,
+                name=args.name,
                 workspace=args.workspace,
-                reverse_forwards=[ReverseForwardSpec(local_port=local_port)],
+                reverse_forwards=[ReverseForwardSpec(caller_port=caller_port)],
             )
             async with terminating(session):
-                # The spec names no remote_port, so the session host chose a free one.
+                # The spec names no session_port, so the session host chose a free one.
                 service = session.reverse_forwards[0]
-                address = f"{service.remote_host}:{service.remote_port}"
-                print(f"The session reaches port {local_port} of the caller at {address}")
+                address = f"{service.session_host}:{service.session_port}"
+                print(f"The session reaches port {caller_port} of the caller at {address}")
 
                 print("\n--- Step 2: Connecting from the session ---")
-                result = await session.exec_cmd(
-                    f"python3 -c {shlex.quote(CLIENT)} {service.remote_host} {service.remote_port}",
+                result = await session.run(
+                    f"python3 -c {shlex.quote(CLIENT)} "
+                    f"{service.session_host} {service.session_port}",
                     timeout=30,
                 )
                 print(f"The session received: {result.check().stdout.strip()}")

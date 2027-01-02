@@ -62,7 +62,7 @@ def _cleanup(
     """Release anything a failing test left behind."""
 
     async def finalize() -> None:
-        for handle_id in diavlos.list_sessions(include_incomplete=True):
+        for handle_id in diavlos.list_handles(include_incomplete=True):
             with contextlib.suppress(Exception):
                 await diavlos.terminate_session(handle_id)
         with contextlib.suppress(Exception):
@@ -103,7 +103,7 @@ async def test_mount_released_before_root(
     """The root is made at creation, holds a mount and the spool, and goes at termination."""
     token = uuid.uuid4().hex
     session = await diavlos.create_session(
-        SessionType.TMUX, session_name=f"diavlos-{token}", workspace="/tmp"
+        SessionType.TMUX, name=f"diavlos-{token}", workspace="/tmp"
     )
     root = str(session_root_path(session.handle_id))
     target = f"{root}/mnt"
@@ -115,7 +115,7 @@ async def test_mount_released_before_root(
     await session.add_mounts(
         [MountSpec(sshfs_environment.source_path, target)], sshfs_environment.config
     )
-    assert (await session.exec_cmd(f"cat -- {shlex.quote(f'{target}/{name}')}")).stdout == contents
+    assert (await session.run(f"cat -- {shlex.quote(f'{target}/{name}')}")).stdout == contents
     await session.terminate()
 
     assert not await support.mount_is_present(sshfs_environment.transport, target)
@@ -123,7 +123,7 @@ async def test_mount_released_before_root(
         await sshfs_environment.transport.run(f"test -e {shlex.quote(root)}; printf %s $?") == "1"
     )
     assert (Path(sshfs_environment.source_path) / name).read_text() == contents
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_leftover_mount_keeps_root(
@@ -136,7 +136,7 @@ async def test_leftover_mount_keeps_root(
     """A mount the session cannot release blocks the root's removal; nothing recurses into it."""
     token = uuid.uuid4().hex
     session = await diavlos.create_session(
-        SessionType.TMUX, session_name=f"diavlos-{token}", workspace="/tmp"
+        SessionType.TMUX, name=f"diavlos-{token}", workspace="/tmp"
     )
     root = str(session_root_path(session.handle_id))
     target = f"{root}/mnt"
@@ -168,12 +168,12 @@ async def test_leftover_mount_keeps_root(
 
     await support.unmount(sshfs_environment.transport, sshfs_environment.config, target)
     await sshfs_environment.transport.run(f"rmdir -- {shlex.quote(target)}")
-    await diavlos.cleanup_session(session.handle_id)
+    await diavlos.release_incomplete_session(session.handle_id)
 
     assert (
         await sshfs_environment.transport.run(f"test -e {shlex.quote(root)}; printf %s $?") == "1"
     )
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_failed_mount_leaves_nothing(
@@ -192,7 +192,7 @@ async def test_failed_mount_leaves_nothing(
     with pytest.raises(SessionSetupError):
         await diavlos.create_session(
             SessionType.TMUX,
-            session_name=f"diavlos-{token}",
+            name=f"diavlos-{token}",
             workspace="/tmp",
             mounts=[MountSpec(f"{sshfs_environment.source_path}/{token}", target)],
             mount_config=sshfs_environment.config,
@@ -200,7 +200,7 @@ async def test_failed_mount_leaves_nothing(
 
     assert not Path(target).exists()
     assert target not in await sshfs_environment.transport.run("ps -axww -o command=")
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_existing_target_is_kept(
@@ -223,14 +223,14 @@ async def test_existing_target_is_kept(
 
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=f"diavlos-{token}",
+        name=f"diavlos-{token}",
         workspace="/tmp",
         mounts=[MountSpec(sshfs_environment.source_path, target)],
         mount_config=sshfs_environment.config,
     )
 
     assert (directory / name).read_text() == contents
-    await session.reconcile_mounts()
+    await session.restore_mounts()
     await session.terminate()
     assert list(directory.iterdir()) == []
 
@@ -253,7 +253,7 @@ async def test_targets_that_differ_in_case(
     with pytest.raises(SessionSetupError) if refused else contextlib.nullcontext():
         session = await diavlos.create_session(
             SessionType.TMUX,
-            session_name=f"diavlos-{token}",
+            name=f"diavlos-{token}",
             workspace="/tmp",
             mounts=[MountSpec(sshfs_environment.source_path, target) for target in targets],
             mount_config=sshfs_environment.config,
@@ -263,7 +263,7 @@ async def test_targets_that_differ_in_case(
     for target in targets:
         assert not await support.mount_is_present(sshfs_environment.transport, target)
     assert list(directory.iterdir()) == []
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_staged_mount_point(
@@ -280,7 +280,7 @@ async def test_staged_mount_point(
     """
     token = uuid.uuid4().hex
     session = await diavlos.create_session(
-        SessionType.TMUX, session_name=f"diavlos-{token}", workspace="/tmp"
+        SessionType.TMUX, name=f"diavlos-{token}", workspace="/tmp"
     )
     root = str(session_root_path(session.handle_id))
     _remove_root_afterwards(request, sshfs_environment, root)
@@ -312,7 +312,7 @@ async def test_staged_mount_point(
     assert (
         await sshfs_environment.transport.run(f"test -e {shlex.quote(root)}; printf %s $?") == "1"
     )
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_read_only_mount_rejects_writes(
@@ -329,7 +329,7 @@ async def test_read_only_mount_rejects_writes(
 
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=f"diavlos-{token}",
+        name=f"diavlos-{token}",
         workspace="/tmp",
         mounts=[MountSpec(sshfs_environment.source_path, target)],
         mount_config=sshfs_environment.config,
@@ -359,7 +359,7 @@ async def test_read_write_mount(
 
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=f"diavlos-{token}",
+        name=f"diavlos-{token}",
         workspace="/tmp",
         mounts=[MountSpec(sshfs_environment.source_path, target, access=MountAccess.READ_WRITE)],
         mount_config=sshfs_environment.config,
@@ -440,9 +440,9 @@ async def test_docker_bind(
 
     try:
         assert await support.mount_is_present(sshfs_environment.transport, staged)
-        assert await session.run_cmd(["cat", f"{target}/{name}"]) == contents
+        assert (await session.run(f"cat {target}/{name}")).stdout == contents
         with pytest.raises(SessionExecutionError):
-            await session.run_cmd(["sh", "-c", f"printf x > {target}/denied.txt"])
+            (await session.run(f"printf x > {target}/denied.txt")).check()
     finally:
         await session.terminate()
 
@@ -450,7 +450,7 @@ async def test_docker_bind(
     assert (
         await sshfs_environment.transport.run(f"test -e {shlex.quote(root)}; printf %s $?") == "1"
     )
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_rebuild_restores_mount(
@@ -468,7 +468,7 @@ async def test_rebuild_restores_mount(
 
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=f"diavlos-{token}",
+        name=f"diavlos-{token}",
         workspace="/tmp",
         mounts=[MountSpec(sshfs_environment.source_path, target)],
         mount_config=sshfs_environment.config,
@@ -500,7 +500,7 @@ async def test_old_record_spares_new_mount(
     _cleanup(request, diavlos, sshfs_environment, target)
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=f"diavlos-{token}",
+        name=f"diavlos-{token}",
         workspace="/tmp",
         mounts=[MountSpec(sshfs_environment.source_path, target)],
         mount_config=sshfs_environment.config,
@@ -518,7 +518,7 @@ async def test_old_record_spares_new_mount(
     await session.terminate()
 
     assert await support.mount_is_present(sshfs_environment.transport, target)
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_cleanup_interrupted_mount(
@@ -527,14 +527,14 @@ async def test_cleanup_interrupted_mount(
     sshfs_environment: SSHFSEnvironment,
     diavlos: Diavlos,
 ) -> None:
-    """A session interrupted mid-termination is released by cleanup_session()."""
+    """A session interrupted mid-termination is released by release_incomplete_session()."""
     token = uuid.uuid4().hex
     target = _target(token)
     _cleanup(request, diavlos, sshfs_environment, target)
 
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=f"diavlos-{token}",
+        name=f"diavlos-{token}",
         workspace="/tmp",
         mounts=[MountSpec(sshfs_environment.source_path, target)],
         mount_config=sshfs_environment.config,
@@ -542,13 +542,13 @@ async def test_cleanup_interrupted_mount(
     handle_id = session.handle_id
     diavlos.registry.transition_state(handle_id, SessionRecordState.CLEANUP_PENDING)
 
-    with pytest.raises(SessionStateError, match="cleanup_session"):
+    with pytest.raises(SessionStateError, match="release_incomplete_session"):
         await diavlos.get_session(handle_id)
 
-    await diavlos.cleanup_session(handle_id)
+    await diavlos.release_incomplete_session(handle_id)
 
     assert not await support.mount_is_present(sshfs_environment.transport, target)
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
     assert (
         await sshfs_environment.transport.run(
             f"tmux has-session -t diavlos-{token} 2>/dev/null; printf %s $?"
@@ -581,7 +581,7 @@ async def test_add_to_running_container(
     )
 
     async def mounted_in_container() -> list[str]:
-        table = (await session.exec_cmd("cut -d' ' -f2 /proc/mounts")).check().stdout
+        table = (await session.run("cut -d' ' -f2 /proc/mounts")).check().stdout
         return [line for line in table.splitlines() if line.startswith("/mnt/late/")]
 
     try:
@@ -592,12 +592,12 @@ async def test_add_to_running_container(
         assert await mounted_in_container() == []
         # A link there would redirect a mount on the host, and a file would block the release.
         for command in ("mkdir /mnt/late/data", "ln -s /tmp /mnt/late/data"):
-            result = await session.exec_cmd(command)
+            result = await session.run(command)
             assert "Read-only file system" in result.stderr
     finally:
         await session.terminate()
 
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.docker
@@ -619,7 +619,7 @@ async def test_access_mode_survives_restart(
     )
 
     async def options() -> list[str]:
-        table = (await session.exec_cmd("cut -d' ' -f2,4 /proc/mounts")).check().stdout
+        table = (await session.run("cut -d' ' -f2,4 /proc/mounts")).check().stdout
         rows = dict(line.split(" ") for line in table.splitlines())
         return rows[target].split(",")
 
@@ -632,4 +632,4 @@ async def test_access_mode_survives_restart(
 
     assert "rw" in await options()
     await session.terminate()
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []

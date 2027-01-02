@@ -99,16 +99,16 @@ async def test_recovered_and_released_by_another_process(
 
     registry = SessionRegistry(copy.deepcopy(isolated_registry.data))
     later = Diavlos(transport, SessionFactory(), registry)
-    record = copy.deepcopy(registry.get_session(session.handle_id))
+    record = copy.deepcopy(registry.get_record(session.handle_id))
     assert record is not None
     assert record["type"] == tool
     rebuilt = await later.get_session(session.handle_id)
     assert rebuilt is not None
     with rebuilt:
-        assert (await rebuilt.exec_cmd("pwd", timeout=20)).stdout == f"{workspace}\n"
+        assert (await rebuilt.run("pwd", timeout=20)).stdout == f"{workspace}\n"
     await later.terminate_session(session.handle_id)
 
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
     assert await SessionFactory().runtime_status(record, transport) is RuntimeStatus.ABSENT
     assert await _is_absent(transport, str(session.session_root))
 
@@ -126,7 +126,7 @@ async def test_missing_workspace_leaves_nothing(
 
     # No tool is blamed for the mistake of the caller.
     assert not isinstance(caught.value, NoUsableToolError)
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
     # Every session root of the call would be in this directory.
     assert await transport.run(f"ls -A {parent}") == ""
 
@@ -146,19 +146,23 @@ async def test_isolation_uses_docker(
     workspace = f"/diavlos-{uuid.uuid4().hex[:8]}"
 
     session = await _create(
-        request, diavlos, workspace=workspace, needs={Feature.ISOLATION}, image=docker_image
+        request,
+        diavlos,
+        workspace=workspace,
+        required_features={Feature.ISOLATION},
+        image=docker_image,
     )
 
     assert isinstance(session, DockerSession)
     assert session.session_type == "docker"
     with session:
-        assert (await session.exec_cmd("pwd", timeout=20)).stdout == f"{workspace}\n"
+        assert (await session.run("pwd", timeout=20)).stdout == f"{workspace}\n"
         # The directory is in the container only.
         assert await _is_absent(transport, workspace)
     await diavlos.terminate_session(session.handle_id)
     with pytest.raises(docker.errors.NotFound):
         client.containers.get(session.container_id)
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.parametrize("host", HOSTS)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The private directory on the destination that holds every working file of a session.
 
-A session keeps its `exec_cmd()` spool, its jobs, its Docker copy staging, its dtach socket and
+A session keeps its `run()` spool, its jobs, its Docker copy staging, its dtach socket and
 FIFO, and its staged mount points in subdirectories of one root, `diavlos-session-<handle>`. The
 root is in `/tmp`, or in the directory that the caller of the creation chose.
 The root is created with mode 0700 when the session is created, before anything on the
@@ -37,7 +37,7 @@ SESSION_ROOT_FIELD = "session_root"
 """Record field holding the root's ownership state."""
 
 SPOOL_DIRECTORY = "exec"
-"""Subdirectory holding the `exec_cmd()` spool of a tmux, screen, or dtach session."""
+"""Subdirectory holding the `run()` spool of a tmux, screen, or dtach session."""
 
 STAGING_DIRECTORY = "docker"
 """Subdirectory holding the copy staging of a Docker session."""
@@ -224,7 +224,7 @@ class SessionRoot:
                 a path that isn't a session root of this handle.
             TransportError: If the directory is absent or can't be checked.
         """
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         if record is not None:
             resource = _recorded_resource(record["data"], self.handle_id)
             self.path = PurePosixPath(resource.locator)
@@ -258,7 +258,7 @@ class SessionRoot:
                 couldn't be released and the root isn't empty. The recorded state doesn't change.
                 Without a record, also if `check_parent` fails.
         """
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         if record is None:
             await self.check_parent()
             await self.transport.run(self._remove_command())

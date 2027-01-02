@@ -78,7 +78,7 @@ class RecordingTransport(Transport):
                 mounts = persisted_mounts(self._registry, self._handle_id)
                 if path == f"/tmp/diavlos-session-{self._handle_id}/mounts":
                     self.states_at_staging_create.append([mount.state for mount in mounts])
-                    record = self._registry.get_session(self._handle_id)
+                    record = self._registry.get_record(self._handle_id)
                     assert record is not None
                     handle_data = record["data"].get("mount_handle_directory")
                     self.handle_states_at_staging_create.append(
@@ -199,7 +199,7 @@ class RecordingProvider(MountProvider):
 
 def make_registry(tmp_path: Path, *, handle_id: str = "handle") -> SessionRegistry:
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         handle_id,
         tmux_data(handle_id, mounts=[]),
         SessionType.TMUX,
@@ -232,7 +232,7 @@ def make_manager(
 
 
 def persisted_mounts(registry: SessionRegistry, handle_id: str = "handle") -> list[ResolvedMount]:
-    record = registry.get_session(handle_id)
+    record = registry.get_record(handle_id)
     assert record is not None
     return [ResolvedMount.from_dict(item) for item in record["data"]["mounts"]]
 
@@ -276,7 +276,7 @@ def seed_handle_directory(
 
 
 def persisted_handle_directory(registry: SessionRegistry) -> dict[str, object]:
-    record = registry.get_session("handle")
+    record = registry.get_record("handle")
     assert record is not None
     return record["data"]["mount_handle_directory"]
 
@@ -639,7 +639,7 @@ async def test_reconcile_drops_planned_mount(tmp_path: Path) -> None:
     result = await manager.reconcile()
 
     assert [mount.host_path for mount in result] == ["/kept"]
-    assert [m["host_path"] for m in registry.get_session("handle")["data"]["mounts"]] == ["/kept"]
+    assert [m["host_path"] for m in registry.get_record("handle")["data"]["mounts"]] == ["/kept"]
     assert "/target" not in provider.health_paths
     assert provider.mounted == []
     assert provider.unmounted == []
@@ -1229,7 +1229,7 @@ async def test_add_requires_configuration(tmp_path: Path) -> None:
         await manager.add([MountSpec("/source", "/target")])
 
     assert transport.commands == []
-    assert "mount_config" not in registry.get_session("handle")["data"]
+    assert "mount_config" not in registry.get_record("handle")["data"]
 
 
 async def test_add_rejects_other_configuration(
@@ -1286,7 +1286,7 @@ async def test_prepare_creates_late_directory(tmp_path: Path) -> None:
         "/tmp/diavlos-session-handle/mounts/late",
     ]
     assert manager.late_directory == "/tmp/diavlos-session-handle/mounts/late"
-    assert registry.get_session("handle")["data"]["mount_late_directory"] == {
+    assert registry.get_record("handle")["data"]["mount_late_directory"] == {
         "path": "/tmp/diavlos-session-handle/mounts/late",
         "state": "owned",
     }
@@ -1351,7 +1351,7 @@ async def test_release_removes_late_directory(
         "/tmp/diavlos-session-handle/mounts/late",
         "/tmp/diavlos-session-handle/mounts",
     ]
-    assert registry.get_session("handle")["data"]["mount_late_directory"]["state"] == "released"
+    assert registry.get_record("handle")["data"]["mount_late_directory"]["state"] == "released"
 
 
 async def test_reconcile_malformed_configuration(tmp_path: Path) -> None:
@@ -1669,7 +1669,7 @@ async def test_add_after_failed_first_mount(tmp_path: Path) -> None:
     assert provider.capability_checks == 2
 
     assert [mount.state for mount in persisted_mounts(registry)] == [ResourceState.OWNED]
-    record = registry.get_session("handle")
+    record = registry.get_record("handle")
     assert record is not None
     assert record["data"]["mount_config"] == SSHFS_CONFIG.to_dict()
 

@@ -73,7 +73,7 @@ class FakeTransport(Transport):
 
 
 def _record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
-    record = registry.get_session(handle_id)
+    record = registry.get_record(handle_id)
     assert record is not None
     return record["data"]
 
@@ -140,7 +140,7 @@ async def test_forged_path_is_refused(path: str) -> None:
     session = await DtachSession.create(FakeTransport(), registry, workspace="/w")
     data = _record(registry, session.handle_id)
     data["runtime"]["socket"] = path
-    registry.set_session(session.handle_id, data, SessionType.DTACH)
+    registry.set_record(session.handle_id, data, SessionType.DTACH)
     transport = FakeTransport()
 
     with pytest.raises(SessionSetupError, match="derived"):
@@ -277,7 +277,7 @@ async def test_create_refuses_exposed_root(local_session_root: Path) -> None:
         await DtachSession.create(transport, registry, workspace=str(local_session_root.parent))
 
     assert not (session_root / "dtach").exists()
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 async def _local_session(registry: SessionRegistry, **kwargs: Any) -> tuple[DtachSession, Path]:
@@ -550,7 +550,7 @@ async def test_surviving_process_stays_pending() -> None:
         await session.terminate()
 
     assert not any("rm " in command or "rmdir" in command for command in transport.commands)
-    record = registry.get_session(session.handle_id)
+    record = registry.get_record(session.handle_id)
     assert record is not None
     assert record["state"] == SessionRecordState.CLEANUP_PENDING
     assert record["data"]["runtime"]["state"] == "owned"

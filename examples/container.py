@@ -53,8 +53,7 @@ async def main() -> None:
         )
         async with terminating(session):
             print("\n--- Step 2: Reading the configuration from inside ---")
-            # On Docker, exec_cmd() runs a shell, but run_cmd() doesn't.
-            result = await session.exec_cmd(
+            result = await session.run(
                 'echo "$GREETING from $PWD as user $(id -u)" | tee greeting.txt', timeout=30
             )
             print(result.check().stdout.strip())
@@ -62,7 +61,7 @@ async def main() -> None:
             print("\n--- Step 3: Copying a file out of the container ---")
             with tempfile.TemporaryDirectory() as directory:
                 copy = Path(directory) / "greeting.txt"
-                await session.sync_remote_to_local("/tmp/greeting.txt", copy)
+                await session.pull("/tmp/greeting.txt", copy)
                 print(f"Copied: {copy.read_text(encoding='utf-8').strip()}")
         print("\n--- Step 4: Removed the container ---")
     except DiavlosError as e:

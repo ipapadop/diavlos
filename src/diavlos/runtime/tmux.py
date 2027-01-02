@@ -44,13 +44,13 @@ class TmuxNewSessionCommand(Command):
     """Command to create a new detached tmux session, tagged with its owner.
 
     Attributes:
-        session_name: The name the tmux session uses.
+        name: The name the tmux session uses.
         workspace: The working directory the tmux session starts in.
         executable: The tmux program, taken from `TmuxRuntime` when not given.
         owner: The handle the session is tagged with; keyword-only.
     """
 
-    session_name: str
+    name: str
     workspace: str
     executable: str = field(default_factory=lambda: TmuxRuntime.executable)
     owner: str = field(kw_only=True)
@@ -74,14 +74,12 @@ class TmuxNewSessionCommand(Command):
         new_session = shlex.join(
             [
                 *(self.executable, "new-session", "-d", "-P", "-F", "#{pane_id}"),
-                *("-s", self.session_name, ";"),
-                *("set-option", "-t", f"={self.session_name}:"),
+                *("-s", self.name, ";"),
+                *("set-option", "-t", f"={self.name}:"),
                 *(OWNER_OPTION, self.owner),
             ]
         )
-        set_pane = shlex.join(
-            [self.executable, "set-option", "-t", f"={self.session_name}:", PANE_OPTION]
-        )
+        set_pane = shlex.join([self.executable, "set-option", "-t", f"={self.name}:", PANE_OPTION])
         return (
             f"{enter_directory(self.workspace)} && diavlos_tmux_pane=$({new_session}) "
             f'&& {set_pane} "$diavlos_tmux_pane"'
@@ -138,7 +136,7 @@ class TmuxRuntime(NamedRuntime):
         transport: Transport,
         registry: SessionRegistry,
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = None,
         session_root_parent: str | None = None,
@@ -148,27 +146,27 @@ class TmuxRuntime(NamedRuntime):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_name: The name the tmux session uses.
+            name: The name the tmux session uses.
             workspace: The working directory the tmux session starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
             session_root_parent: The directory that holds the session root, or `None` for
                 `/tmp`.
 
         Raises:
-            SessionNameError: If tmux wouldn't keep or resolve `session_name` verbatim.
+            SessionNameError: If tmux wouldn't keep or resolve `name` verbatim.
             ValueError: If `session_root_parent` isn't a usable absolute path, or is too long for
                 the lines that Diavlos types.
         """
         super().__init__(
             transport,
             registry,
-            session_name=session_name,
+            name=name,
             workspace=workspace,
             host=host,
             session_root_parent=session_root_parent,
         )
         self.validate_parent_length(self.session_root_parent)
-        self.validate_session_name(session_name)
+        self.validate_session_name(name)
 
     @classmethod
     def validate_parent_length(cls, parent: str | None) -> None:
@@ -191,7 +189,7 @@ class TmuxRuntime(NamedRuntime):
             raise ValueError(msg)
 
     @classmethod
-    def validate_session_name(cls, session_name: str) -> None:
+    def validate_session_name(cls, name: str) -> None:
         """Reject a name tmux would rewrite or resolve as something other than itself.
 
         A valid name is non-empty; has no whitespace, control character, `:`, `.`, `/`,
@@ -199,19 +197,19 @@ class TmuxRuntime(NamedRuntime):
         doesn't end with `;`.
 
         Args:
-            session_name: The tmux session name.
+            name: The tmux session name.
 
         Raises:
             SessionNameError: If the name isn't valid.
         """
-        if not session_name or cls._invalid_session_name.search(session_name):
-            msg = f"Invalid tmux session name {session_name!r}"
+        if not name or cls._invalid_session_name.search(name):
+            msg = f"Invalid tmux session name {name!r}"
             raise SessionNameError(msg)
 
     @classmethod
     def targeted_command(
         cls,
-        session_name: str,
+        name: str,
         subcommand: str,
         *args: str,
         owner: str,
@@ -222,7 +220,7 @@ class TmuxRuntime(NamedRuntime):
         """Render a tmux command that runs against exactly one owned session or fails.
 
         Args:
-            session_name: The recorded name of the tmux session, for error messages.
+            name: The recorded name of the tmux session, for error messages.
             subcommand: The tmux command, such as `send-keys`.
             *args: The arguments following the target.
             owner: The handle the session must be tagged with.
@@ -251,15 +249,13 @@ class TmuxRuntime(NamedRuntime):
         rest = f" {shlex.join(args)}" if args else ""
         action = f'{command} "${{{variable}}}"{rest}'
         if pane:
-            closed = shlex.quote(
-                f"the original pane of session {session_name} is closed or not recorded"
-            )
+            closed = shlex.quote(f"the original pane of session {name} is closed or not recorded")
             action = (
                 f"{cls._pane_variable}=$({cls._find_pane()}); "
                 f'if [ -n "${cls._pane_variable}" ]; then {action}; '
                 f"else printf '%s\\n' {closed} >&2; false; fi"
             )
-        error = shlex.quote(f"can't find session: {session_name}")
+        error = shlex.quote(f"can't find session: {name}")
         return (
             f"if {cls._resolve_session(owner)}; "
             f"then {action}; "
@@ -318,7 +314,7 @@ class TmuxRuntime(NamedRuntime):
                 tmux server doesn't answer in time.
         """
         executable = shlex.quote(self.executable)
-        quoted_session_name = shlex.quote(f"={self.session_name}")
+        quoted_session_name = shlex.quote(f"={self.name}")
         # Less than the limit of the transport, so that the answer tells which one ran out.
         seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
         bounded = self._bounded(self.executable, seconds=seconds)
@@ -331,7 +327,7 @@ class TmuxRuntime(NamedRuntime):
         try:
             version, _, status = (await self.transport.run(status_command)).strip().rpartition("\n")
         except Exception as exc:
-            msg = f"Failed to inspect tmux session {self.session_name!r} before creation"
+            msg = f"Failed to inspect tmux session {self.name!r} before creation"
             raise SessionSetupError(msg) from exc
         self._require_minimum_version(version)
         if status == "0":
@@ -340,7 +336,7 @@ class TmuxRuntime(NamedRuntime):
             msg = f"The tmux server did not answer within {seconds} seconds"
             raise SessionSetupError(msg)
         if status != "1":
-            msg = f"Failed to inspect tmux session {self.session_name!r}: status {status!r}"
+            msg = f"Failed to inspect tmux session {self.name!r}: status {status!r}"
             raise SessionSetupError(msg)
 
     async def acquire(
@@ -362,9 +358,7 @@ class TmuxRuntime(NamedRuntime):
         Raises:
             SessionNameError: If another session took the name since `preflight()`.
         """
-        start = TmuxNewSessionCommand(
-            self.session_name, self.workspace, self.executable, owner=handle_id
-        )
+        start = TmuxNewSessionCommand(self.name, self.workspace, self.executable, owner=handle_id)
         seconds = self._start_timeout_seconds
         if (limit := self.transport.call_time_limit()) is not None:
             # Just less, so that a hung tmux is told apart from a host that doesn't answer.
@@ -379,12 +373,12 @@ class TmuxRuntime(NamedRuntime):
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.
         pane_format = "#{pane_pid} TMUX=*,#{pid},#{session_id}"
         pane = self.targeted_command(
-            *(self.session_name, "display-message", "-p", pane_format), owner=handle_id, pane=True
+            *(self.name, "display-message", "-p", pane_format), owner=handle_id, pane=True
         )
         self._terminal = await Terminal.see(
             self.transport, f"{{ {self.bounded(pane)}; }} | tr -d '$'", self.pgrep_executable
         )
-        return self.session_name
+        return self.name
 
     @classmethod
     async def connect(cls, data: dict[str, Any], transport: Transport) -> TmuxConnection:
@@ -455,7 +449,7 @@ class TmuxRuntime(NamedRuntime):
             handle_id, _, name = line.partition(" ")
             if not handle_id:
                 continue
-            data = {"session_name": name, "workspace": ""}
+            data = {"name": name, "workspace": ""}
             found.append(MarkedRuntime(handle_id, name, data))
         return found
 
@@ -495,7 +489,7 @@ class TmuxRuntime(NamedRuntime):
 
     def _name_taken(self) -> SessionNameError:
         """Return the error for a name that another tmux session has."""
-        return SessionNameError(f"Tmux session {self.session_name!r} already exists")
+        return SessionNameError(f"Tmux session {self.name!r} already exists")
 
     @classmethod
     def _kill_programs(cls) -> tuple[str, ...]:

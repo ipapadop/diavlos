@@ -67,13 +67,13 @@ async def _create(
         request.getfixturevalue("docker_client" if host is None else "ssh_docker_client")
         options = {"image": request.getfixturevalue("docker_image"), "stop_timeout": 0}
     elif backend in {"tmux", "screen"}:
-        options = {"session_name": f"diavlos-{uuid.uuid4().hex[:8]}", "workspace": str(workspace)}
+        options = {"name": f"diavlos-{uuid.uuid4().hex[:8]}", "workspace": str(workspace)}
     else:
         options = {"workspace": str(workspace)}
     session = await diavlos.create_session(SessionType(backend), **options, **overrides)
 
     async def terminate() -> None:
-        if diavlos.registry.get_session(session.handle_id) is not None:
+        if diavlos.registry.get_record(session.handle_id) is not None:
             await diavlos.terminate_session(session.handle_id)
 
     support.add_finalizer(request, terminate)
@@ -114,7 +114,7 @@ async def test_limited_output(
     command = "seq 1 200000; printf 'aé' >&2; (exit 3)"
     size = len("".join(f"{number}\n" for number in range(1, 200_001)))
 
-    executed = await session.exec_cmd(command, timeout=20, max_output_bytes=8)
+    executed = await session.run(command, timeout=20, max_output_bytes=8)
     job = await session.start_job(command)
     waited = await job.wait(timeout=20, max_output_bytes=8)
     tail = [part async for part in job.stream(follow=False, tail_bytes=1)]
@@ -123,7 +123,7 @@ async def test_limited_output(
         assert (result.exit_code, result.stdout, result.stderr) == (3, "\n200000\n", "aé")
         assert (result.stdout_size, result.stderr_size, result.truncated) == (size, 3, True)
     assert [(part.stream, part.text) for part in tail] == [("stdout", "\n")]
-    everything = await session.exec_cmd(command, timeout=20)
+    everything = await session.run(command, timeout=20)
     assert (len(everything.stdout), everything.truncated) == (size, False)
 
 
@@ -136,7 +136,7 @@ async def test_exit_leaves_the_session_alive(
     assert (await (await session.start_job("exit 5")).wait(timeout=10)).exit_code == 5
     assert (await (await session.start_job("exec false")).wait(timeout=10)).exit_code == 1
 
-    assert (await session.exec_cmd("echo hi", timeout=5)).ok
+    assert (await session.run("echo hi", timeout=5)).ok
 
 
 @pytest.mark.parametrize(("backend", "transport_fixture"), SHELL_BACKENDS)
@@ -144,13 +144,13 @@ async def test_pending_then_cancelled_never_runs(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
 ) -> None:
     _, session = await _create(request, backend, transport_fixture, tmp_path)
-    await session.run_cmd("sleep 2")
+    await session.send_command("sleep 2")
     job = await session.start_job(f"touch {tmp_path}/ran")
     assert await job.status() is JobStatus.PENDING
 
     await job.cancel()
 
-    assert (await session.exec_cmd("true", timeout=10)).ok
+    assert (await session.run("true", timeout=10)).ok
     await asyncio.sleep(0.5)
     assert await job.status() is JobStatus.CANCELLED
     assert not (tmp_path / "ran").exists()
@@ -169,7 +169,7 @@ async def test_cancel_leaves_the_session_alive(
 
     assert await job.status() is JobStatus.CANCELLED
     assert "".join([chunk.text async for chunk in job.stream()]) == "kept\n"
-    assert (await session.exec_cmd("echo hi", timeout=5)).stdout == "hi\n"
+    assert (await session.run("echo hi", timeout=5)).stdout == "hi\n"
 
 
 @pytest.mark.local
@@ -186,7 +186,7 @@ async def test_cancel_spares_shell_in_group(request: pytest.FixtureRequest, tmp_
         await job.cancel()
 
     assert await job.status() is JobStatus.RUNNING
-    assert (await session.exec_cmd("echo hi", timeout=5)).stdout == "hi\n"
+    assert (await session.run("echo hi", timeout=5)).stdout == "hi\n"
 
 
 @pytest.mark.parametrize(("backend", "transport_fixture"), LOCAL_BACKENDS)
@@ -202,7 +202,7 @@ async def test_cancel_ends_what_timeout_runs(
     )
 
     async def beats() -> int:
-        return int((await session.exec_cmd(f"cat {beat} 2>/dev/null | wc -l", timeout=5)).stdout)
+        return int((await session.run(f"cat {beat} 2>/dev/null | wc -l", timeout=5)).stdout)
 
     async def started() -> bool:
         return await beats() > 0
@@ -241,7 +241,7 @@ async def test_host_hides_its_uptime(request: pytest.FixtureRequest, tmp_path: P
         extra={"mounts": [docker.types.Mount("/proc/uptime", "/dev/null", type="bind")]}
     )
     _, session = await _create(request, "docker", "local_transport", tmp_path, options=hidden)
-    assert (await session.exec_cmd("cat /proc/uptime")).check().stdout == ""
+    assert (await session.run("cat /proc/uptime")).check().stdout == ""
     stubborn = "trap '' TERM; echo ready; while :; do sleep 0.1; done"
 
     job = await session.start_job(stubborn)
@@ -252,7 +252,7 @@ async def test_host_hides_its_uptime(request: pytest.FixtureRequest, tmp_path: P
     assert 2 <= time.monotonic() - started < 10
 
     leader = (
-        await session.exec_cmd(
+        await session.run(
             f"setsid sh -c {shlex.quote('echo $$ >/tmp/leader; ' + stubborn)} >/dev/null 2>&1 & "
             "until [ -s /tmp/leader ]; do sleep 0.1; done; cat /tmp/leader"
         )
@@ -261,7 +261,7 @@ async def test_host_hides_its_uptime(request: pytest.FixtureRequest, tmp_path: P
     await TmuxRuntime.kill_process_sessions(session._job_host(), [int(leader)], 1)
     assert 1 <= time.monotonic() - started < 10
     state = f"sed 's/.*) //; s/ .*//' /proc/{leader}/stat 2>/dev/null"
-    assert (await session.exec_cmd(state)).stdout.strip() in {"", "Z"}
+    assert (await session.run(state)).stdout.strip() in {"", "Z"}
 
 
 @pytest.mark.local
@@ -313,12 +313,12 @@ async def test_release_after_the_shell_ended(
     await waiting.wait_for_status(job, JobStatus.RUNNING)
 
     with pytest.raises(SessionExecutionError, match="Session ended before reporting") as caught:
-        await session.exec_cmd("echo partial; exit", timeout=30)
+        await session.run("echo partial; exit", timeout=30)
     assert caught.value.stdout == "partial\n"
 
-    assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.ENDED
     with pytest.raises(SessionExecutionError, match="Session ended before"):
-        await session.exec_cmd("true", timeout=30)
+        await session.run("true", timeout=30)
     assert await job.status() is JobStatus.RUNNING
     # screen gives up a window about 10 seconds after its shell has ended, so it may be gone.
     if backend == "dtach":
@@ -326,7 +326,7 @@ async def test_release_after_the_shell_ended(
         runtime = f"[d]tach -n .*{session.handle_id}"
     else:
         expected = {1, 2}
-        runtime = f"SCREE[N] -S {session.runtime_data()['session_name']} "
+        runtime = f"SCREE[N] -S {session.runtime_data()['name']} "
     processes_left = f"pgrep -f -- '{runtime}|[s]leep {seconds}' || :"
     assert len((await diavlos.transport.run(processes_left)).split()) in expected
 
@@ -346,7 +346,7 @@ async def test_a_pending_job_is_lost_with_the_shell(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
 ) -> None:
     diavlos, session = await _create(request, backend, transport_fixture, tmp_path)
-    await session.run_cmd("sleep 1; exit")
+    await session.send_command("sleep 1; exit")
     job = await session.start_job("true")
     assert await diavlos.get_ended_session(session.handle_id) is None
 
@@ -368,9 +368,9 @@ async def test_job_inherits_cd_and_exports(
     request: pytest.FixtureRequest, backend: str, transport_fixture: str, tmp_path: Path
 ) -> None:
     _, session = await _create(request, backend, transport_fixture, tmp_path)
-    await session.exec_cmd("cd /usr; export A=inherited", timeout=10)
+    await session.run("cd /usr; export A=inherited", timeout=10)
 
     job = await session.start_job('echo "$PWD $A"; cd /; export A=changed')
 
     assert (await job.wait(timeout=10)).stdout == "/usr inherited\n"
-    assert (await session.exec_cmd('echo "$PWD $A"', timeout=5)).stdout == "/usr inherited\n"
+    assert (await session.run('echo "$PWD $A"', timeout=5)).stdout == "/usr inherited\n"

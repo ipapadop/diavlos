@@ -32,19 +32,19 @@ from diavlos import ForwardSpec, SessionType
 
 session = await diavlos.create_session(
     SessionType.TMUX,
-    session_name="dev",
+    name="dev",
     workspace="/srv/app",
-    forwards=[ForwardSpec(remote_port=8000)],
+    forwards=[ForwardSpec(session_port=8000)],
 )
-print(session.forwards[0].local_port)  # A free port, unless local_port= names one.
+print(session.forwards[0].caller_port)  # A free port, unless caller_port= names one.
 ```
 
 The fields of a `ForwardSpec` are keyword-only:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `remote_port` | required | The port to reach in the session. |
-| `local_port` | `None` | The port on the caller. `None` takes a free port, or `remote_port` for a [session on the caller](#sessions-on-the-caller) without a container. |
+| `session_port` | required | The port to reach in the session. |
+| `caller_port` | `None` | The port on the caller. `None` takes a free port, or `session_port` for a [session on the caller](#sessions-on-the-caller) without a container. |
 | `target_host` | `127.0.0.1` | The address of the port, as the session host reaches it. Not for Docker sessions. |
 
 [`examples/forward.py`](../examples/forward.py) serves HTTP from a tmux session and
@@ -56,9 +56,9 @@ A running session can also open and close forwards. Diavlos records each one bef
 does a declared forward, and releases it with the session:
 
 ```python
-forward = (await session.add_forwards([ForwardSpec(remote_port=9000)]))[0]
+forward = (await session.add_forwards([ForwardSpec(session_port=9000)]))[0]
 ...
-await session.remove_forward(forward.local_port)
+await session.remove_forward(forward.caller_port)
 ```
 
 All objects built for one session, such as one from each `get_session()` call, share a lock on the
@@ -73,7 +73,7 @@ Mounts work the same way, with `add_mounts()` and `remove_mount()`. See
 
 A session on the caller already reaches its own ports, so its forwards resolve to the port itself
 and own no tunnel. A local tmux, screen, or dtach session therefore rejects a forward with another
-`local_port` or another `target_host`.
+`caller_port` or another `target_host`.
 
 ### Docker sessions
 
@@ -100,8 +100,8 @@ A forward holds no state, so a session rebuilt from the registry restarts each f
 is gone. If one cannot be restarted, for example because another program uses its local port, the
 session is rebuilt without it. Diavlos logs a warning, and the `state` of that forward is no longer
 `owned`, unless its tunnel still runs. The next rebuild tries again. `remove_forward()` or
-`remove_reverse_forward()` drops it. To get the error, call `reconcile_forwards()` or
-`reconcile_reverse_forwards()`. Both try every forward before they raise `ForwardSetupError`.
+`remove_reverse_forward()` drops it. To get the error, call `restore_forwards()` or
+`restore_reverse_forwards()`. Both try every forward before they raise `ForwardSetupError`.
 
 Each `ssh` command that opens, checks, or closes a tunnel is stopped after 60 seconds. The limits of
 the `SSHTransport` do not apply to it. A `ConnectTimeout` in your ssh_config does. An open tunnel has
@@ -116,7 +116,7 @@ cleanup of old files in `/tmp` does not recognize that `ssh` uses the socket. Di
 restore it. If the directory of the socket cannot be made again as a private one, a restore leaves
 the tunnel open and recorded. Otherwise the restore closes the tunnel before it connects again. If
 `ssh` then cannot connect, for example because the SSH agent is gone, the forward stops working.
-Diavlos reports the failure and keeps the record, so a later `reconcile_forwards()` can restore it.
+Diavlos reports the failure and keeps the record, so a later `restore_forwards()` can restore it.
 On a system other than Linux and macOS, Diavlos cannot find the process. It logs a warning, and you
 must check for such a process yourself.
 
@@ -146,24 +146,24 @@ from diavlos import ReverseForwardSpec, SessionType
 
 session = await diavlos.create_session(
     SessionType.TMUX,
-    session_name="agent",
+    name="agent",
     workspace="/srv/app",
-    reverse_forwards=[ReverseForwardSpec(local_port=1883)],
+    reverse_forwards=[ReverseForwardSpec(caller_port=1883)],
 )
 broker = session.reverse_forwards[0]
-print(broker.remote_host, broker.remote_port)  # For example, 127.0.0.1 40621.
+print(broker.session_host, broker.session_port)  # For example, 127.0.0.1 40621.
 ```
 
 The fields of a `ReverseForwardSpec` are keyword-only:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `local_port` | required | The port of the caller to reach. |
-| `remote_port` | `None` | The port that the session connects to. `None` lets the session host choose one. |
-| `local_host` | `127.0.0.1` | The address of the port, as the caller reaches it. |
+| `caller_port` | required | The port of the caller to reach. |
+| `session_port` | `None` | The port that the session connects to. `None` lets the session host choose one. |
+| `target_host` | `127.0.0.1` | The address of the port, as the caller reaches it. |
 
-If you do not set `remote_port`, the session host chooses a free port. Several sessions on one host
-can then each reach the same service of the caller. To ask for a specific port, set `remote_port=`.
+If you do not set `session_port`, the session host chooses a free port. Several sessions on one host
+can then each reach the same service of the caller. To ask for a specific port, set `session_port=`.
 
 Each reverse forward is an SSH master of its own. Diavlos records and releases it like a forward. A
 rebuilt session restarts a dead one on the port that it recorded, so a program that was told to
@@ -173,19 +173,19 @@ connect there keeps working.
 session to a service on the caller.
 
 To change the reverse forwards while the session runs, use `add_reverse_forwards()` and
-`remove_reverse_forward(local_port)`.
+`remove_reverse_forward(caller_port)`.
 
 A tmux, screen, or dtach session on the caller already reaches the ports of the caller, so its
-reverse forwards own no tunnel. Their `remote_port` can only be the `local_port`. A local Docker
+reverse forwards own no tunnel. Their `session_port` can only be the `caller_port`. A local Docker
 session takes no reverse forwards, because no SSH connection would carry them.
 
 ### Reverse forwards of a remote Docker session
 
 A container has a loopback of its own, so a reverse forward of a remote Docker session listens on
-the gateway of the container. `remote_host` names that address.
+the gateway of the container. `session_host` names that address.
 
 Docker can run containers in a virtual machine, as it does on macOS, and sshd cannot listen on their
-gateway then. The reverse forward listens on the loopback of the Docker host, and `remote_host` is
+gateway then. The reverse forward listens on the loopback of the Docker host, and `session_host` is
 `host.docker.internal`, the name by which a container reaches it. The default configuration of sshd
 works there, and Diavlos refuses a listener on every interface, as `GatewayPorts yes` makes.
 

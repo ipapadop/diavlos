@@ -58,40 +58,40 @@ async def test_session_below_another_parent(
         request.getfixturevalue("docker_client")
         options = {"image": request.getfixturevalue("docker_image")}
     elif backend == "tmux":
-        options["session_name"] = f"diavlos-{uuid.uuid4().hex}"
+        options["name"] = f"diavlos-{uuid.uuid4().hex}"
 
     session = await diavlos.create_session(backend, session_root_parent=parent, **options)
 
     async def terminate() -> None:
-        if diavlos.registry.get_session(session.handle_id) is not None:
+        if diavlos.registry.get_record(session.handle_id) is not None:
             await diavlos.terminate_session(session.handle_id)
 
     support.add_finalizer(request, terminate)
     name = f"diavlos-session-{session.handle_id}"
     assert await _list(transport, parent) == [name]
-    assert (await session.exec_cmd("printf first", timeout=20)).stdout == "first"
+    assert (await session.run("printf first", timeout=20)).stdout == "first"
     job = await session.start_job("sleep 1; printf job")
 
     # Another process has only the saved registry.
     later = Diavlos(transport, SessionFactory(), SessionRegistry(json.loads(saved[-1])), host)
     rebuilt = await later.get_session(session.handle_id)
     assert rebuilt is not None
-    assert (await rebuilt.exec_cmd("printf second", timeout=20)).stdout == "second"
+    assert (await rebuilt.run("printf second", timeout=20)).stdout == "second"
     found = await rebuilt.get_job(job.id)
     assert found is not None
     assert (await found.wait(timeout=20)).stdout == "job"
     source = tmp_path / "source"
     source.write_text("copied")
     target = "/tmp/copied" if backend == "docker" else f"{parent}/{name}/exec/copied"
-    await rebuilt.sync_local_to_remote(str(source), target)
-    assert (await rebuilt.exec_cmd(f"cat {shlex.quote(target)}", timeout=20)).stdout == "copied"
+    await rebuilt.push(str(source), target)
+    assert (await rebuilt.run(f"cat {shlex.quote(target)}", timeout=20)).stdout == "copied"
     with pytest.raises(TransportError):
         await transport.run(f"test -e /tmp/{name}")
 
     await rebuilt.terminate()
 
     assert await _list(transport, parent) == []
-    diavlos.registry.delete_session(session.handle_id)
+    diavlos.registry.delete_record(session.handle_id)
 
 
 @pytest.mark.parametrize(
@@ -114,7 +114,7 @@ async def test_unsafe_parent_is_refused(
         await diavlos.create_session("dtach", workspace="/tmp", session_root_parent=parent)
 
     assert await _list(transport, parent) == []
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.local
@@ -133,15 +133,15 @@ async def test_busy_tmux_shell_with_the_longest_parent(
     diavlos = Diavlos(local_tmux_transport, SessionFactory(), SessionRegistry())
     session = await diavlos.create_session(
         "tmux",
-        session_name=f"diavlos-{uuid.uuid4().hex}",
+        name=f"diavlos-{uuid.uuid4().hex}",
         workspace="/tmp",
         session_root_parent=parent,
     )
     support.add_finalizer(request, session.terminate)
-    await session.exec_cmd("true", timeout=20)
+    await session.run("true", timeout=20)
 
-    await session.run_cmd("sleep 3")
+    await session.send_command("sleep 3")
     await asyncio.sleep(1)
-    result = await session.exec_cmd("pwd", cwd="/", timeout=20)
+    result = await session.run("pwd", cwd="/", timeout=20)
 
     assert result.stdout.strip() == "/"

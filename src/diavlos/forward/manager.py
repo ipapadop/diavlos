@@ -44,7 +44,7 @@ class ForwardManager(TunnelManager[ResolvedForward]):
         Raises:
             ForwardConfigurationError: If two forwards ask for the same local port.
         """
-        requested = [spec.local_port for spec in specs if spec.local_port is not None]
+        requested = [spec.caller_port for spec in specs if spec.caller_port is not None]
         if len(requested) != len(set(requested)):
             msg = "Two forwards cannot ask for the same local port"
             raise ForwardConfigurationError(msg)
@@ -57,9 +57,9 @@ class ForwardManager(TunnelManager[ResolvedForward]):
         Resolution is separate from establishing the tunnel because a Docker session must
         know which ports to publish before its container exists. Nothing is recorded.
 
-        A forward without a `local_port` gets a free port. The exception is a session on the
+        A forward without a `caller_port` gets a free port. The exception is a session on the
         local machine whose runtime publishes no ports: nothing would listen on a free port,
-        so the forward is offered on its `remote_port` and can name no other local port or
+        so the forward is offered on its `session_port` and can name no other local port or
         `target_host`.
 
         Args:
@@ -81,22 +81,22 @@ class ForwardManager(TunnelManager[ResolvedForward]):
         if self.host is None and not published:
             wanted = [self._on_own_port(spec) for spec in specs]
         self.validate_specs(wanted)
-        taken = {forward.local_port for forward in self.items}
+        taken = {forward.caller_port for forward in self.items}
         for spec in wanted:
-            if spec.local_port in taken:
-                msg = f"Local port {spec.local_port} is already forwarded by this session"
+            if spec.caller_port in taken:
+                msg = f"Local port {spec.caller_port} is already forwarded by this session"
                 raise ForwardConfigurationError(msg)
         directory = self._control_directory()
 
         resolved: list[ResolvedForward] = []
-        chosen = taken | {spec.local_port for spec in wanted if spec.local_port is not None}
+        chosen = taken | {spec.caller_port for spec in wanted if spec.caller_port is not None}
         for spec, want in zip(specs, wanted, strict=True):
-            local_port = want.local_port if want.local_port is not None else _free_port(chosen)
-            chosen.add(local_port)
+            caller_port = want.caller_port if want.caller_port is not None else _free_port(chosen)
+            chosen.add(caller_port)
             control_path = ""
             if directory is not None:
-                control_path = self._control_path(directory, local_port)
-            resolved.append(ResolvedForward(spec, local_port, control_path))
+                control_path = self._control_path(directory, caller_port)
+            resolved.append(ResolvedForward(spec, caller_port, control_path))
         return resolved
 
     @staticmethod
@@ -107,22 +107,22 @@ class ForwardManager(TunnelManager[ResolvedForward]):
             spec: The declared forward of a session on the local machine.
 
         Returns:
-            The specification, with its `remote_port` as the `local_port`.
+            The specification, with its `session_port` as the `caller_port`.
 
         Raises:
             ForwardConfigurationError: If the forward names another local port or target
                 host, where nothing would listen.
         """
         if (
-            spec.local_port not in {None, spec.remote_port}
+            spec.caller_port not in {None, spec.session_port}
             or spec.target_host != DEFAULT_TARGET_HOST
         ):
             msg = (
-                f"A local session reaches {spec.target_host}:{spec.remote_port} without a tunnel, "
+                f"A local session reaches {spec.target_host}:{spec.session_port} without a tunnel, "
                 "so it cannot be offered on another local address"
             )
             raise ForwardConfigurationError(msg)
-        return replace(spec, local_port=spec.remote_port)
+        return replace(spec, caller_port=spec.session_port)
 
     def _parse(self, raw: object) -> list[ResolvedForward]:
         """Decode the recorded forwards.
@@ -145,7 +145,7 @@ class ForwardManager(TunnelManager[ResolvedForward]):
             The forward, unchanged.
         """
         target_host, target_port = tunnel.target
-        binding = f"127.0.0.1:{tunnel.local_port}:{binding_address(target_host)}:{target_port}"
+        binding = f"127.0.0.1:{tunnel.caller_port}:{binding_address(target_host)}:{target_port}"
         await self._run_ssh(self._control_command(tunnel, "forward", "-L", binding))
         return tunnel
 
@@ -170,8 +170,8 @@ class ForwardManager(TunnelManager[ResolvedForward]):
             The error message.
         """
         return (
-            f"Could not forward local port {tunnel.local_port} to "
-            f"{tunnel.spec.target_host}:{tunnel.spec.remote_port}"
+            f"Could not forward local port {tunnel.caller_port} to "
+            f"{tunnel.spec.target_host}:{tunnel.spec.session_port}"
         )
 
 

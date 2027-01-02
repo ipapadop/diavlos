@@ -105,7 +105,7 @@ async def test_unknown_without_proc(
 def _owned_manager(path: str, runner: MasterRunner) -> ForwardManager:
     """A manager of one recorded forward with this control path."""
     registry = tmux_registry()
-    forward = ResolvedForward(ForwardSpec(remote_port=80), 9001, path, ResourceState.OWNED)
+    forward = ResolvedForward(ForwardSpec(session_port=80), 9001, path, ResourceState.OWNED)
     registry.update_session_data("h", {"forwards": [forward.to_dict()]})
     return ForwardManager("user@host", registry, "h", runner)
 

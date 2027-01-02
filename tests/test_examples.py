@@ -21,10 +21,10 @@ class _FakeSession:
     def __init__(self, host: str | None) -> None:
         self.host = host
 
-    async def exec_cmd(self, command: str, *, timeout: float) -> CommandResult:
+    async def run(self, command: str, *, timeout: float) -> CommandResult:
         return CommandResult(command, 0, "", "")
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         pass
 
     async def terminate(self) -> None:
@@ -97,7 +97,7 @@ def test_interactive_terminates_session(monkeypatch, failure: str | None) -> Non
 
     monkeypatch.setattr(_FakeSession, "terminate", terminate)
     if failure == "shell":
-        monkeypatch.setattr(_FakeSession, "interactive_shell", _raise(RuntimeError("shell failed")))
+        monkeypatch.setattr(_FakeSession, "attach", _raise(RuntimeError("shell failed")))
     elif failure is not None:
 
         def print_status(message: str) -> None:
@@ -121,10 +121,10 @@ def test_interactive_terminates_session(monkeypatch, failure: str | None) -> Non
 
 
 def _raise(error: Exception) -> Callable[[object], Awaitable[None]]:
-    async def interactive_shell(_self: object) -> None:
+    async def attach(_self: object) -> None:
         raise error
 
-    return interactive_shell
+    return attach
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -145,9 +145,9 @@ def test_forward_sends_concurrently(monkeypatch, capsys, failure: str | None) ->
     terminated = []
 
     class _ForwardSession:
-        forwards = (SimpleNamespace(local_port=server.server_address[1]),)
+        forwards = (SimpleNamespace(caller_port=server.server_address[1]),)
 
-        async def run_cmd(self, command: str) -> str:
+        async def send_command(self, command: str) -> str:
             return f"ran: {command}"
 
         async def terminate(self) -> None:

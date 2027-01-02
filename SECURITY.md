@@ -19,7 +19,7 @@ version, the session type and transport, and the steps to reproduce.
 
 Diavlos runs shell commands on local and remote hosts by design. It trusts its caller:
 
-- Diavlos executes the commands passed to `run_cmd()` and `exec_cmd()` as given, with the
+- Diavlos executes the commands passed to `send_command()` and `run()` as given, with the
   permissions of the user that runs them.
 - Host names, paths, session names, image names, and manifest contents must not come from untrusted
   users. Diavlos quotes them where it renders commands, but it does not decide whether a caller may
@@ -107,7 +107,7 @@ The root can be removed while the session runs, for example when `/tmp` is clean
 user who knows the handle can then create the root first. `ps` shows the handle once the session
 runs.
 
-Diavlos refuses such a root. `exec_cmd()`, copies, and new mounts fail and do not write into it.
+Diavlos refuses such a root. `run()`, copies, and new mounts fail and do not write into it.
 Termination leaves it alone. To prevent this, keep the session root in a [directory that only you can
 write to](docs/sessions.md#directory-of-the-session-root). Diavlos checks the owner and
 the mode of that directory, but not the directories above it.

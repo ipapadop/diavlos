@@ -31,10 +31,10 @@ async def work(diavlos: Diavlos, index: int, workspace: str) -> str:
         The output of the command.
     """
     session = await diavlos.create_session(
-        SessionType.TMUX, session_name=f"diavlos-parallel-{index}", workspace=workspace
+        SessionType.TMUX, name=f"diavlos-parallel-{index}", workspace=workspace
     )
     async with terminating(session):
-        result = await session.exec_cmd(f"sleep 2; echo result of worker {index}", timeout=60)
+        result = await session.run(f"sleep 2; echo result of worker {index}", timeout=60)
         return result.check().stdout.strip()
 
 
@@ -58,7 +58,7 @@ async def main() -> None:
     for task in tasks:
         print(task.result())
     print(f"All workers took {time.monotonic() - started:.1f} seconds")
-    print(f"Sessions left in the registry: {len(diavlos.list_sessions(include_incomplete=True))}")
+    print(f"Sessions left in the registry: {len(diavlos.list_handles(include_incomplete=True))}")
 
 
 if __name__ == "__main__":

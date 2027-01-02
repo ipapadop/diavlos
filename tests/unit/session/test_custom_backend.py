@@ -50,20 +50,20 @@ async def test_public_entry_point(diavlos: Diavlos, local_session_root: Path) ->
         assert isinstance(session, FifoShellSession)
         assert (root / SESSION_TYPE / "fifo").is_fifo()
         assert await session.runtime_status() is RuntimeStatus.PRESENT
-        record = diavlos.registry.get_session(session.handle_id)
+        record = diavlos.registry.get_record(session.handle_id)
         assert record["type"] == SESSION_TYPE
         assert record["user_data"] == {"owner": "me"}
 
-        (await session.exec_cmd("kept=value", timeout=30)).check()
-        result = await session.exec_cmd('echo "$kept"; echo oops >&2; (exit 3)', timeout=30)
+        (await session.run("kept=value", timeout=30)).check()
+        result = await session.run('echo "$kept"; echo oops >&2; (exit 3)', timeout=30)
         assert (result.exit_code, result.stdout, result.stderr) == (3, "value\n", "oops\n")
-        scoped = await session.exec_cmd('echo "$PWD $NAME"', cwd="/", env={"NAME": "n"}, timeout=30)
+        scoped = await session.run('echo "$PWD $NAME"', cwd="/", env={"NAME": "n"}, timeout=30)
         assert scoped.stdout == "/ n\n"
 
         with pytest.raises(SessionExecutionError, match="keeps no output"):
             await session.capture_output()
         with pytest.raises(SessionExecutionError, match="no terminal"):
-            await session.interactive_shell()
+            await session.attach()
     finally:
         await session.terminate()
 
@@ -71,7 +71,7 @@ async def test_public_entry_point(diavlos: Diavlos, local_session_root: Path) ->
         RuntimeStatus.ABSENT
     )
     assert not root.exists()
-    assert diavlos.registry.list_sessions(include_incomplete=True) == []
+    assert diavlos.registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.usefixtures("custom_types")
@@ -84,7 +84,7 @@ async def test_automatic_session(
 
     with pytest.raises(NoUsableToolError) as excinfo:
         await diavlos.create_auto_session(workspace=str(tmp_path))
-    assert excinfo.value.tools == [
+    assert excinfo.value.reasons == [
         ("tmux", "not installed"),
         ("screen", "not installed"),
         ("dtach", "not installed"),
@@ -102,15 +102,17 @@ async def test_automatic_session(
     workspace = tmp_path / "it's a workspace"
     workspace.mkdir()
 
-    session = await diavlos.create_auto_session(workspace=str(workspace), needs={Feature.JOBS})
+    session = await diavlos.create_auto_session(
+        workspace=str(workspace), required_features={Feature.JOBS}
+    )
     try:
-        record = diavlos.registry.get_session(session.handle_id)
+        record = diavlos.registry.get_record(session.handle_id)
         assert record["type"] == session.session_type == "workspace-shell"
-        assert (await session.exec_cmd("pwd", timeout=30)).stdout == f"{workspace}\n"
+        assert (await session.run("pwd", timeout=30)).stdout == f"{workspace}\n"
     finally:
         await session.terminate()
 
-    assert diavlos.registry.list_sessions(include_incomplete=True) == []
+    assert diavlos.registry.list_handles(include_incomplete=True) == []
 
 
 async def test_rebuild_and_terminate(diavlos: Diavlos, local_session_root: Path) -> None:
@@ -121,12 +123,12 @@ async def test_rebuild_and_terminate(diavlos: Diavlos, local_session_root: Path)
     try:
         rebuilt = await later.get_session(session.handle_id)
         assert isinstance(rebuilt, FifoShellSession)
-        assert (await rebuilt.exec_cmd("printf ok", timeout=30)).stdout == "ok"
+        assert (await rebuilt.run("printf ok", timeout=30)).stdout == "ok"
     finally:
         await later.terminate_session(session.handle_id)
 
     assert not Path(session_root_path(session.handle_id)).exists()
-    assert later.registry.list_sessions(include_incomplete=True) == []
+    assert later.registry.list_handles(include_incomplete=True) == []
 
 
 async def test_reconcile_vanished_runtime(diavlos: Diavlos, local_session_root: Path) -> None:
@@ -203,7 +205,7 @@ async def test_foreign_fifo_is_refused(
 async def test_umask_is_kept(diavlos: Diavlos) -> None:
     session = await diavlos.create_session(SESSION_TYPE)
     try:
-        assert (await session.exec_cmd("umask", timeout=30)).stdout == await diavlos.transport.run(
+        assert (await session.run("umask", timeout=30)).stdout == await diavlos.transport.run(
             "umask"
         )
     finally:
@@ -222,7 +224,7 @@ async def test_ended_shell_does_not_block(
         )
 
         with pytest.raises(TransportError):
-            await session.run_cmd("echo never")
+            await session.send_command("echo never")
     finally:
         await session.terminate()
 

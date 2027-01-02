@@ -21,7 +21,7 @@ from diavlos import (
     SessionFactory,
     SessionRegistry,
     SessionSetupError,
-    register_session,
+    register_session_type,
     terminating,
 )
 from diavlos.command import enter_directory
@@ -276,7 +276,7 @@ class FifoShellRuntime(Runtime):
         return f"{cls.own_processes_command(cls._pattern(fifo))} >/dev/null"
 
 
-@register_session(SESSION_TYPE)
+@register_session_type(SESSION_TYPE)
 class FifoShellSession(SpooledSession):
     """A Diavlos session backed by a shell that reads its commands from a FIFO."""
 
@@ -335,7 +335,7 @@ class FifoShellSession(SpooledSession):
         """
         return {"handle_id": self.handle_id}
 
-    async def run_cmd(self, command: str) -> str:
+    async def send_command(self, command: str) -> str:
         """Send a command to the shell without waiting for it to finish.
 
         Args:
@@ -360,10 +360,10 @@ class FifoShellSession(SpooledSession):
         Raises:
             SessionExecutionError: Always.
         """
-        msg = "A FIFO shell keeps no output; use exec_cmd() to read the output of a command"
+        msg = "A FIFO shell keeps no output; use run() to read the output of a command"
         raise SessionExecutionError(msg)
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         """Refuse, because the shell has no terminal.
 
         Raises:
@@ -407,7 +407,7 @@ async def main() -> None:
             print(f"Session ready. Handle: {session.handle_id}")
 
             print("\n--- Step 2: Running a command and reading its result ---")
-            result = await session.exec_cmd('greeting=hello; echo "$greeting from $$"', timeout=30)
+            result = await session.run('greeting=hello; echo "$greeting from $$"', timeout=30)
             print(f"Exit code {result.exit_code}: {result.stdout.strip()}")
 
             print("\n--- Step 3: Reconnecting from the registry record ---")
@@ -416,7 +416,7 @@ async def main() -> None:
             )
             if reconnected is not None:
                 # The shell keeps its state between commands and between entry points.
-                kept = await reconnected.exec_cmd('echo "$greeting again"', timeout=30)
+                kept = await reconnected.run('echo "$greeting again"', timeout=30)
                 print(f"Reconnected to a {type(reconnected).__name__}: {kept.stdout.strip()}")
         print("\n--- Step 4: Terminated the session ---")
     except DiavlosError as e:

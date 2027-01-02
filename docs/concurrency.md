@@ -18,15 +18,15 @@ of their own.
 
 ### Work that Diavlos overlaps
 
-- `Session.sync_from_manifest()` runs up to `max_workers` transfers at once, four by default. It
+- `Session.push_manifest()` runs up to `max_concurrency` transfers at once, four by default. It
   reports failures in manifest order, but transfers can finish in any order. If entries overwrite
-  one another, such as a file copied over a directory copied earlier, pass `max_workers=1` to run
+  one another, such as a file copied over a directory copied earlier, pass `max_concurrency=1` to run
   them in manifest order.
 - Mount health probes and forward health checks run concurrently when a session owns several mounts
   or forwards.
-- `Diavlos.reconcile()` probes up to `max_workers` runtimes at once, four by default.
+- `Diavlos.reconcile()` probes up to `max_concurrency` runtimes at once, four by default.
 
-A `Session` subclass that overrides `sync_local_to_remote()` must let several calls run at once.
+A `Session` subclass that overrides `push()` must let several calls run at once.
 
 ### Work that stays sequential
 
@@ -60,7 +60,7 @@ other limits, which the sections below state.
 
 ### Commands
 
-- **`exec_cmd()` and Docker `run_cmd()`**: The command that the call started in a session keeps
+- **`run()`**: The command that the call started in a session keeps
   running, as it does after a timeout. In a tmux session, the call that starts the command gets the
   10 seconds above, so a command that you cancel at its start can still run.
 - **`LocalTransport.run()`**: The command runs in a session of its own, without a terminal and with
@@ -69,9 +69,9 @@ other limits, which the sections below state.
 - **`SSHTransport` with `batch_mode=True`**: Commands and copies also run in a session of their own,
   so Ctrl-C at a terminal reaches them only as the cancellation. Without `batch_mode`, Ctrl-C also
   ends the `ssh` at once. Use `batch_mode=True` unless `ssh` must prompt.
-- **`interactive()` and `interactive_shell()`**: An `interactive()` command shares the terminal with
+- **`interactive()` and `attach()`**: An `interactive()` command shares the terminal with
   your program. It gets SIGHUP and one second to restore the terminal settings, and is then killed.
-  `interactive_shell()` ends its attach in this way.
+  `attach()` ends its attach in this way.
 - **`LocalTransport.interactive()` with a compound command**: Only the shell of the command is
   killed. Start the last program with `exec`, so that it takes the place of the shell.
 
@@ -81,21 +81,21 @@ A cancelled `create_session()`, `add_mounts()`, `add_forwards()`, or `add_revers
 releases what it made, as a failed one does, and then raises the cancellation. Three cases differ.
 
 **The release does not finish.** If the release fails, or is itself cancelled and does not end
-within 10 seconds, Diavlos keeps the record. `Diavlos.cleanup_session()` releases the remainder. A
-warning in the log names a mount or forward that was left.
+within 10 seconds, Diavlos keeps the record. `Diavlos.release_incomplete_session()` releases the
+remainder. A warning in the log names a mount or forward that was left.
 
 **A step may still take effect.** A step on the session host can fail after the cancellation, or not
 end in time. Diavlos then releases nothing and keeps the record. A warning names a session that was
-being created. `Diavlos.cleanup_session()` releases it once the host answers again.
+being created. `Diavlos.release_incomplete_session()` releases it once the host answers again.
 
 If the call was `add_mounts()`, the mount in progress stays recorded in the running session:
 
 - `remove_mount()` releases it.
-- `reconcile_mounts()` and the next `get_session()` keep the mount if it exists.
+- `restore_mounts()` and the next `get_session()` keep the mount if it exists.
   Otherwise, they give it up.
 - Mounts that the call had already made stay.
 
-`remove_mount()`, `reconcile_mounts()`, `get_session()`, and a release first stop an `sshfs` that is
+`remove_mount()`, `restore_mounts()`, `get_session()`, and a release first stop an `sshfs` that is
 still connecting on the session host.
 
 **A container is starting.** Nothing can stop the start of a container, which may pull the image

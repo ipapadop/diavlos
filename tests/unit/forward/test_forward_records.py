@@ -14,8 +14,8 @@ def test_parse_empty(raw: object) -> None:
 
 def test_parse_keeps_tunnel_target() -> None:
     record = {
-        "spec": {"remote_port": 80, "local_port": 8080, "target_host": "127.0.0.1"},
-        "local_port": 8080,
+        "spec": {"session_port": 80, "caller_port": 8080, "target_host": "127.0.0.1"},
+        "caller_port": 8080,
         "control_path": "/run/forward",
         "state": "owned",
         "connect_host": "172.18.0.2",

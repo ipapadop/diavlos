@@ -73,11 +73,11 @@ def _manager(
     return ForwardManager(host, registry or tmux_registry(), "h", runner or FakeRunner())
 
 
-def _forward(local_port: int = 8080, *, tunnelled: bool = True, **kwargs: Any) -> ResolvedForward:
+def _forward(caller_port: int = 8080, *, tunnelled: bool = True, **kwargs: Any) -> ResolvedForward:
     return ResolvedForward(
-        ForwardSpec(remote_port=80),
-        local_port,
-        f"{CONTROL_DIRECTORY}/fwd-h-{local_port}" if tunnelled else "",
+        ForwardSpec(session_port=80),
+        caller_port,
+        f"{CONTROL_DIRECTORY}/fwd-h-{caller_port}" if tunnelled else "",
         **kwargs,
     )
 
@@ -85,8 +85,8 @@ def _forward(local_port: int = 8080, *, tunnelled: bool = True, **kwargs: Any) -
 def test_specs_reject_shared_local_port() -> None:
     """`validate_specs` rejects two forwards on one local port."""
     specs = [
-        ForwardSpec(remote_port=80, local_port=9000),
-        ForwardSpec(remote_port=80, local_port=9000),
+        ForwardSpec(session_port=80, caller_port=9000),
+        ForwardSpec(session_port=80, caller_port=9000),
     ]
 
     with pytest.raises(ForwardConfigurationError, match="same local port"):
@@ -98,11 +98,11 @@ def test_resolve_chooses_port() -> None:
     manager = ForwardManager("user@host", tmux_registry(), "h", FakeRunner())
 
     resolved = manager.resolve(
-        [ForwardSpec(remote_port=80, local_port=9111), ForwardSpec(remote_port=443)]
+        [ForwardSpec(session_port=80, caller_port=9111), ForwardSpec(session_port=443)]
     )
 
-    assert resolved[0].local_port == 9111
-    assert resolved[1].local_port not in {0, 9111}
+    assert resolved[0].caller_port == 9111
+    assert resolved[1].caller_port not in {0, 9111}
     assert all(forward.state is ResourceState.PLANNED for forward in resolved)
     assert all("fwd-h-" in forward.control_path for forward in resolved)
 
@@ -111,15 +111,18 @@ def test_resolve_local_owns_no_tunnel() -> None:
     """A session on this machine already reaches its own ports."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
-    resolved = manager.resolve([ForwardSpec(remote_port=9111, local_port=9111)])
+    resolved = manager.resolve([ForwardSpec(session_port=9111, caller_port=9111)])
 
     assert resolved[0].tunnelled is False
-    assert resolved[0].local_port == 9111
+    assert resolved[0].caller_port == 9111
 
 
 @pytest.mark.parametrize(
     "spec",
-    [ForwardSpec(remote_port=80, local_port=9111), ForwardSpec(remote_port=5432, target_host="db")],
+    [
+        ForwardSpec(session_port=80, caller_port=9111),
+        ForwardSpec(session_port=5432, target_host="db"),
+    ],
 )
 def test_resolve_local_rejects_tunnel(spec: ForwardSpec) -> None:
     """Without a tunnel, nothing would listen on the port the forward names."""
@@ -133,21 +136,21 @@ def test_resolve_published_other_port() -> None:
     """A local container publishes its port at whichever local port the forward names."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
-    resolved = manager.resolve([ForwardSpec(remote_port=80, local_port=9111)], published=True)
+    resolved = manager.resolve([ForwardSpec(session_port=80, caller_port=9111)], published=True)
 
-    assert resolved[0].local_port == 9111
+    assert resolved[0].caller_port == 9111
 
 
 def test_resolve_local_keeps_port() -> None:
     """Without a tunnel, nothing listens on any port but the session's own."""
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
-    resolved = manager.resolve([ForwardSpec(remote_port=8123), ForwardSpec(remote_port=8124)])
+    resolved = manager.resolve([ForwardSpec(session_port=8123), ForwardSpec(session_port=8124)])
 
-    assert [forward.local_port for forward in resolved] == [8123, 8124]
+    assert [forward.caller_port for forward in resolved] == [8123, 8124]
     assert [forward.spec for forward in resolved] == [
-        ForwardSpec(remote_port=8123),
-        ForwardSpec(remote_port=8124),
+        ForwardSpec(session_port=8123),
+        ForwardSpec(session_port=8124),
     ]
 
 
@@ -156,7 +159,7 @@ def test_resolve_local_rejects_duplicate() -> None:
     manager = ForwardManager(None, tmux_registry(), "h", FakeRunner())
 
     with pytest.raises(ForwardConfigurationError, match="same local port"):
-        manager.resolve([ForwardSpec(remote_port=8123), ForwardSpec(remote_port=8123)])
+        manager.resolve([ForwardSpec(session_port=8123), ForwardSpec(session_port=8123)])
 
 
 async def test_start_records_each_master() -> None:
@@ -164,7 +167,7 @@ async def test_start_records_each_master() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     manager = ForwardManager("user@host", registry, "h", runner)
-    forwards = manager.resolve([ForwardSpec(remote_port=80, local_port=9111)])
+    forwards = manager.resolve([ForwardSpec(session_port=80, caller_port=9111)])
 
     owned = await manager.start(forwards)
 
@@ -182,9 +185,9 @@ async def test_start_records_each_master() -> None:
             "-L 127.0.0.1:9111:127.0.0.1:80 -- user@host"
         )
     ]
-    recorded = registry.get_session("h")["data"]["forwards"]
+    recorded = registry.get_record("h")["data"]["forwards"]
     assert recorded[0]["state"] == "owned"
-    assert recorded[0]["local_port"] == 9111
+    assert recorded[0]["caller_port"] == 9111
 
 
 async def test_start_uses_connect_target() -> None:
@@ -192,7 +195,7 @@ async def test_start_uses_connect_target() -> None:
     runner = FakeRunner()
     manager = ForwardManager("user@host", tmux_registry(), "h", runner)
     forward = ResolvedForward(
-        ForwardSpec(remote_port=80),
+        ForwardSpec(session_port=80),
         9111,
         f"{CONTROL_DIRECTORY}/fwd-h-9111",
         connect_host="127.0.0.1",
@@ -217,7 +220,7 @@ async def test_start_failure_releases_started() -> None:
         await manager.start(forwards)
 
     assert any("-O exit" in command and "9001" in command for command in runner.commands)
-    assert registry.get_session("h")["data"]["forwards"] == []
+    assert registry.get_record("h")["data"]["forwards"] == []
 
 
 async def test_start_local_runs_nothing() -> None:
@@ -259,7 +262,7 @@ async def test_reconcile_without_forwards() -> None:
     registry = tmux_registry()
 
     assert await _manager(registry=registry).reconcile() == []
-    assert "forwards" not in registry.get_session("h")["data"]
+    assert "forwards" not in registry.get_record("h")["data"]
 
 
 async def test_reconcile_moves_changed_only() -> None:
@@ -272,7 +275,7 @@ async def test_reconcile_moves_changed_only() -> None:
     )
 
     def retarget(forward: ResolvedForward) -> ResolvedForward:
-        if forward.local_port == 9002:
+        if forward.caller_port == 9002:
             return replace(forward, connect_host="10.0.0.5", connect_port=80)
         return forward
 
@@ -283,7 +286,7 @@ async def test_reconcile_moves_changed_only() -> None:
         f"ssh -F /dev/null -S {CONTROL_DIRECTORY}/fwd-h-9002 -O exit -- user@host"
     ]
     assert runner.forwarded[0].endswith("-L 127.0.0.1:9002:10.0.0.5:80 -- user@host")
-    recorded = registry.get_session("h")["data"]["forwards"]
+    recorded = registry.get_record("h")["data"]["forwards"]
     assert [record["state"] for record in recorded] == ["owned", "owned"]
 
 
@@ -295,7 +298,7 @@ async def test_release_exits_each_master() -> None:
     await _manager(registry=registry, runner=runner).release_all()
 
     assert any("-O exit" in command for command in runner.commands)
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "released"
 
 
 async def test_release_accepts_dead_master() -> None:
@@ -342,7 +345,7 @@ async def test_release_reports_failures() -> None:
         await _manager(registry=registry, runner=runner).release_all()
 
     assert error.value.failures[0].locator == "9001"
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "owned"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "owned"
 
 
 async def test_release_skips_unstarted() -> None:
@@ -360,7 +363,7 @@ async def test_release_without_forwards() -> None:
 
     await _manager(registry=registry).release_all()
 
-    assert "forwards" not in registry.get_session("h")["data"]
+    assert "forwards" not in registry.get_record("h")["data"]
 
 
 def test_items_is_empty_without_a_record() -> None:
@@ -375,7 +378,7 @@ async def test_items_sees_other_manager() -> None:
 
     await first.start([_forward(9001)])
 
-    assert [forward.local_port for forward in second.items] == [9001]
+    assert [forward.caller_port for forward in second.items] == [9001]
 
 
 @pytest.mark.parametrize("raw_forwards", [{}, False, [None], [[]]])
@@ -393,7 +396,7 @@ def test_resolve_rejects_forwarded_port() -> None:
     _record(registry, _forward(9001, state=ResourceState.OWNED))
 
     with pytest.raises(ForwardConfigurationError, match="already forwarded"):
-        _manager(registry=registry).resolve([ForwardSpec(remote_port=80, local_port=9001)])
+        _manager(registry=registry).resolve([ForwardSpec(session_port=80, caller_port=9001)])
 
 
 def test_resolve_avoids_taken_ports(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,13 +422,13 @@ def test_resolve_avoids_taken_ports(monkeypatch: pytest.MonkeyPatch) -> None:
 
     resolved = _manager(registry=registry).resolve(
         [
-            ForwardSpec(remote_port=80),
-            ForwardSpec(remote_port=81),
-            ForwardSpec(remote_port=82, local_port=9002),
+            ForwardSpec(session_port=80),
+            ForwardSpec(session_port=81),
+            ForwardSpec(session_port=82, caller_port=9002),
         ]
     )
 
-    assert [forward.local_port for forward in resolved] == [9003, 9004, 9002]
+    assert [forward.caller_port for forward in resolved] == [9003, 9004, 9002]
 
 
 async def test_start_appends_to_record() -> None:
@@ -435,9 +438,9 @@ async def test_start_appends_to_record() -> None:
 
     added = await _manager(registry=registry).start([_forward(9002)])
 
-    assert [forward.local_port for forward in added] == [9002]
-    recorded = registry.get_session("h")["data"]["forwards"]
-    assert [(record["local_port"], record["state"]) for record in recorded] == [
+    assert [forward.caller_port for forward in added] == [9002]
+    recorded = registry.get_record("h")["data"]["forwards"]
+    assert [(record["caller_port"], record["state"]) for record in recorded] == [
         (9001, "owned"),
         (9002, "owned"),
     ]
@@ -450,8 +453,8 @@ async def test_start_replaces_planned_record() -> None:
 
     await _manager(registry=registry).start([_forward(9001)])
 
-    recorded = registry.get_session("h")["data"]["forwards"]
-    assert [(record["local_port"], record["state"]) for record in recorded] == [(9001, "owned")]
+    recorded = registry.get_record("h")["data"]["forwards"]
+    assert [(record["caller_port"], record["state"]) for record in recorded] == [(9001, "owned")]
 
 
 async def test_start_failure_keeps_existing() -> None:
@@ -465,8 +468,8 @@ async def test_start_failure_keeps_existing() -> None:
         await _manager(registry=registry, runner=runner).start([_forward(9002)])
 
     assert not any("-O exit" in command and "9001" in command for command in runner.commands)
-    recorded = registry.get_session("h")["data"]["forwards"]
-    assert [record["local_port"] for record in recorded] == [9001]
+    recorded = registry.get_record("h")["data"]["forwards"]
+    assert [record["caller_port"] for record in recorded] == [9001]
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -490,7 +493,7 @@ async def test_remove_closes_one(*, cancelled: bool) -> None:
     assert [command for command in runner.commands if "-O exit" in command] == [
         f"ssh -F /dev/null -S {CONTROL_DIRECTORY}/fwd-h-9002 -O exit -- user@host"
     ]
-    assert [r["local_port"] for r in registry.get_session("h")["data"]["forwards"]] == [9001]
+    assert [r["caller_port"] for r in registry.get_record("h")["data"]["forwards"]] == [9001]
 
 
 async def test_remove_rejects_unknown_port() -> None:
@@ -546,7 +549,7 @@ async def test_start_that_cannot_be_saved_closes_its_tunnels(failing_save: int) 
         port for port in (9001, 9002) if f"fwd-h-{port} -O exit" in "\n".join(runner.commands)
     }
     assert started == closed == ({9001} if failing_save == 2 else {9001, 9002})
-    assert [tunnel.local_port for tunnel in manager.items] == [9000]
+    assert [tunnel.caller_port for tunnel in manager.items] == [9000]
 
 
 async def test_remove_failure_keeps_record() -> None:
@@ -560,7 +563,7 @@ async def test_remove_failure_keeps_record() -> None:
     with pytest.raises(ForwardCleanupError):
         await _manager(registry=registry, runner=runner).remove(9001)
 
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "owned"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "owned"
 
 
 async def test_reconcile_drops_unstarted() -> None:
@@ -576,10 +579,10 @@ async def test_reconcile_drops_unstarted() -> None:
 
     restored = await _manager(registry=registry, runner=runner).reconcile()
 
-    assert [forward.local_port for forward in restored] == [9001]
+    assert [forward.caller_port for forward in restored] == [9001]
     assert len(runner.opened) == 1
     assert "9001" in runner.opened[0]
-    assert [r["local_port"] for r in registry.get_session("h")["data"]["forwards"]] == [9001]
+    assert [r["caller_port"] for r in registry.get_record("h")["data"]["forwards"]] == [9001]
 
 
 async def test_start_brackets_ipv6() -> None:
@@ -588,7 +591,7 @@ async def test_start_brackets_ipv6() -> None:
     manager = ForwardManager("user@host", tmux_registry(), "h", runner)
 
     await manager.start(
-        manager.resolve([ForwardSpec(remote_port=80, local_port=9111, target_host="::1")])
+        manager.resolve([ForwardSpec(session_port=80, caller_port=9111, target_host="::1")])
     )
 
     assert runner.forwarded[0].endswith("-L '127.0.0.1:9111:[::1]:80' -- user@host")
@@ -601,7 +604,7 @@ async def test_rejects_a_host_ssh_would_misread(host: str) -> None:
     manager = ForwardManager(host, tmux_registry(), "h", runner)
 
     with pytest.raises(ForwardSetupError):
-        await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9111)]))
+        await manager.start(manager.resolve([ForwardSpec(session_port=80, caller_port=9111)]))
     with pytest.raises(ForwardSetupError, match="SSH host"):
         manager._control_command(_forward(9111), "check")
     assert runner.opened == []
@@ -614,14 +617,14 @@ async def test_bad_host_releases_no_tunnels() -> None:
 
     await ForwardManager("", registry, "h", FakeRunner()).release_all()
 
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "released"
+    assert registry.get_record("h")["data"]["forwards"][0]["state"] == "released"
 
 
 async def test_control_ignores_ssh_config() -> None:
     runner = FakeRunner()
     manager = ForwardManager("user@host", tmux_registry(), "h", runner)
 
-    await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9111)]))
+    await manager.start(manager.resolve([ForwardSpec(session_port=80, caller_port=9111)]))
     await manager.release_all()
 
     control = [command for command in runner.commands if " -O " in command]
@@ -641,10 +644,10 @@ async def test_start_failure_closes_master() -> None:
     _fail_on(runner, "-O forward")
 
     with pytest.raises(ForwardSetupError, match="Could not forward local port 9111"):
-        await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9111)]))
+        await manager.start(manager.resolve([ForwardSpec(session_port=80, caller_port=9111)]))
 
     assert any("-O exit" in command for command in runner.commands)
-    assert registry.get_session("h")["data"]["forwards"] == []
+    assert registry.get_record("h")["data"]["forwards"] == []
 
 
 async def test_reconcile_restarts_unowned_master() -> None:
@@ -717,7 +720,7 @@ async def test_failed_start_log(
             ),
         )
     ]
-    assert [r["local_port"] for r in registry.get_session("h")["data"]["forwards"]] == [9001]
+    assert [r["caller_port"] for r in registry.get_record("h")["data"]["forwards"]] == [9001]
     assert SENSITIVE not in caplog.text
 
 
@@ -899,7 +902,7 @@ async def test_reconcile_restores_the_others() -> None:
 
     assert isinstance(raised.value.__cause__, TransportError)
     assert [forward.state.value for forward in manager.items] == ["acquiring", "owned", "acquiring"]
-    assert [forward.local_port for forward in await manager.remove(9001)] == [9002, 9003]
+    assert [forward.caller_port for forward in await manager.remove(9001)] == [9002, 9003]
 
 
 @pytest.mark.parametrize(("alive", "state"), [(True, "owned"), (False, "acquiring")])

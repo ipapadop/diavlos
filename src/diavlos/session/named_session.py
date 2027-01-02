@@ -23,7 +23,7 @@ class NamedSessionData(SessionResourceData, total=True):
 
     handle_id: str
     host: str | None
-    session_name: str
+    name: str
     workspace: str
 
 
@@ -34,12 +34,12 @@ class NamedSession(SpooledSession):
         transport: The transport object for shell and file operations.
         handle_id: The unique handle identifier for the session.
         host: The host string, such as `user@address`, or `None` for local.
-        session_name: The name of the tmux or screen session.
+        name: The name of the tmux or screen session.
         workspace: The path to the workspace directory on the remote host.
         registry: The session registry instance for persistence.
     """
 
-    session_name: str
+    name: str
     workspace: str
 
     def __init__(
@@ -48,7 +48,7 @@ class NamedSession(SpooledSession):
         *,
         handle_id: str,
         host: str | None,
-        session_name: str,
+        name: str,
         workspace: str,
         registry: SessionRegistry,
         mount_manager: MountManager | None = None,
@@ -61,7 +61,7 @@ class NamedSession(SpooledSession):
             transport: The transport object for shell and file operations.
             handle_id: The unique handle identifier for the session.
             host: The host string, such as `user@address`, or `None` for local.
-            session_name: The name of the tmux or screen session.
+            name: The name of the tmux or screen session.
             workspace: The path to the workspace directory on the remote host.
             registry: The session registry instance for persistence.
             mount_manager: The manager of the session's mounts, or `None` to build one.
@@ -81,7 +81,7 @@ class NamedSession(SpooledSession):
             forward_manager=forward_manager,
             reverse_forward_manager=reverse_forward_manager,
         )
-        self.session_name = session_name
+        self.name = name
         self.workspace = workspace
 
     @classmethod
@@ -102,7 +102,7 @@ class NamedSession(SpooledSession):
             transport,
             handle_id=data["handle_id"],
             host=data.get("host"),
-            session_name=data["session_name"],
+            name=data["name"],
             workspace=data["workspace"],
             registry=registry,
         )
@@ -115,9 +115,9 @@ class NamedSession(SpooledSession):
         Returns:
             The session data naming the runtime, and the handle, which proves its owner.
         """
-        return {"handle_id": self.handle_id, "session_name": self.session_name}
+        return {"handle_id": self.handle_id, "name": self.name}
 
-    async def run_cmd(self, command: str) -> str:
+    async def send_command(self, command: str) -> str:
         """Send a command to the session's shell without waiting for it to finish.
 
         Args:
@@ -132,7 +132,7 @@ class NamedSession(SpooledSession):
         """
         logger.debug("Sending a command to session %r", self.handle_id)
         await self._deliver(command)
-        return f"Command sent to {self.session_type} session: {self.session_name}"
+        return f"Command sent to {self.session_type} session: {self.name}"
 
     @classmethod
     def _automatic_name(cls, request: AutomaticRequest) -> str:
@@ -144,6 +144,6 @@ class NamedSession(SpooledSession):
         Raises:
             SessionNameError: If the name isn't valid.
         """
-        name = request.session_name or f"diavlos-{secrets.token_hex(4)}"
+        name = request.name or f"diavlos-{secrets.token_hex(4)}"
         cast("type[NamedRuntime]", cls.runtime_class).validate_session_name(name)
         return name

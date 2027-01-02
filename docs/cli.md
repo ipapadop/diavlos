@@ -45,7 +45,7 @@ go before `COMMAND`:
 | `cancel` | `HANDLE JOB` | | Ends a job, or keeps it from starting |
 | `remove-job` | `HANDLE JOB` | | Deletes the output of a job that has ended |
 | `push` | `HANDLE LOCAL REMOTE` | | [Copies](#file-copies) a file or directory from this machine to a session |
-| `push-manifest` | `HANDLE MANIFEST` | `--base-path DIR`, `--max-workers N` | [Copies](#copies-from-a-manifest) the files that a JSON manifest lists from this machine to a session |
+| `push-manifest` | `HANDLE MANIFEST` | `--base-path DIR`, `--max-concurrency N` | [Copies](#copies-from-a-manifest) the files that a JSON manifest lists from this machine to a session |
 | `pull` | `HANDLE REMOTE LOCAL` | | [Copies](#file-copies) a file or directory from a session to this machine |
 | `forward` | `HANDLE REMOTE_PORT` | `--local-port PORT`, `--target-host ADDRESS` | Makes a port of a session reachable on this machine, and prints the local port. See [Port forwards](#port-forwards) |
 | `reverse-forward` | `HANDLE LOCAL_PORT` | `--remote-port PORT`, `--local-host ADDRESS` | Makes a port of this machine reachable from a session, and prints the `ADDRESS:PORT` to use there |
@@ -145,7 +145,7 @@ always means the same session.
 | Status | Meaning |
 |---|---|
 | `active` | The session runs |
-| `vanished` | The runtime of the session is gone. `reconcile` or `terminate` releases what is left |
+| `ended` | The runtime of the session is gone. `reconcile` or `terminate` releases what is left |
 | `incomplete` | The session is being created, or its creation or release was interrupted |
 | `unusable` | The [record cannot be read](#records-that-cannot-be-read) |
 | `unreachable` | The session host did not answer, so the status is not known |
@@ -323,7 +323,7 @@ diavlos-cli push-manifest "$handle" manifest.json
 [Copy the files of a manifest](sessions.md#copy-the-files-of-a-manifest) describes the format, the
 placeholders, and the environment variables. `--base-path` names the directory of each relative
 `src`, instead of that of the manifest. The copies run concurrently. To run them in the order of the
-manifest, set `--max-workers 1`.
+manifest, set `--max-concurrency 1`.
 
 If a copy fails, the others still run. The command then exits with 1, and prints a `not copied` line
 for each failure.
@@ -382,7 +382,7 @@ These options of `create docker` configure the container. Without them, the imag
 | `--memory SIZE`, `--cpus N` | Limits the memory, such as `2g`, and the CPUs, such as `1.5` |
 | `--gpus N` | Attaches a number of GPUs, or `all` |
 | `--device DEVICE` | Adds a device of the host. It can be repeated |
-| `--mount-root DIR` | Lets [`mount`](#mounts) mount directories under `DIR` while the container runs. It needs `--source-host` |
+| `--late-mount-root DIR` | Lets [`mount`](#mounts) mount directories under `DIR` while the container runs. It needs `--source-host` |
 
 For any other option of Docker, use the library. See [Container
 options](sessions.md#container-options).
@@ -412,7 +412,7 @@ them:
 | `--sshfs-option NAME[=VALUE]` | Passes an option to SSHFS. It can be repeated |
 
 The first mount of a session needs `--source-host`. All mounts of a session use the same options, so
-you can leave them out later. A container takes mounts only if you created it with `--mount-root`,
+you can leave them out later. A container takes mounts only if you created it with `--late-mount-root`,
 and each target must be directly under that directory. See [Docker
 sessions](sshfs-mounts.md#docker-sessions) for what the Docker host needs.
 
@@ -461,7 +461,7 @@ options](sessions.md#container-options), and [Custom backends](custom-backends.m
 
 **Caution:** Use a registry file from one machine only, and always with the same `DOCKER_HOST` and
 `TMUX_TMPDIR`. A session without `--host` is recorded as local, and its record does not name the
-machine. From another machine, the session looks vanished, and `reconcile` deletes its record while
+machine. From another machine, the session looks ended, and `reconcile` deletes its record while
 the session still runs. If machines share your home directory, give each
 machine its own `DIAVLOS_REGISTRY`.
 

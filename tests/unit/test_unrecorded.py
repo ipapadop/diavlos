@@ -86,7 +86,7 @@ def _root(parent: Path, handle_id: str, *directories: str) -> Path:
 
 
 def _tmux(handle_id: str, name: str = "work", problem: str | None = None) -> MarkedRuntime:
-    return MarkedRuntime(handle_id, name, {"session_name": name, "workspace": ""}, problem)
+    return MarkedRuntime(handle_id, name, {"name": name, "workspace": ""}, problem)
 
 
 def _diavlos(registry: SessionRegistry | None = None) -> Diavlos:
@@ -123,7 +123,7 @@ async def test_finds_each_kind_and_leaves_out_the_recorded(parent: Path, marked:
     _root(parent, "left")
     _root(parent, "known")
     registry = SessionRegistry()
-    registry.set_session("known", tmux_data("known"), SessionType.TMUX)
+    registry.set_record("known", tmux_data("known"), SessionType.TMUX)
 
     report = await _diavlos(registry).find_unrecorded_sessions()
 
@@ -151,9 +151,7 @@ async def test_terminate_releases_the_runtime_and_then_the_root(
     assert session.session_root == str(root)
     assert not root.exists()
     assert other.exists()
-    assert [(record["type"], record["data"]["session_name"]) for record in released] == [
-        ("tmux", "work")
-    ]
+    assert [(record["type"], record["data"]["name"]) for record in released] == [("tmux", "work")]
     # The release of the runtime must leave the root, in which something can be mounted.
     assert released[0]["data"]["session_root"] == {"path": str(root), "state": "released"}
 
@@ -226,7 +224,7 @@ async def test_terminate_refuses_a_recorded_session(
     marked[SessionType.TMUX] = [_tmux("t")]
     root = _root(parent, "t")
     registry = SessionRegistry()
-    registry.set_session("t", tmux_data("t"), SessionType.TMUX)
+    registry.set_record("t", tmux_data("t"), SessionType.TMUX)
     with pytest.raises(SessionStateError, match="has a record"):
         await _diavlos(registry).terminate_unrecorded_session("t")
     assert root.exists()
@@ -349,7 +347,7 @@ async def test_containers_are_found_by_their_label(monkeypatch: pytest.MonkeyPat
     assert client.containers.list.call_args.kwargs["all"] is True
     # The data fits the schema of a record.
     data = found[0].data | {"handle_id": "h", "host": None, "session_root": {}}
-    SessionRegistry().set_session("h", data, SessionType.DOCKER)
+    SessionRegistry().set_record("h", data, SessionType.DOCKER)
 
 
 async def test_docker_that_does_not_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,7 +415,7 @@ def test_command_line_refuses_a_recorded_session(
 ) -> None:
     marked[SessionType.TMUX] = [_tmux("h")]
     registry = cli.RegistryFile(parent / "state" / "r.json").read()
-    registry.set_session("h", tmux_data("h"), SessionType.TMUX)
+    registry.set_record("h", tmux_data("h"), SessionType.TMUX)
     assert _run(parent, "terminate", "--unrecorded", "h") == cli.FAILURE
     assert "diavlos-cli terminate h" in capsys.readouterr().err
     assert _run(parent, "list", "--unrecorded", "--json") == 0

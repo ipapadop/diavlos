@@ -102,9 +102,9 @@ def _add(
     host: str | None = None,
     state: SessionRecordState = SessionRecordState.ACTIVE,
 ) -> None:
-    data = tmux_data(handle_id, runtime={"session_name": f"diavlos-{handle_id}", "state": "owned"})
+    data = tmux_data(handle_id, runtime={"name": f"diavlos-{handle_id}", "state": "owned"})
     data["host"] = host
-    registry.set_session(handle_id, data, SessionType.TMUX, state=state)
+    registry.set_record(handle_id, data, SessionType.TMUX, state=state)
 
 
 @contextlib.contextmanager
@@ -152,7 +152,7 @@ def _run(file: cli.RegistryFile, *arguments: str) -> int:
 
 
 def _handles(file: cli.RegistryFile) -> list[str]:
-    return file.read().list_sessions(include_incomplete=True)
+    return file.read().list_handles(include_incomplete=True)
 
 
 @pytest.mark.parametrize("content", ["{", "[]"])
@@ -199,7 +199,7 @@ def test_list_asks_own_hosts(
         ("a", None, "active", None),
         ("b", "far", "active", None),
         ("c", "down", "unreachable", "x"),
-        ("d", None, "vanished", None),
+        ("d", None, "ended", None),
     ]
 
 
@@ -218,12 +218,12 @@ def test_reconcile_uses_own_hosts(
 
     assert _run(file, "reconcile", "--dry-run") == cli.FAILURE
     assert _handles(file) == ["a", "b", "c", "d"]
-    assert "a: vanished, would be released" in capsys.readouterr().out
+    assert "a: ended, would be released" in capsys.readouterr().out
 
     assert _run(file, "reconcile") == cli.FAILURE
     assert _handles(file) == ["b", "c", "d"]
     output = capsys.readouterr()
-    assert output.out == "b: active, kept\nd: incomplete, kept\na: vanished, released\n"
+    assert output.out == "b: active, kept\nd: incomplete, kept\na: ended, released\n"
     assert output.err == "c: x\n"
 
     assert _run(file, "reconcile", "--incomplete") == cli.FAILURE
@@ -243,7 +243,7 @@ def test_reconcile_rechecks_under_lock(
 
     async def outdated_probe(_registry: SessionRegistry) -> dict[str, cli.SessionStatus]:
         async with file.session("h"):
-            return {"h": cli.SessionStatus.INCOMPLETE, "gone": cli.SessionStatus.VANISHED}
+            return {"h": cli.SessionStatus.INCOMPLETE, "gone": cli.SessionStatus.ENDED}
 
     monkeypatch.setattr(cli, "probe", outdated_probe)
 
@@ -308,8 +308,8 @@ def test_an_unknown_handle_is_an_error(
 
 
 def _add_named(registry: SessionRegistry, handle_id: str, name: str) -> None:
-    data = tmux_data(handle_id, runtime={"session_name": name, "state": "owned"})
-    registry.set_session(handle_id, {**data, "session_name": name}, SessionType.TMUX)
+    data = tmux_data(handle_id, runtime={"name": name, "state": "owned"})
+    registry.set_record(handle_id, {**data, "name": name}, SessionType.TMUX)
 
 
 @pytest.mark.parametrize(
@@ -362,12 +362,12 @@ def test_a_container_and_an_unnamed_session(
         "runtime": {"name": "box", "state": "owned"},
     }
     root = {"path": "/tmp/diavlos-session-dock1", "state": "planned"}
-    registry.set_session(
+    registry.set_record(
         "dock1",
         {"handle_id": "dock1", "host": None, **docker, "session_root": root},
         SessionType.DOCKER,
     )
-    record = registry.get_session("dock1")
+    record = registry.get_record("dock1")
     assert record is not None
     assert cli.session_name(record) == "box"
     assert cli.session_name({"type": SessionType.DTACH, "data": {}}) is None
@@ -453,16 +453,16 @@ def test_exec_does_not_hold_lock(
     session = MagicMock()
     session.__enter__.return_value = session
 
-    async def exec_cmd(command: str, *, timeout: float | None, **_scope: Any) -> CommandResult:
+    async def run(command: str, *, timeout: float | None, **_scope: Any) -> CommandResult:
         with _held(file, "h"):
             return CommandResult(command, 3, "out", f"err {timeout}")
 
-    session.exec_cmd = AsyncMock(side_effect=exec_cmd)
+    session.run = AsyncMock(side_effect=run)
     monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=session))
 
     assert _run(file, "exec", "--timeout", "500", "h", *words) == 3
 
-    assert session.exec_cmd.call_args.args == (command,)
+    assert session.run.call_args.args == (command,)
     assert capsys.readouterr() == ("out", "err 500.0")
     session.__exit__.assert_called_once()
 
@@ -470,7 +470,7 @@ def test_exec_does_not_hold_lock(
 @pytest.mark.parametrize(
     ("arguments", "session_type", "options"),
     [
-        (["tmux", "work", "sub"], "tmux", {"session_name": "work", "workspace": "{cwd}/sub"}),
+        (["tmux", "work", "sub"], "tmux", {"name": "work", "workspace": "{cwd}/sub"}),
         (
             ["dtach", "/w", "--keep-log", "--host", "far"],
             "dtach",
@@ -479,7 +479,7 @@ def test_exec_does_not_hold_lock(
         (
             ["tmux", "work", "/w", "--session-root-parent", "/data"],
             "tmux",
-            {"session_name": "work", "workspace": "/w", "session_root_parent": "/data"},
+            {"name": "work", "workspace": "/w", "session_root_parent": "/data"},
         ),
         (
             ["dtach", "/w", "--session-root-parent", "/data"],
@@ -505,8 +505,8 @@ def test_exec_does_not_hold_lock(
                 "image": "alpine",
                 "name": None,
                 "forwards": [
-                    ForwardSpec(remote_port=80),
-                    ForwardSpec(remote_port=443, local_port=8443),
+                    ForwardSpec(session_port=80),
+                    ForwardSpec(session_port=443, caller_port=8443),
                 ],
                 "options": ContainerOptions(),
                 "late_mount_root": None,
@@ -518,7 +518,7 @@ def test_exec_does_not_hold_lock(
                 *("docker", "alpine", "--env", "A=1", "--env", "B=x=y", "--env", "A=2"),
                 *("--workdir", "/w", "--user", "1:2", "--command", "sleep 9", "--memory", "1g"),
                 *("--cpus", "1.5", "--gpus", "all", "--device", "/dev/fuse", "--network", "net"),
-                *("--mount-root", "/mnt", "--source-host", "me@here", "--source-port", "2222"),
+                *("--late-mount-root", "/mnt", "--source-host", "me@here", "--source-port", "2222"),
                 *("--identity-file", "/k", "--known-hosts-file", "/h"),
                 *("--sshfs-option", "cache=no"),
             ],
@@ -586,10 +586,10 @@ def test_attach_exit_status(
     session.__enter__.return_value = session
     session.__exit__.return_value = False
 
-    async def interactive_shell() -> None:
+    async def attach() -> None:
         await LocalTransport().interactive("exit 130")
 
-    session.interactive_shell = interactive_shell
+    session.attach = attach
     monkeypatch.setattr(cli, "open_session", AsyncMock(return_value=session))
 
     assert _run(file, "attach", "h") == 130
@@ -600,10 +600,10 @@ def test_attach_exit_status(
 @pytest.mark.parametrize(
     ("arguments", "method"),
     [
-        (["exec", "h", "sleep 1000"], "exec_cmd"),
-        (["push", "h", "big", "/big"], "sync_local_to_remote"),
-        (["pull", "h", "/big", "big"], "sync_remote_to_local"),
-        (["push-manifest", "h", "m.json"], "sync_from_manifest"),
+        (["exec", "h", "sleep 1000"], "run"),
+        (["push", "h", "big", "/big"], "push"),
+        (["pull", "h", "/big", "big"], "pull"),
+        (["push-manifest", "h", "m.json"], "push_manifest"),
     ],
 )
 def test_time_limit_covers_rebuild_only(
@@ -693,14 +693,14 @@ def test_commands_share_a_session_with_nothing_to_restore(
     """Otherwise, two commands that start at the same time would fail."""
     session = _session_mock()
     session.transport = LocalTransport()
-    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    session.run.return_value = CommandResult("true", 0, "", "")
     monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=session))
     _add(file.read(), "h")
     with _held(file, "h", alone=False):
         assert _run(file, "exec", "h", "true") == 0
         assert _run(file, "terminate", "h") == cli.FAILURE
 
-        forward = ResolvedForward(ForwardSpec(remote_port=80), local_port=8080)
+        forward = ResolvedForward(ForwardSpec(session_port=80), caller_port=8080)
         file.read().update_session_data("h", {"forwards": [forward.to_dict()]})
         assert _run(file, "exec", "h", "true") == cli.FAILURE
 
@@ -861,7 +861,7 @@ def test_interrupted_create(
             await settled(asyncio.sleep(step_seconds), grace=None)
         except asyncio.CancelledError as exc:
             if not was_abandoned(exc):
-                self.registry.delete_session("new")
+                self.registry.delete_record("new")
             raise
         finally:
             if again is not None:
@@ -886,11 +886,15 @@ def test_interrupted_create(
         (["/w", "--host", "far", "--label", "me"], {"workspace": "/w"}),
         (
             ["/w", "--need", "attach", "--need", "jobs", "--session-root-parent", "/data"],
-            {"workspace": "/w", "needs": ["attach", "jobs"], "session_root_parent": "/data"},
+            {
+                "workspace": "/w",
+                "required_features": ["attach", "jobs"],
+                "session_root_parent": "/data",
+            },
         ),
         (
             ["/w", "--need", "isolation", "--image", "alpine"],
-            {"workspace": "/w", "needs": ["isolation"], "image": "alpine"},
+            {"workspace": "/w", "required_features": ["isolation"], "image": "alpine"},
         ),
     ],
 )
@@ -917,7 +921,7 @@ def test_create_auto(
 
     assert _run(file, "create", "auto", *arguments) == 0
 
-    expected = {"needs": [], "image": None, "session_root_parent": None} | options
+    expected = {"required_features": [], "image": None, "session_root_parent": None} | options
     expected["workspace"] = expected["workspace"].format(cwd=Path.cwd())
     [(host, kwargs, user_data)] = created
     assert (host, kwargs) == ("far" if "far" in arguments else None, expected)
@@ -1236,7 +1240,7 @@ async def test_a_slow_save_does_not_block_the_event_loop(
 def test_exec_keeps_the_whole_of_a_long_output(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    session.exec_cmd.return_value = CommandResult("make", 3, _numbered(21), "err\n")
+    session.run.return_value = CommandResult("make", 3, _numbered(21), "err\n")
 
     assert _run(file, "exec", "--max-lines", "20", "h", "make") == 3
 
@@ -1256,7 +1260,7 @@ def test_exec_keeps_the_whole_of_a_long_output(
 def test_exec_prints_all_that_it_cannot_keep(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    session.exec_cmd.return_value = CommandResult("make", 0, _numbered(99), "")
+    session.run.return_value = CommandResult("make", 0, _numbered(99), "")
     file.path.parent.mkdir(parents=True)
     file.path.with_name("sessions.json.output").touch()  # in the place of the directory
 
@@ -1376,7 +1380,7 @@ def test_status_shows_the_jobs_and_forwards(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _add(file.read(), "h", host="box")
-    session.forwards = [ResolvedForward(ForwardSpec(remote_port=80), 8080)]
+    session.forwards = [ResolvedForward(ForwardSpec(session_port=80), 8080)]
     session.reverse_forwards = []
     session.list_jobs.return_value = [_job()]
     printed = (
@@ -1412,7 +1416,7 @@ def test_status_of_all_sessions(
         if handle_id == "down":
             msg = "no route"
             raise TransportError(msg)
-        special = {"gone": cli.SessionStatus.VANISHED, "new": cli.SessionStatus.INCOMPLETE}
+        special = {"gone": cli.SessionStatus.ENDED, "new": cli.SessionStatus.INCOMPLETE}
         return special.get(handle_id, cli.SessionStatus.ACTIVE)
 
     session = _session_mock()
@@ -1443,7 +1447,7 @@ def test_status_of_all_sessions(
         "ok": ("active", None),
         "broken": ("active", "bad record"),
         "forwards": ("active", None),
-        "gone": ("vanished", None),
+        "gone": ("ended", None),
         "down": ("unreachable", "no route"),
         "new": ("incomplete", None),
     }
@@ -1487,7 +1491,7 @@ def test_status_of_a_session_that_ended(
     assert _run(file, "status", "h") == 0
 
     out = capsys.readouterr().out
-    assert "status: vanished\n" in out
+    assert "status: ended\n" in out
     assert f"{'a' * 32}  finished   make\n" in out
 
 
@@ -1503,8 +1507,8 @@ def test_push_and_pull_name_the_source_first(file: cli.RegistryFile, session: Ma
     assert _run(file, "push", "h", "here", "/there") == 0
     assert _run(file, "pull", "h", "/there", "here") == 0
 
-    session.sync_local_to_remote.assert_awaited_once_with("here", "/there")
-    session.sync_remote_to_local.assert_awaited_once_with("/there", "here")
+    session.push.assert_awaited_once_with("here", "/there")
+    session.pull.assert_awaited_once_with("/there", "here")
 
 
 def test_create_screen_takes_no_session_root_parent(
@@ -1528,27 +1532,27 @@ def test_create_refuses_a_malformed_forward(
 
 
 @pytest.mark.parametrize(
-    ("options", "base_path", "max_workers"),
-    [([], None, None), (["--base-path", "data", "--max-workers", "1"], "data", 1)],
+    ("options", "base_path", "max_concurrency"),
+    [([], None, None), (["--base-path", "data", "--max-concurrency", "1"], "data", 1)],
 )
 def test_push_manifest(
     file: cli.RegistryFile,
     session: MagicMock,
     options: list[str],
     base_path: str | None,
-    max_workers: int | None,
+    max_concurrency: int | None,
 ) -> None:
     assert _run(file, "push-manifest", *options, "h", "m.json") == 0
 
-    session.sync_from_manifest.assert_awaited_once_with(
-        "m.json", base_path, max_workers=max_workers
+    session.push_manifest.assert_awaited_once_with(
+        "m.json", base_path, max_concurrency=max_concurrency
     )
 
 
 def test_push_manifest_names_each_failed_copy(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    session.sync_from_manifest.side_effect = BatchSyncError(
+    session.push_manifest.side_effect = BatchSyncError(
         "2 transfers failed",
         [SyncFailure(SyncMapping(name, "/d"), TransportError("no\x1b")) for name in ("a", "b\n")],
     )
@@ -1565,7 +1569,7 @@ def test_push_manifest_names_each_failed_copy(
 def test_failed_copy_is_an_error(
     file: cli.RegistryFile, session: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    session.sync_remote_to_local.side_effect = TransportError("no such file")
+    session.pull.side_effect = TransportError("no such file")
 
     assert _run(file, "pull", "h", "/there", "here") == cli.FAILURE
 
@@ -1637,16 +1641,16 @@ def changing(file: cli.RegistryFile, monkeypatch: pytest.MonkeyPatch) -> Iterato
     registry = file.read()
     _add(registry, "h")
     yield session
-    assert file.read().get_session("h")["data"]["workspace"] == "/changed"
+    assert file.read().get_record("h")["data"]["workspace"] == "/changed"
 
 
 @pytest.mark.parametrize(
     ("options", "spec"),
     [
-        ([], ForwardSpec(remote_port=80)),
+        ([], ForwardSpec(session_port=80)),
         (
             ["--local-port", "8080", "--target-host", "db"],
-            ForwardSpec(remote_port=80, local_port=8080, target_host="db"),
+            ForwardSpec(session_port=80, caller_port=8080, target_host="db"),
         ),
     ],
 )
@@ -1668,10 +1672,10 @@ def test_forward_prints_the_local_port(
 @pytest.mark.parametrize(
     ("options", "spec", "remote_host", "printed"),
     [
-        ([], ReverseForwardSpec(local_port=1883), "127.0.0.1", "127.0.0.1:4000"),
+        ([], ReverseForwardSpec(caller_port=1883), "127.0.0.1", "127.0.0.1:4000"),
         (
             ["--remote-port", "4000", "--local-host", "broker"],
-            ReverseForwardSpec(local_port=1883, remote_port=4000, local_host="broker"),
+            ReverseForwardSpec(caller_port=1883, session_port=4000, target_host="broker"),
             "fd00::1",
             "[fd00::1]:4000",
         ),
@@ -1687,7 +1691,7 @@ def test_reverse_forward_prints_the_address(
     printed: str,
 ) -> None:
     changing.add_reverse_forwards.return_value = [
-        ResolvedReverseForward(spec, 4000, remote_host=remote_host)
+        ResolvedReverseForward(spec, 4000, session_host=remote_host)
     ]
 
     assert _run(file, "reverse-forward", *options, "h", "1883") == 0
@@ -1703,11 +1707,14 @@ def test_a_forward_is_removed(file: cli.RegistryFile, changing: MagicMock, comma
     getattr(changing, command.replace("-", "_")).assert_awaited_once_with(8080)
 
 
+@pytest.mark.parametrize("port", ["0", "65536", "http"])
 def test_an_invalid_port_is_an_error(
-    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str]
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], port: str
 ) -> None:
-    assert _run(file, "forward", "h", "0") == cli.FAILURE
-    assert "remote_port must be between" in capsys.readouterr().err
+    """The error names the option of the command line, not the field of the library."""
+    with pytest.raises(SystemExit):
+        _run(file, "forward", "h", "80", "--local-port", port)
+    assert f"--local-port: '{port}' is not a port" in capsys.readouterr().err
 
 
 def test_forwards_lists_both_directions(
@@ -1716,11 +1723,13 @@ def test_forwards_lists_both_directions(
     session.forwards = [
         # The tunnel to a container connects elsewhere than the port that was asked for.
         ResolvedForward(
-            ForwardSpec(remote_port=80), 8080, state=ResourceState.OWNED, connect_host="172.17.0.2"
+            ForwardSpec(session_port=80), 8080, state=ResourceState.OWNED, connect_host="172.17.0.2"
         )
     ]
     session.reverse_forwards = [
-        ResolvedReverseForward(ReverseForwardSpec(local_port=1883), 4000, remote_host="172.17.0.1")
+        ResolvedReverseForward(
+            ReverseForwardSpec(caller_port=1883), 4000, session_host="172.17.0.1"
+        )
     ]
 
     assert _run(file, "forwards", "h") == 0
@@ -1771,12 +1780,12 @@ def test_links_name_files_that_exist(page: str) -> None:
     ("options", "message"),
     [
         (["--source-host", "me@here"], "need each other"),
-        (["--mount-root", "/mnt"], "need each other"),
-        (["--mount-root", "/mnt", "--source-port", "22"], "need --source-host"),
+        (["--late-mount-root", "/mnt"], "need each other"),
+        (["--late-mount-root", "/mnt", "--source-port", "22"], "need --source-host"),
         (["--source-port", "22"], "need --source-host"),
         (["--source-port", "0"], "need --source-host"),
         (
-            ["--mount-root", "/mnt", "--source-host", "me@here", "--source-port", "0"],
+            ["--late-mount-root", "/mnt", "--source-host", "me@here", "--source-port", "0"],
             "port must be between 1",
         ),
         (["--cpus", "0"], "cpus must be more than zero"),
@@ -1853,7 +1862,7 @@ def test_exec_refuses_ready_stdin_without_starting_or_consuming_it(
     tmp_path: Path,
     source: str,
 ) -> None:
-    session.exec_cmd.return_value = CommandResult("cat > keep", 0, "", "")
+    session.run.return_value = CommandResult("cat > keep", 0, "", "")
     if source == "pipe":
         read_fd, write_fd = os.pipe()
         os.write(write_fd, b"new")
@@ -1871,7 +1880,7 @@ def test_exec_refuses_ready_stdin_without_starting_or_consuming_it(
     error = capsys.readouterr().err
     assert "standard input" in error
     assert "push" in error
-    session.exec_cmd.assert_not_awaited()
+    session.run.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -1885,7 +1894,7 @@ def test_exec_accepts_empty_or_closed_stdin(
     tmp_path: Path,
     source: str,
 ) -> None:
-    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    session.run.return_value = CommandResult("true", 0, "", "")
     with contextlib.ExitStack() as stack:
         if source in {"empty-pipe", "open-pipe"}:
             read_fd, write_fd = os.pipe()
@@ -1912,7 +1921,7 @@ def test_exec_accepts_empty_or_closed_stdin(
                 stream.close()
         monkeypatch.setattr(sys, "stdin", stream)
         assert _run(file, "exec", "h", "true") == 0
-    session.exec_cmd.assert_awaited_once()
+    session.run.assert_awaited_once()
     error = capsys.readouterr().err
     if source == "open-pipe":
         assert "standard input" in error
@@ -1929,24 +1938,24 @@ def test_exec_warns_when_input_pending_count_is_unavailable(
 ) -> None:
     read_fd, write_fd = os.pipe()
     os.close(write_fd)
-    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    session.run.return_value = CommandResult("true", 0, "", "")
     with os.fdopen(read_fd) as stream:
         monkeypatch.setattr(sys, "stdin", stream)
         monkeypatch.setattr(fcntl, "ioctl", MagicMock(side_effect=OSError("unsupported")))
         assert _run(file, "exec", "h", "true") == 0
-    session.exec_cmd.assert_awaited_once()
+    session.run.assert_awaited_once()
     assert "standard input" in capsys.readouterr().err
 
 
 def test_exec_and_start_pass_the_scope(file: cli.RegistryFile, session: MagicMock) -> None:
-    session.exec_cmd.return_value = CommandResult("true", 0, "", "")
+    session.run.return_value = CommandResult("true", 0, "", "")
     session.start_job.return_value = _job()
     scope = {"cwd": "/w", "env": {"A": "x y"}}
 
     for command in ("exec", "start"):
         assert _run(file, command, "--cwd", "/w", "--env", "A=x y", "h", "true") == 0
 
-    session.exec_cmd.assert_awaited_once_with("true", timeout=None, **scope)
+    session.run.assert_awaited_once_with("true", timeout=None, **scope)
     session.start_job.assert_awaited_once_with("true", **scope)
 
 
@@ -1957,7 +1966,7 @@ def test_exec_failure_prints_partial_output(
     capsys: pytest.CaptureFixture[str],
     error_type: type[SessionTimeoutError | SessionExecutionError],
 ) -> None:
-    session.exec_cmd.side_effect = error_type("no result", stdout="out", stderr="err")
+    session.run.side_effect = error_type("no result", stdout="out", stderr="err")
 
     assert _run(file, "exec", "--timeout", "1", "h", "true") == cli.FAILURE
 
@@ -1981,9 +1990,7 @@ def test_an_ended_session_is_kept(
     arguments: list[str],
 ) -> None:
     """Only `terminate` and `reconcile` release it, also if it left no jobs."""
-    monkeypatch.setattr(
-        Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.VANISHED)
-    )
+    monkeypatch.setattr(Diavlos, "session_status", AsyncMock(return_value=cli.SessionStatus.ENDED))
     monkeypatch.setattr(Diavlos, "get_session", AsyncMock(return_value=None))
     monkeypatch.setattr(Diavlos, "get_ended_session", AsyncMock(return_value=None))
     _add(file.read(), "h")

@@ -43,7 +43,7 @@ INTERRUPT_TRAP = f" trap {shlex.quote(_INTERRUPT)} INT"
 """The line that lets `DtachRuntime.interrupt()` end a command without ending the shell.
 
 The shell of a dtach session reads a pipe, so by default it ends on `SIGINT`. The trap acts only
-while `diavlos_running` is set, which it is for an `exec_cmd()` command. Elsewhere, a `return` would
+while `diavlos_running` is set, which it is for a `run()` command. Elsewhere, a `return` would
 end a zsh.
 
 A `return` leaves only the innermost function or script, and the caller of that goes on. In bash,
@@ -54,7 +54,7 @@ in turn. `_INTERRUPT_RESET` ends that. Other shells have no such means, so they 
 _INTERRUPT_RESET = (
     ' [ "${diavlos_running-}" != stop ] || { trap - DEBUG; shopt -u extdebug; }; diavlos_running='
 )
-"""The line that follows each `exec_cmd()` command, and undoes what `INTERRUPT_TRAP` did."""
+"""The line that follows each `run()` command, and undoes what `INTERRUPT_TRAP` did."""
 
 
 def interruptible(line: str) -> str:

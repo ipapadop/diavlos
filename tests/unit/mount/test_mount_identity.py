@@ -87,7 +87,7 @@ def _manager(target: Path, tag: str | None) -> tuple[MountManager, SessionRegist
         directory_created=True,
         tag=tag,
     )
-    registry.set_session(
+    registry.set_record(
         "handle",
         tmux_data(
             "handle",
@@ -100,7 +100,7 @@ def _manager(target: Path, tag: str | None) -> tuple[MountManager, SessionRegist
 
 
 def _recorded(registry: SessionRegistry) -> list[ResolvedMount]:
-    record = registry.get_session("handle")
+    record = registry.get_record("handle")
     assert record is not None
     return [ResolvedMount.from_dict(item) for item in record["data"]["mounts"]]
 

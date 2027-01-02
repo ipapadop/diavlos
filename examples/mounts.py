@@ -40,9 +40,9 @@ async def use_mounts(session: Session, declared: MountSpec, added: MountSpec) ->
     """
     print("\n--- Step 2: Using the read-only mount ---")
     target = shlex.quote(declared.target_path)
-    result = await session.exec_cmd(f"cat {target}/note.txt", timeout=30)
+    result = await session.run(f"cat {target}/note.txt", timeout=30)
     print(f"Read: {result.check().stdout.strip()}")
-    result = await session.exec_cmd(f"touch {target}/new.txt", timeout=30)
+    result = await session.run(f"touch {target}/new.txt", timeout=30)
     print(f"Write refused: {not result.ok}")
 
     print("\n--- Step 3: Adding a read-write mount ---")
@@ -51,7 +51,7 @@ async def use_mounts(session: Session, declared: MountSpec, added: MountSpec) ->
     for mount in session.mounts:
         print(f"{mount.spec.source_path} is at {mount.spec.target_path} ({mount.spec.access})")
     target = shlex.quote(added.target_path)
-    (await session.exec_cmd(f"echo from the session > {target}/reply.txt", timeout=30)).check()
+    (await session.run(f"echo from the session > {target}/reply.txt", timeout=30)).check()
     reply = Path(added.source_path) / "reply.txt"
     print(f"The caller received: {reply.read_text(encoding='utf-8').strip()}")
 
@@ -65,7 +65,7 @@ async def main() -> None:
     """Create a remote tmux session with a mount, add another mount, and release both."""
     parser = argparse.ArgumentParser(description="Mount directories of this machine in a session.")
     parser.add_argument("host", help="SSH host string (e.g., user@host)")
-    parser.add_argument("session_name", help="Name of the tmux session")
+    parser.add_argument("name", help="Name of the tmux session")
     parser.add_argument("workspace", help="Remote workspace directory, as an absolute path")
     parser.add_argument(
         "source_host", help="user@host that the session host uses to reach this machine over SSH"
@@ -104,7 +104,7 @@ async def main() -> None:
             print(f"--- Step 1: Creating a tmux session on {args.host} with a mount ---")
             session = await diavlos.create_session(
                 SessionType.TMUX,
-                session_name=args.session_name,
+                name=args.name,
                 workspace=args.workspace,
                 mounts=[declared],
                 mount_config=config,

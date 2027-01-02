@@ -18,8 +18,9 @@ class AutomaticRequest:
 
     Attributes:
         workspace: The directory the session starts in. It is on the host, or in the container if
-            `needs` has `Feature.ISOLATION`. A relative path on the host starts with `./`.
-        needs: The features that the session must have.
+            `required_features` has `Feature.ISOLATION`. A relative path on the host starts with
+            `./`.
+        required_features: The features that the session must have.
         image: The container image, or `None`. Given only with `Feature.ISOLATION`.
         mounts: The caller directories the session mounts.
         mount_config: The SSHFS configuration of the mounts, or `None`.
@@ -27,19 +28,19 @@ class AutomaticRequest:
         reverse_forwards: The ports of the caller's machine to make reachable from the session.
         session_root_parent: The normalized absolute directory on the host that holds the
             session root, or `None` for `/tmp`.
-        session_name: The name that the user sees in the tool, or `None` for a generated one. A type
+        name: The name that the user sees in the tool, or `None` for a generated one. A type
             whose sessions have no name ignores it.
     """
 
     workspace: str
-    needs: frozenset[Feature]
+    required_features: frozenset[Feature]
     image: str | None
     mounts: tuple[MountSpec, ...]
     mount_config: SSHFSConfig | None
     forwards: tuple[ForwardSpec, ...]
     reverse_forwards: tuple[ReverseForwardSpec, ...]
     session_root_parent: str | None
-    session_name: str | None = None
+    name: str | None = None
 
     def resource_options(self) -> dict[str, Any]:
         """Return the arguments that every built-in type takes under the same name.

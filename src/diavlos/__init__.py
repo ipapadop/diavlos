@@ -50,7 +50,7 @@ from .session import (
     Session,
     SessionFactory,
     TmuxSession,
-    register_session,
+    register_session_type,
     terminating,
 )
 from .session_type import SessionType
@@ -130,7 +130,7 @@ __all__: list[str] = [
     "UnreadableRecord",
     "UnrecordedReport",
     "UnrecordedSession",
-    "register_session",
+    "register_session_type",
     "resolve_manifest",
     "terminating",
 ]

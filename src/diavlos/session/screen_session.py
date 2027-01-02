@@ -24,7 +24,7 @@ from diavlos.transport import Transport
 
 from .named_session import NamedSession, NamedSessionData
 from .session import Session
-from .session_factory import register_session
+from .session_factory import register_session_type
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class ScreenSessionData(NamedSessionData, total=True):
     """Registry data for a screen session."""
 
 
-@register_session(SessionType.SCREEN)
+@register_session_type(SessionType.SCREEN)
 class ScreenSession(NamedSession):
     """A Diavlos session backed by a GNU Screen session.
 
@@ -55,7 +55,7 @@ class ScreenSession(NamedSession):
         transport: The transport object for shell and file operations.
         handle_id: The unique handle identifier for the session.
         host: The host string, such as `user@address`, or `None` for local.
-        session_name: The name of the screen session.
+        name: The name of the screen session.
         workspace: The path to the workspace directory on the remote host.
         registry: The session registry instance for persistence.
     """
@@ -75,7 +75,7 @@ class ScreenSession(NamedSession):
         transport: Transport,
         registry: SessionRegistry,
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = None,
         mounts: Sequence[MountSpec] = (),
@@ -88,7 +88,7 @@ class ScreenSession(NamedSession):
         Args:
             transport: The transport instance to use for session initialization.
             registry: The session registry instance for storing metadata.
-            session_name: The name the screen session uses.
+            name: The name the screen session uses.
             workspace: The working directory the screen session starts in.
             host: The host string, such as `user@address`, or `None` for local.
             mounts: The caller directories the session mounts on the destination host.
@@ -110,7 +110,7 @@ class ScreenSession(NamedSession):
         runtime = ScreenRuntime(
             transport,
             registry,
-            session_name=session_name,
+            name=name,
             workspace=workspace,
             host=host,
         )
@@ -125,7 +125,7 @@ class ScreenSession(NamedSession):
             transport,
             handle_id=handle_id,
             host=runtime.host,
-            session_name=runtime.session_name,
+            name=runtime.name,
             workspace=runtime.workspace,
             registry=registry,
         )
@@ -148,7 +148,7 @@ class ScreenSession(NamedSession):
             msg = "screen does not support session_root_parent"
             raise ValueError(msg)
         return {
-            "session_name": cls._automatic_name(request),
+            "name": cls._automatic_name(request),
             "workspace": request.workspace,
             **request.resource_options(),
         }
@@ -171,9 +171,7 @@ class ScreenSession(NamedSession):
         screen_dir = str(runtime.session_directory(self.handle_id))
         # A name of its own, so that no other capture reads or removes the file.
         capture_file = f"{screen_dir}/hardcopy-{secrets.token_hex(4)}"
-        hardcopy = runtime.window_command(
-            screen_dir, self.session_name, ("hardcopy", "-h", capture_file)
-        )
+        hardcopy = runtime.window_command(screen_dir, self.name, ("hardcopy", "-h", capture_file))
         quoted = shlex.quote(capture_file)
         # screen writes the file after the command has returned, or never if the window is gone.
         command = (
@@ -186,10 +184,10 @@ class ScreenSession(NamedSession):
         try:
             return await self.transport.run(command)
         except Exception as exc:
-            msg = f"Could not capture output from screen session {self.session_name!r}"
+            msg = f"Could not capture output from screen session {self.name!r}"
             raise SessionExecutionError(msg) from exc
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         """Attach the terminal to the screen session."""
         logger.debug("Attaching to session %r", self.handle_id)
         runtime = cast("type[ScreenRuntime]", self.runtime_class)
@@ -197,7 +195,7 @@ class ScreenSession(NamedSession):
         # Not `exec SCREENDIR=...`, which takes the assignment for the name of the program.
         await self.transport.interactive(
             f"export SCREENDIR={shlex.quote(screen_dir)}; "
-            f"exec {shlex.quote(runtime.executable)} -S {shlex.quote(self.session_name)} -r"
+            f"exec {shlex.quote(runtime.executable)} -S {shlex.quote(self.name)} -r"
         )
 
     async def _send_line(self, line: str) -> None:
@@ -227,7 +225,7 @@ class ScreenSession(NamedSession):
             for start in range(0, len(chunks), _CHUNKS_IN_A_CALL):
                 batch = chunks[start : start + _CHUNKS_IN_A_CALL]
                 typed = runtime.window_command(
-                    screen_dir, self.session_name, *(("stuff", chunk) for chunk in batch)
+                    screen_dir, self.name, *(("stuff", chunk) for chunk in batch)
                 )
                 output = await self.transport.run(
                     f"if {condition}; then {typed}; else printf {_NO_SHELL}; fi"

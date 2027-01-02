@@ -100,7 +100,7 @@ class SessionFactory:
     @classmethod
     async def rebuild(
         cls,
-        session_type_val: str,
+        session_type: str,
         data: dict[str, Any],
         transport: Transport,
         registry: SessionRegistry,
@@ -108,7 +108,7 @@ class SessionFactory:
         """Reconstruct a session instance from registry data.
 
         Args:
-            session_type_val: The string value of the session type.
+            session_type: The string value of the session type.
             data: The raw data from the session registry.
             transport: The transport instance to use for the session.
             registry: The session registry instance.
@@ -119,7 +119,7 @@ class SessionFactory:
         Raises:
             ValueError: If no class is registered for the session type.
         """
-        session_class = await cls._get_session_class(session_type_val)
+        session_class = await cls._get_session_class(session_type)
         logger.debug("Rebuilding session %r from its record", data.get("handle_id"))
         return await session_class.from_registry_data(data, transport, registry)
 
@@ -216,7 +216,7 @@ class SessionFactory:
     @classmethod
     async def create(
         cls,
-        session_type_val: SessionType | str,
+        session_type: SessionType | str,
         transport: Transport,
         registry: SessionRegistry,
         **kwargs: Any,
@@ -224,7 +224,7 @@ class SessionFactory:
         """Create a new session of the specified type and initialize its remote environment.
 
         Args:
-            session_type_val: The type of session to create: a `SessionType`, or the name of
+            session_type: The type of session to create: a `SessionType`, or the name of
                 a registered session type.
             transport: The transport instance to use for the session.
             registry: The session registry instance.
@@ -238,7 +238,7 @@ class SessionFactory:
             ValueError: If no class is registered for the session type.
             KeyError: If the created session didn't register itself; it is terminated.
         """
-        session_class = await cls._get_session_class(session_type_val)
+        session_class = await cls._get_session_class(session_type)
         user_data = kwargs.pop("user_data", None)
         session = await session_class.create(transport, registry, **kwargs)
         try:
@@ -256,11 +256,11 @@ class SessionFactory:
         return session
 
     @classmethod
-    async def _get_session_class(cls, session_type_val: SessionType | str) -> type[Session]:
+    async def _get_session_class(cls, session_type: SessionType | str) -> type[Session]:
         """Return the registered class for a session type.
 
         Args:
-            session_type_val: A `SessionType`, or the name of a registered session type.
+            session_type: A `SessionType`, or the name of a registered session type.
 
         Returns:
             The registered session class.
@@ -268,19 +268,19 @@ class SessionFactory:
         Raises:
             ValueError: If the type has no registered class.
         """
-        session_class = cls._session_classes.get(session_type_val)
-        if session_class is None and session_type_val in _LAZY_BACKENDS:
+        session_class = cls._session_classes.get(session_type)
+        if session_class is None and session_type in _LAZY_BACKENDS:
             # Importing the module registers its class. The Docker SDK takes long enough to import
             # that it would hold up the event loop.
-            await call_in_thread(partial(importlib.import_module, _LAZY_BACKENDS[session_type_val]))
-            session_class = cls._session_classes.get(session_type_val)
+            await call_in_thread(partial(importlib.import_module, _LAZY_BACKENDS[session_type]))
+            session_class = cls._session_classes.get(session_type)
         if session_class is None:
-            msg = f"No session class registered for type: {session_type_val}"
+            msg = f"No session class registered for type: {session_type}"
             raise ValueError(msg)
         return session_class
 
 
-def register_session(session_type: str) -> Callable[[type[_S]], type[_S]]:
+def register_session_type(session_type: str) -> Callable[[type[_S]], type[_S]]:
     """Return a decorator that registers a session class with `SessionFactory`.
 
     A new name adds a session type, which `Diavlos.create_session()` then takes and the

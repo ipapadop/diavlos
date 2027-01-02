@@ -24,7 +24,7 @@ from diavlos.tools import Feature
 from diavlos.transport import Transport
 
 from .session import Session
-from .session_factory import register_session
+from .session_factory import register_session_type
 from .spooled_session import SpooledSession
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ class DtachSessionData(SessionResourceData, total=True):
     stop_timeout: int
 
 
-@register_session(SessionType.DTACH)
+@register_session_type(SessionType.DTACH)
 class DtachSession(SpooledSession):
     """A Diavlos session backed by a dtach process.
 
@@ -204,7 +204,8 @@ class DtachSession(SpooledSession):
             reverse_forwards: The ports of the caller's machine to make reachable from the session.
             stop_timeout: The number of whole seconds, zero or more, the dtach process has to exit
                 on `SIGTERM` before it is sent `SIGKILL` when the session is released. It is
-                recorded, so `cleanup_session()` and `reconcile()` in a later process use it too.
+                recorded, so `release_incomplete_session()` and `reconcile()` in a later process use
+                it too.
             session_root_parent: The absolute directory on the session host that holds the
                 session root, or `None` for `/tmp`. It must exist, and other users must not be able
                 to replace what is in it. At most 37 bytes, because it is
@@ -257,8 +258,8 @@ class DtachSession(SpooledSession):
     def automatic_options(cls, request: AutomaticRequest) -> dict[str, Any]:
         """Map the arguments of an automatic creation to those of `create()`.
 
-        The session keeps a log only if `needs` has `Feature.CAPTURE`, because the log makes the
-        shell's stdout a pipe.
+        The session keeps a log only if `required_features` has `Feature.CAPTURE`, because the log
+        makes the shell's stdout a pipe.
 
         Args:
             request: The arguments of the automatic creation.
@@ -273,7 +274,7 @@ class DtachSession(SpooledSession):
         return {
             "workspace": request.workspace,
             "enter_workspace": True,
-            "keep_log": Feature.CAPTURE in request.needs,
+            "keep_log": Feature.CAPTURE in request.required_features,
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),
         }
@@ -289,7 +290,7 @@ class DtachSession(SpooledSession):
             "keep_log": self.log_path is not None,
         }
 
-    async def run_cmd(self, command: str) -> str:
+    async def send_command(self, command: str) -> str:
         """Write a command to the session's FIFO without waiting for it to finish.
 
         Args:
@@ -329,7 +330,7 @@ class DtachSession(SpooledSession):
             msg = f"Could not read the log of dtach session {self.socket_path!r}"
             raise SessionExecutionError(msg) from exc
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         """Attach the terminal to the dtach session."""
         logger.debug("Attaching to session %r", self.handle_id)
         runtime = cast("type[DtachRuntime]", self.runtime_class)

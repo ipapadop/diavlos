@@ -32,7 +32,7 @@ flowchart TD
 
     Factory -->|"create / rebuild"| Session["Session"]
     Session -->|"schema + entries"| Registry
-    Session -->|"sync_from_manifest"| Manifest["resolve_manifest"]
+    Session -->|"push_manifest"| Manifest["resolve_manifest"]
 
     Session --- Docker["DockerSession"]
     Session --- Tmux["TmuxSession"]
@@ -64,13 +64,13 @@ These rules apply to the components:
 - The application decides how to persist the registry. `SessionRegistry` depends on no format and
   keeps its data in memory. `FileSessionRegistry` is optional, and only it depends on JSON and a file.
 - The registry is in `diavlos.registry` and does not depend on the session package.
-- A session type is a name. `register_session` adds a name for a custom backend. The registry
+- A session type is a name. `register_session_type` adds a name for a custom backend. The registry
   refuses a record of a type that is not registered.
 
 ### One host for each Diavlos object
 
 A `Diavlos` object serves one host. It refuses a record of another host with `SessionHostError`.
-Through the wrong host, a running session looks vanished, and Diavlos would release it.
+Through the wrong host, a running session looks ended, and Diavlos would release it.
 
 ### SSH connections
 
@@ -110,7 +110,7 @@ root: `diavlos-session-<handle>`, in `/tmp` or in the `session_root_parent` of t
 
 | Subdirectory | Content |
 |---|---|
-| `exec` | The `exec_cmd()` spool of a tmux, screen, or dtach session |
+| `exec` | The `run()` spool of a tmux, screen, or dtach session |
 | `jobs` | The files of the [jobs](#jobs) of a tmux, screen, or dtach session |
 | `docker` | The staging directories for Docker copies |
 | `dtach` | The dtach socket, the FIFO, and the optional output log |
@@ -228,9 +228,9 @@ See [Automatic sessions](sessions.md#automatic-sessions).
 
 A release changes the state to `cleanup_pending` first. It then releases the runtime, the forwards,
 the reverse forwards, the mounts, and the session root, in that order. It deletes the record last.
-Only `terminate_session()`, `cleanup_session()`, `reconcile()`, and `terminate()` of a session
-release. `get_session()` does not, because the files of jobs can outlive the runtime, and a caller
-that only wants to read would delete them. If a resource cannot be released, the record stays, so
+Only `terminate_session()`, `release_incomplete_session()`, `reconcile()`, and `terminate()` of a
+session release. `get_session()` does not, because the files of jobs can outlive the runtime, and a
+caller that only wants to read would delete them. If a resource cannot be released, the record stays, so
 that a retry can finish the release. See [Interrupted sessions](registry.md#interrupted-sessions).
 
 Every release or rollback of something on a host runs inside `releasing`, from
@@ -359,7 +359,7 @@ apply:
 ### Command results in tmux, screen, and dtach
 
 A tmux, screen, or dtach shell takes a line of text and reports nothing back. The spool in the
-session root therefore collects the exit code and the output of each `exec_cmd()` call. The input of
+session root therefore collects the exit code and the output of each `run()` call. The input of
 the command is empty, because the shell reads its next line from the same terminal. The command runs
 in the session's own shell, or in a subshell if the call gives `cwd` or `env`. See [Running
 commands](sessions.md#running-commands).
@@ -372,9 +372,9 @@ and its result together:
   the pane is closed, they fail, because the shell of another pane has another state.
 - **Proof of the start.** Diavlos deletes what waits on the input line, but cannot do so in every
   state of a shell. The script that sources the command therefore first writes the file `started`. An
-  exit code without it belongs to something else, and `exec_cmd()` raises an error.
+  exit code without it belongs to something else, and `run()` raises an error.
 
-Each call to the host costs round trips, so `exec_cmd()` makes few of them:
+Each call to the host costs round trips, so `run()` makes few of them:
 
 - **The host waits.** The call that reads the result first waits for it on the host. It ends before
   the next check that the session is alive, and within half of the time limit of the transport.
@@ -642,7 +642,7 @@ No other task that the holder starts can take the lock. Therefore, work that is 
 These operations hold the lock:
 
 - A release holds it from start to end.
-- The creation of an `exec_cmd()` spool, a job, or a Docker staging directory holds it, and first
+- The creation of a `run()` spool, a job, or a Docker staging directory holds it, and first
   checks that the session is active. The command or copy itself runs outside the lock.
 
 ### Managers
@@ -662,7 +662,7 @@ or of the lock.
 | `automatic.py` | Automatic creation: the candidates, their order, and the rule for the next type. See [Automatic creation](#automatic-creation). |
 | `automatic_request.py` | `AutomaticRequest`, which each session class maps to the arguments of its `create()`. Imports only models, because `session/session.py` needs it. |
 | `cli.py` | The `diavlos-cli` command. See [the notes below](#the-command-line). |
-| `command.py` | Command rendering, the `cd` that enters exactly one directory, and what an `exec_cmd()` call reports: the `CommandResult`, the partial output, or the end of a limited one. |
+| `command.py` | Command rendering, the `cd` that enters exactly one directory, and what a `run()` call reports: the `CommandResult`, the partial output, or the end of a limited one. |
 | `concurrency.py` | `map_bounded`, `call_in_thread`, `settled`, `was_abandoned`, and `within`. See [the notes below](#the-concurrency-helpers). |
 | `container_options.py` | `ContainerOptions`: typed container settings of a Docker session. Its `extra` Docker SDK arguments override them, except the arguments that Diavlos sets to own the container. Does not import the SDK; `runtime/docker.py` converts it. |
 | `exceptions.py` | The exception hierarchy of the package. |
@@ -763,8 +763,8 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
-| `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
-| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, `run_cmd()`, and the name of an automatic session. |
+| `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `run()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
+| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, `send_command()`, and the name of an automatic session. |
 | `spool.py` | Collects exit codes and output for tmux, screen, and dtach. |
 | `ended_session.py` | `EndedSession`, the jobs of a session whose runtime is gone. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |

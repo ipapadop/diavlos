@@ -39,11 +39,11 @@ def _diavlos(transport: Transport, registry: SessionRegistry) -> Diavlos:
 
 async def _create(request: pytest.FixtureRequest, diavlos: Diavlos, workspace: str) -> Session:
     session = await diavlos.create_session(
-        SessionType.SCREEN, session_name=f"diavlos-{uuid.uuid4().hex[:8]}", workspace=workspace
+        SessionType.SCREEN, name=f"diavlos-{uuid.uuid4().hex[:8]}", workspace=workspace
     )
 
     async def terminate() -> None:
-        if diavlos.registry.get_session(session.handle_id) is not None:
+        if diavlos.registry.get_record(session.handle_id) is not None:
             await diavlos.terminate_session(session.handle_id)
 
     support.add_finalizer(request, terminate)
@@ -63,12 +63,12 @@ async def test_create_exec_and_terminate(
     diavlos = _diavlos(transport, isolated_registry)
     session = await _create(request, diavlos, str(workspace))
 
-    assert (await session.exec_cmd("pwd", timeout=20)).stdout == f"{workspace}\n"
-    assert (await session.exec_cmd("(exit 3)", timeout=20)).exit_code == 3
+    assert (await session.run("pwd", timeout=20)).stdout == f"{workspace}\n"
+    assert (await session.run("(exit 3)", timeout=20)).exit_code == 3
     await session.terminate()
 
     assert not Path(session_root_path(session.handle_id)).exists()
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
@@ -95,7 +95,7 @@ async def test_terminate_ends_the_jobs(
 
     support.add_finalizer(request, kill_leftovers)
     await session.start_job(f"sleep {numbers[0]}")
-    await session.exec_cmd(f"nohup sleep {numbers[1]} >/dev/null 2>&1 &", timeout=20)
+    await session.run(f"nohup sleep {numbers[1]} >/dev/null 2>&1 &", timeout=20)
     for pattern in patterns:
         await waiting.wait_until(lambda p=pattern: running(p), description="the sleep to start")
 
@@ -122,17 +122,17 @@ async def test_windows_of_the_user(
     runs = f"pgrep -f -- '^[s]{child[1:]}' || true"
 
     # The configuration opens its window first, so that one has the number 0.
-    assert (await session.exec_cmd("echo $WINDOW", timeout=20)).stdout == "1\n"
-    await session.run_cmd("echo of-this-window")
+    assert (await session.run("echo $WINDOW", timeout=20)).stdout == "1\n"
+    await session.send_command("echo of-this-window")
 
     async def shown() -> bool:
         return "\nof-this-window" in await session.capture_output()
 
     await waiting.wait_until(shown, description="the output")
     with pytest.raises(SessionExecutionError, match="Session ended before reporting"):
-        await session.exec_cmd("exit", timeout=30)
+        await session.run("exit", timeout=30)
     assert await local_screen_transport.run(runs)
-    assert await diavlos.session_status(session.handle_id) is SessionStatus.VANISHED
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.ENDED
     assert (await diavlos.reconcile()).released == [session.handle_id]
 
     assert await local_screen_transport.run(runs) == ""
@@ -153,7 +153,7 @@ async def test_missing_workspace_fails(
         await _create(request, diavlos, str(tmp_path / "absent"))
 
     assert (caught.value.failed_step, caught.value.cleanup_error) == ("runtime", None)
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
@@ -172,13 +172,13 @@ async def test_lines_sent_at_once_stay_whole(
     assert other is not None
 
     results = await asyncio.gather(
-        *([session, other][n % 2].exec_cmd(f"echo {n}", timeout=60) for n in range(12))
+        *([session, other][n % 2].run(f"echo {n}", timeout=60) for n in range(12))
     )
     assert [result.stdout for result in results] == [f"{n}\n" for n in range(12)]
 
     texts = [letter * 1500 for letter in "abcd"]
-    await asyncio.gather(*(session.run_cmd(f"echo {text} > {text[0]}") for text in texts))
-    assert (await session.exec_cmd("cat a b c d", timeout=60)).stdout.split() == texts
+    await asyncio.gather(*(session.send_command(f"echo {text} > {text[0]}") for text in texts))
+    assert (await session.run("cat a b c d", timeout=60)).stdout.split() == texts
 
 
 @pytest.mark.local
@@ -192,7 +192,7 @@ async def test_capture_ends_with_the_output(
     session = await _create(
         request, _diavlos(local_screen_transport, isolated_registry), str(tmp_path)
     )
-    await session.exec_cmd("printf 'first\\n\\nlast\\n' > /dev/tty", timeout=20)
+    await session.run("printf 'first\\n\\nlast\\n' > /dev/tty", timeout=20)
 
     # The prompt after the output takes more than one row if the path is long.
     captured = (await session.capture_output(lines=6)).splitlines()

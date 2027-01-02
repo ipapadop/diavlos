@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`exec_cmd()` while the SSH connection fails, through a proxy that the tests cut."""
+"""`run()` while the SSH connection fails, through a proxy that the tests cut."""
 
 import asyncio
 import contextlib
@@ -95,7 +95,7 @@ async def session(
 ) -> AsyncIterator[Session]:
     request.getfixturevalue(f"ssh_{request.param}_transport")
     diavlos = Diavlos(proxied_transport, SessionFactory(), SessionRegistry())
-    options = {"session_name": f"loss-{uuid.uuid4().hex[:8]}"} if request.param == "tmux" else {}
+    options = {"name": f"loss-{uuid.uuid4().hex[:8]}"} if request.param == "tmux" else {}
     session = await diavlos.create_session(request.param, workspace="/tmp", **options)
     yield session
     await proxy.up()  # a failed test can leave it down
@@ -125,7 +125,7 @@ async def test_result_after_lost_connection(
     """The command runs once, and its result arrives, although the connection was down."""
     ran = f"{directory}/ran"
     command = f"echo ran >> {ran}; sleep 3; cat {ran}; (exit 3)"
-    running = asyncio.create_task(session.exec_cmd(command, timeout=30))
+    running = asyncio.create_task(session.run(command, timeout=30))
 
     await cut_once_begun(proxy, ssh_transport, ran)
     await asyncio.sleep(1.5)
@@ -141,7 +141,7 @@ async def test_result_can_be_read_after_giving_up(
 ) -> None:
     """The error gives the reason and the directory with the result."""
     command = f"touch {directory}/begun; sleep 3; echo late; (exit 4)"
-    running = asyncio.create_task(session.exec_cmd(command, timeout=3))
+    running = asyncio.create_task(session.run(command, timeout=3))
     await cut_once_begun(proxy, ssh_transport, f"{directory}/begun")
 
     with pytest.raises(TransportError, match=r"may still run\..* Connection refused") as error:
@@ -151,7 +151,7 @@ async def test_result_can_be_read_after_giving_up(
     spool = next(word for word in str(error.value).split() if "/exec/" in word)
     assert PurePosixPath(spool).parent == session.session_root / "exec"
     # The shell takes this command only once the first one has ended.
-    result = await session.exec_cmd(f"cat {spool}/out {spool}/rc", timeout=20)
+    result = await session.run(f"cat {spool}/out {spool}/rc", timeout=20)
     assert result.stdout == "late\n4"
 
 
@@ -161,7 +161,7 @@ async def test_lost_interrupt_ends_the_wait(
 ) -> None:
     """The dropped command is reported although `interrupt()` lost the connection."""
     begun = f"{directory}/begun"
-    dropped = asyncio.create_task(session.exec_cmd(f"touch {begun}; sleep 60"))
+    dropped = asyncio.create_task(session.run(f"touch {begun}; sleep 60"))
 
     async def has_begun() -> bool:
         return await ssh_transport.run(f"test -e {begun} && echo yes || :") == "yes\n"

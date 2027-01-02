@@ -11,7 +11,7 @@ SESSION_TYPE_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 class SessionType(StrEnum):
     """The session types that Diavlos provides.
 
-    A session type is a name. `register_session` adds one for a custom backend.
+    A session type is a name. `register_session_type` adds one for a custom backend.
     """
 
     DOCKER = "docker"

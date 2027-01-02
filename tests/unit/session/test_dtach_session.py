@@ -33,7 +33,7 @@ from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spool
     "command",
     ["echo 'hi'", "printf -- '-n'", 'say "hello"', "a && rm -rf /", "trailing\\"],
 )
-async def test_run_cmd_is_verbatim(monkeypatch, tmp_path: Path, command: str) -> None:
+async def test_send_command_is_verbatim(monkeypatch, tmp_path: Path, command: str) -> None:
     """A command reaches the FIFO unchanged, whatever quoting it contains."""
     fifo = tmp_path / "a fifo"
     os.mkfifo(fifo)
@@ -42,14 +42,14 @@ async def test_run_cmd_is_verbatim(monkeypatch, tmp_path: Path, command: str) ->
 
     with subprocess.Popen(["tail", "-f", fifo], stdout=subprocess.PIPE) as reader:
         try:
-            await session.run_cmd(command)
+            await session.send_command(command)
             assert reader.stdout is not None
             assert reader.stdout.readline().decode() == f"{command}\n"
         finally:
             reader.kill()
 
 
-async def test_run_cmd_without_reader(monkeypatch, tmp_path: Path) -> None:
+async def test_send_command_without_reader(monkeypatch, tmp_path: Path) -> None:
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
     monkeypatch.setattr("diavlos.session.dtach_session.READER_POLLS", 1)
@@ -57,7 +57,7 @@ async def test_run_cmd_without_reader(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(session, "paths", DtachPaths("socket", str(fifo), str(tmp_path / "ended")))
 
     with pytest.raises(SessionExecutionError, match="nothing reads its FIFO"):
-        await session.run_cmd("true")
+        await session.send_command("true")
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -105,14 +105,14 @@ async def test_an_ended_shell_gets_no_line(monkeypatch, tmp_path: Path) -> None:
     reader = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
     try:
         with pytest.raises(SessionExecutionError, match="Session ended"):
-            await session.run_cmd("true")
+            await session.send_command("true")
         with pytest.raises(BlockingIOError):
             os.read(reader, 1)
     finally:
         os.close(reader)
 
 
-async def test_run_cmd_without_directory(monkeypatch, tmp_path: Path) -> None:
+async def test_send_command_without_directory(monkeypatch, tmp_path: Path) -> None:
     """Any other failure isn't taken for an ended session."""
     session = _dtach_session(LocalTransport())
     paths = DtachPaths("socket", str(tmp_path / "missing" / "fifo"), str(tmp_path / "ended"))
@@ -120,7 +120,7 @@ async def test_run_cmd_without_directory(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(session, "_is_alive", AsyncMock(return_value=True))
 
     with pytest.raises(TransportError):
-        await session.run_cmd("true")
+        await session.send_command("true")
 
 
 async def test_dtach_session_from_registry_data(mock_transport) -> None:
@@ -132,7 +132,7 @@ async def test_dtach_session_from_registry_data(mock_transport) -> None:
         "session_root": {"path": "/tmp/diavlos-session-h1", "state": "planned"},
     }
     mock_registry = SessionRegistry()
-    mock_registry.set_session("h1", data, SessionType.DTACH)
+    mock_registry.set_record("h1", data, SessionType.DTACH)
     session = await DtachSession.from_registry_data(data, mock_transport, mock_registry)
     assert isinstance(session, DtachSession)
     assert session.handle_id == "h1"
@@ -172,7 +172,7 @@ async def test_create_start_failure_cleanup(
     assert commands[0] == private_root_command(PurePosixPath("/tmp/diavlos-session-new-handle"))
     assert commands[-2] == DtachRuntime._remove_root_command(session_root_path("new-handle"))
     assert commands[-1].endswith("rmdir -- /tmp/diavlos-session-new-handle; fi")
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 async def test_create_prepares_mounts_first(
@@ -187,13 +187,13 @@ async def test_create_prepares_mounts_first(
     def run(command: str | Command) -> str:
         rendered = command.render() if isinstance(command, Command) else command
         if "mkfifo" in rendered:
-            record = registry.get_session("new-handle")
+            record = registry.get_record("new-handle")
             assert record is not None
             assert record["data"]["runtime"]["state"] == "acquiring"
             events.append("fifo:create")
             return ""
         if isinstance(command, DtachStartCommand):
-            record = registry.get_session("new-handle")
+            record = registry.get_record("new-handle")
             assert record is not None
             assert record["data"]["runtime"]["state"] == "acquiring"
             events.append("runtime")
@@ -214,7 +214,7 @@ async def test_create_prepares_mounts_first(
     assert events.index("state:creating") < events.index("mount")
     assert events.index("mount") < events.index("fifo:create") < events.index("runtime")
     assert events.index("runtime") < events.index("state:active")
-    record = registry.get_session("new-handle")
+    record = registry.get_record("new-handle")
     assert record is not None
     assert record["data"]["runtime"] == {
         "socket": "/tmp/diavlos-session-new-handle/dtach/socket",
@@ -266,7 +266,7 @@ async def test_create_failure_releases_mounts(
     assert events.index("runtime:start") < events.index("state:cleanup_pending")
     assert events.index("state:cleanup_pending") < events.index("directory:release")
     assert events.index("directory:release") < events.index("unmount")
-    assert registry.get_session("new-handle") is None
+    assert registry.get_record("new-handle") is None
 
 
 async def test_registry_failure_prevents_mutation(
@@ -281,7 +281,7 @@ async def test_registry_failure_prevents_mutation(
     monkeypatch.setattr("diavlos.session.lifecycle.MountManager", RecordingMountManager)
 
     monkeypatch.setattr(
-        registry, "set_session", MagicMock(side_effect=OSError("registry unavailable"))
+        registry, "set_record", MagicMock(side_effect=OSError("registry unavailable"))
     )
 
     with (
@@ -301,7 +301,7 @@ async def test_registry_failure_prevents_mutation(
         "mkdir" not in call_.args[0] and not isinstance(call_.args[0], DtachStartCommand)
         for call_ in transport.run.call_args_list
     )
-    assert registry.get_session("new-handle") is None
+    assert registry.get_record("new-handle") is None
 
 
 async def test_create_requires_typed_config(
@@ -319,7 +319,7 @@ async def test_create_requires_typed_config(
         )
 
     mock_transport.run.assert_not_called()
-    mock_registry.set_session.assert_not_called()
+    mock_registry.set_record.assert_not_called()
 
 
 async def test_rebuild_reconciles_mounts(
@@ -340,7 +340,7 @@ async def test_rebuild_reconciles_mounts(
         "runtime": {"socket": "/tmp/diavlos-session-handle/dtach/socket", "state": "owned"},
         "session_root": {"path": "/tmp/diavlos-session-handle", "state": "planned"},
     }
-    registry.set_session("handle", data, SessionType.DTACH)
+    registry.set_record("handle", data, SessionType.DTACH)
     events.clear()
     monkeypatch.setattr("diavlos.session.session.MountManager", RecordingMountManager)
 
@@ -406,21 +406,21 @@ def _dtach_session(transport: Transport, *, keep_log: bool = False) -> DtachSess
         handle_id="handle",
         host=None,
         workspace="/tmp/workspace",
-        registry=registry_mock(**{"get_session.return_value": active_record("handle")}),
+        registry=registry_mock(**{"get_record.return_value": active_record("handle")}),
         keep_log=keep_log,
     )
 
 
-async def test_exec_cmd_non_zero_exit() -> None:
+async def test_run_non_zero_exit() -> None:
     """A failing command is a result, not an error."""
     transport = spooling_transport(exit_code="7", stdout="out", stderr="err")
 
-    result = await _dtach_session(transport).exec_cmd("false")
+    result = await _dtach_session(transport).run("false")
 
     assert (result.exit_code, result.stdout, result.stderr) == (7, "out", "err")
 
 
-@pytest.mark.parametrize("call", ["run_cmd", "start_job"])
+@pytest.mark.parametrize("call", ["send_command", "start_job"])
 async def test_ended_session_takes_nothing(monkeypatch: pytest.MonkeyPatch, call: str) -> None:
     """Opening a FIFO that nothing reads blocks, and neither call has a timeout."""
     monkeypatch.setattr("diavlos.session.spool.LIVENESS_CHECK_INTERVAL_SECONDS", 0.01)
@@ -440,11 +440,11 @@ async def test_ended_session_takes_nothing(monkeypatch: pytest.MonkeyPatch, call
             await getattr(session, call)("true")
 
 
-async def test_exec_cmd_uses_fifo() -> None:
+async def test_run_uses_fifo() -> None:
     """The wrapper reaches the shell reading the FIFO, so its state persists."""
     transport = spooling_transport()
 
-    await _dtach_session(transport).exec_cmd("true")
+    await _dtach_session(transport).run("true")
 
     sent = [
         call_args.args[0]
@@ -456,11 +456,11 @@ async def test_exec_cmd_uses_fifo() -> None:
     assert "/tmp/diavlos-session-handle/exec/" in sent[0]
 
 
-async def test_run_cmd_only_sends() -> None:
-    """Unlike `exec_cmd()`, `run_cmd()` does not wait for the command or read its result."""
+async def test_send_command_only_sends() -> None:
+    """Unlike `run()`, `send_command()` does not wait for the command or read its result."""
     transport = spooling_transport()
 
-    result = await _dtach_session(transport).run_cmd("sleep 1")
+    result = await _dtach_session(transport).send_command("sleep 1")
 
     assert (
         result == "Command sent to dtach session via FIFO: /tmp/diavlos-session-handle/dtach/fifo"
@@ -563,7 +563,7 @@ async def test_terminate_uses_recorded_timeout(kwargs: dict[str, Any], expected:
     with patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"):
         session = await DtachSession.create(transport, registry, workspace="/tmp", **kwargs)
 
-    assert registry.get_session("new-handle")["data"]["stop_timeout"] == expected
+    assert registry.get_record("new-handle")["data"]["stop_timeout"] == expected
     await session.terminate()
 
     assert kills == [DtachRuntime._kill_command(session.socket_path, expected)]
@@ -579,7 +579,7 @@ async def test_create_rejects_bad_timeout(stop_timeout: object) -> None:
             MagicMock(spec=Transport), registry, workspace="/tmp", stop_timeout=stop_timeout
         )
 
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 async def test_release_rejects_negative_timeout() -> None:
@@ -591,7 +591,7 @@ async def test_release_rejects_negative_timeout() -> None:
         await DtachSession.create(transport, registry, workspace="/tmp")
     # Release reads the stored record, so the tampering goes there.
     registry.data["sessions"]["new-handle"]["data"]["stop_timeout"] = -1
-    data = registry.get_session("new-handle")["data"]
+    data = registry.get_record("new-handle")["data"]
     transport.run.reset_mock()
 
     with pytest.raises(SessionSetupError, match="stop_timeout"):

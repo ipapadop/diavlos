@@ -10,7 +10,7 @@ from .job import Job, JobHost, JobOutput, JobStatus
 from .lifecycle import SessionLifecycle, create_session
 from .screen_session import ScreenSession, ScreenSessionData
 from .session import Session
-from .session_factory import SessionFactory, register_session
+from .session_factory import SessionFactory, register_session_type
 from .spooled_session import SpooledSession
 from .terminating import terminating
 from .tmux_session import TmuxSession, TmuxSessionData
@@ -38,7 +38,7 @@ __all__: list[str] = [
     "TmuxSession",
     "TmuxSessionData",
     "create_session",
-    "register_session",
+    "register_session_type",
     "terminating",
 ]
 

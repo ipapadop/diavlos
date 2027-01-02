@@ -99,12 +99,12 @@ def _session(
     host: str | None = "user@host",
     state: SessionRecordState = SessionRecordState.ACTIVE,
 ) -> TmuxSession:
-    registry.set_session(
+    registry.set_record(
         "h",
         {
             "handle_id": "h",
             "host": host,
-            "session_name": "diavlos-h",
+            "name": "diavlos-h",
             "workspace": "/w",
             "session_root": {"path": "/tmp/diavlos-session-h", "state": "planned"},
         },
@@ -120,14 +120,14 @@ def _handle(registry: SessionRegistry, *, host: str | None = "user@host") -> Tmu
         _transport(),
         handle_id="h",
         host=host,
-        session_name="diavlos-h",
+        name="diavlos-h",
         workspace="/w",
         registry=registry,
     )
 
 
 def _recorded(registry: SessionRegistry, key: str) -> list[dict[str, Any]]:
-    return registry.get_session("h")["data"][key]
+    return registry.get_record("h")["data"][key]
 
 
 async def test_first_forward_starts_tunnel(
@@ -137,12 +137,12 @@ async def test_first_forward_starts_tunnel(
     registry = SessionRegistry()
     session = _session(registry)
 
-    added = await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
+    added = await session.add_forwards([ForwardSpec(session_port=80, caller_port=9001)])
 
-    assert [forward.local_port for forward in added] == [9001]
+    assert [forward.caller_port for forward in added] == [9001]
     assert session.forwards == added
     assert runner.commands[1].endswith("-O forward -L 127.0.0.1:9001:127.0.0.1:80 -- user@host")
-    assert [(r["local_port"], r["state"]) for r in _recorded(registry, "forwards")] == [
+    assert [(r["caller_port"], r["state"]) for r in _recorded(registry, "forwards")] == [
         (9001, "owned")
     ]
 
@@ -156,12 +156,14 @@ async def test_concurrent_adds_on_two_objects(
 
     await asyncio.gather(
         *(
-            handles[index % 2].add_forwards([ForwardSpec(remote_port=80, local_port=9000 + index)])
+            handles[index % 2].add_forwards(
+                [ForwardSpec(session_port=80, caller_port=9000 + index)]
+            )
             for index in range(4)
         )
     )
 
-    assert sorted(r["local_port"] for r in _recorded(registry, "forwards")) == [
+    assert sorted(r["caller_port"] for r in _recorded(registry, "forwards")) == [
         9000,
         9001,
         9002,
@@ -175,16 +177,16 @@ async def test_stale_reconcile_keeps_forward(
     """Reconciling a stale object keeps a forward added through another."""
     registry = SessionRegistry()
     first = _session(registry)
-    await first.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
+    await first.add_forwards([ForwardSpec(session_port=80, caller_port=9001)])
     stale = await TmuxSession.from_registry_data(
-        registry.get_session("h")["data"], _transport(), registry
+        registry.get_record("h")["data"], _transport(), registry
     )
-    await first.add_forwards([ForwardSpec(remote_port=443, local_port=9002)])
+    await first.add_forwards([ForwardSpec(session_port=443, caller_port=9002)])
 
-    await stale.reconcile_forwards()
+    await stale.restore_forwards()
 
-    assert [r["local_port"] for r in _recorded(registry, "forwards")] == [9001, 9002]
-    assert [forward.local_port for forward in stale.forwards] == [9001, 9002]
+    assert [r["caller_port"] for r in _recorded(registry, "forwards")] == [9001, 9002]
+    assert [forward.caller_port for forward in stale.forwards] == [9001, 9002]
 
 
 async def test_rebuild_with_a_broken_forward(
@@ -205,12 +207,12 @@ async def test_rebuild_with_a_broken_forward(
     registry = SessionRegistry()
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", RecordingRunner)
     session = _session(registry)
-    await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
-    await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883, remote_port=4000)])
+    await session.add_forwards([ForwardSpec(session_port=80, caller_port=9001)])
+    await session.add_reverse_forwards([ReverseForwardSpec(caller_port=1883, session_port=4000)])
     monkeypatch.setattr("diavlos.forward.tunnel.LocalTransport", TakenPort)
 
     rebuilt = await TmuxSession.from_registry_data(
-        registry.get_session("h")["data"], _transport(), registry
+        registry.get_record("h")["data"], _transport(), registry
     )
 
     assert [forward.state.value for forward in rebuilt.forwards] == ["acquiring"]
@@ -219,7 +221,7 @@ async def test_rebuild_with_a_broken_forward(
         "Session 'h': Could not restore the forward of local port 9001: TransportError"
     ]
     with pytest.raises(ForwardSetupError, match="Could not restore"):
-        await rebuilt.reconcile_forwards()
+        await rebuilt.restore_forwards()
     await rebuilt.remove_forward(9001)
     assert rebuilt.forwards == []
 
@@ -231,12 +233,12 @@ async def test_stale_terminate_releases_all(
     registry = SessionRegistry()
     stale = _session(registry)
     first = _handle(registry)
-    await first.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
+    await first.add_forwards([ForwardSpec(session_port=80, caller_port=9001)])
     await first.add_mounts([MountSpec("/src", "/mnt/src")], SSHFSConfig("caller"))
 
     await stale.terminate()
 
-    assert registry.get_session("h") is None
+    assert registry.get_record("h") is None
     assert provider.unmounted == ["/mnt/src"]
     assert any("-O exit" in command and "fwd-h-9001" in command for command in runner.commands)
 
@@ -245,14 +247,14 @@ async def test_no_changes_during_cleanup(runner: RecordingRunner) -> None:
     session = _session(SessionRegistry(), state=SessionRecordState.CLEANUP_PENDING)
 
     for reconcile in (
-        session.reconcile_mounts,
-        session.reconcile_forwards,
-        session.reconcile_reverse_forwards,
+        session.restore_mounts,
+        session.restore_forwards,
+        session.restore_reverse_forwards,
     ):
         with pytest.raises(SessionStateError, match="not active"):
             await reconcile()
     with pytest.raises(SessionStateError, match="not active"):
-        await session.add_forwards([ForwardSpec(remote_port=80)])
+        await session.add_forwards([ForwardSpec(session_port=80)])
     with pytest.raises(SessionStateError, match="not active"):
         await session.add_mounts([MountSpec("/src", "/mnt/src")], SSHFSConfig("caller"))
     assert runner.commands == []
@@ -263,15 +265,15 @@ async def test_remove_forward(runner: RecordingRunner) -> None:
     session = _session(registry)
     await session.add_forwards(
         [
-            ForwardSpec(remote_port=80, local_port=9001),
-            ForwardSpec(remote_port=443, local_port=9002),
+            ForwardSpec(session_port=80, caller_port=9001),
+            ForwardSpec(session_port=443, caller_port=9002),
         ]
     )
 
     await session.remove_forward(9001)
 
-    assert [forward.local_port for forward in session.forwards] == [9002]
-    assert [r["local_port"] for r in _recorded(registry, "forwards")] == [9002]
+    assert [forward.caller_port for forward in session.forwards] == [9002]
+    assert [r["caller_port"] for r in _recorded(registry, "forwards")] == [9002]
     assert any("-O exit" in command and "fwd-h-9001" in command for command in runner.commands)
 
 
@@ -292,7 +294,7 @@ async def test_a_first_mount_needs_a_configuration(provider: type[RecordingProvi
     with pytest.raises(MountConfigurationError, match="first mount requires"):
         await session.add_mounts([MountSpec("/src", "/mnt/src")])
 
-    assert "mounts" not in registry.get_session("h")["data"]
+    assert "mounts" not in registry.get_record("h")["data"]
 
 
 async def test_add_no_mounts(provider: type[RecordingProvider]) -> None:
@@ -301,7 +303,7 @@ async def test_add_no_mounts(provider: type[RecordingProvider]) -> None:
 
     assert await session.add_mounts([], SSHFSConfig("caller")) == []
 
-    data = registry.get_session("h")["data"]
+    data = registry.get_record("h")["data"]
     assert "mount_config" not in data
     assert "mounts" not in data
 
@@ -317,7 +319,7 @@ async def test_add_mounts_records(
     assert [mount.host_path for mount in added] == ["/mnt/src"]
     assert session.mounts == added
     assert provider.mounted == ["/mnt/src"]
-    data = registry.get_session("h")["data"]
+    data = registry.get_record("h")["data"]
     assert data["mount_config"] == SSHFSConfig("caller").to_dict()
     assert [(m["host_path"], m["state"]) for m in data["mounts"]] == [("/mnt/src", "owned")]
 
@@ -372,7 +374,7 @@ async def test_rebuild_drops_planned_mount(
     )
 
     rebuilt = await TmuxSession.from_registry_data(
-        registry.get_session("h")["data"], _transport(), registry
+        registry.get_record("h")["data"], _transport(), registry
     )
 
     assert rebuilt.mounts == []
@@ -386,14 +388,14 @@ async def test_rebuild_releases_additions(
     """Additions are recorded like declarations, so a later process can release them."""
     registry = SessionRegistry()
     session = _session(registry)
-    await session.add_forwards([ForwardSpec(remote_port=80, local_port=9001)])
+    await session.add_forwards([ForwardSpec(session_port=80, caller_port=9001)])
     await session.add_mounts([MountSpec("/src", "/mnt/src")], SSHFSConfig("caller"))
 
     rebuilt = await TmuxSession.from_registry_data(
-        registry.get_session("h")["data"], _transport(), registry
+        registry.get_record("h")["data"], _transport(), registry
     )
     await rebuilt.terminate()
 
-    assert registry.get_session("h") is None
+    assert registry.get_record("h") is None
     assert provider.unmounted == ["/mnt/src"]
     assert any("-O exit" in command and "fwd-h-9001" in command for command in runner.commands)

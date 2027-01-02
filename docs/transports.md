@@ -22,7 +22,7 @@ host = "user@example.com"
 diavlos = Diavlos(SSHTransport(host), SessionFactory())
 session = await diavlos.create_session(
     SessionType.TMUX,
-    session_name="diavlos-remote",
+    name="diavlos-remote",
     workspace="/tmp",
 )
 ```
@@ -30,7 +30,7 @@ session = await diavlos.create_session(
 A `Diavlos` manages the sessions of one host, and the record of each session names it. The default
 is the host of the `SSHTransport`. With a transport class of your own, pass `host`. Diavlos refuses
 a session that was recorded on another host with `SessionHostError`, because through the wrong host
-a running session looks vanished. For several hosts, use one `Diavlos` for each. They can share a
+a running session looks ended. For several hosts, use one `Diavlos` for each. They can share a
 registry.
 
 SSH and SCP use the system clients. Before you run Diavlos non-interactively, configure the host

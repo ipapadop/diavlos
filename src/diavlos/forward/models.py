@@ -102,7 +102,7 @@ def validate_listen_address(value: str) -> None:
     except ValueError:
         address = None
     if address is None or address.is_unspecified or address.is_multicast:
-        msg = f"remote_host must be a single unicast IP address: {value!r}"
+        msg = f"session_host must be a single unicast IP address: {value!r}"
         raise ForwardConfigurationError(msg)
 
 
@@ -149,14 +149,14 @@ class ForwardSpec:
     The fields are keyword-only, because `ReverseForwardSpec` has its ports in the other order.
 
     Attributes:
-        remote_port: The port to reach inside the session.
-        local_port: The port to offer it on locally. If `None`, takes a free one, or `remote_port`
+        session_port: The port to reach inside the session.
+        caller_port: The port to offer it on locally. If `None`, takes a free one, or `session_port`
             for a tmux, screen, or dtach session on the local machine, which accepts no other.
         target_host: The address the port is reached at from the session's host.
     """
 
-    remote_port: int
-    local_port: int | None = None
+    session_port: int
+    caller_port: int | None = None
     target_host: str = DEFAULT_TARGET_HOST
 
     def __post_init__(self) -> None:
@@ -165,9 +165,9 @@ class ForwardSpec:
         Raises:
             ForwardConfigurationError: If a port or the address is unusable.
         """
-        _validate_port("remote_port", self.remote_port)
-        if self.local_port is not None:
-            _validate_port("local_port", self.local_port)
+        _validate_port("session_port", self.session_port)
+        if self.caller_port is not None:
+            _validate_port("caller_port", self.caller_port)
         _validate_host("target_host", self.target_host)
 
     def to_dict(self) -> dict[str, object]:
@@ -177,8 +177,8 @@ class ForwardSpec:
             The specification as ports and address.
         """
         return {
-            "remote_port": self.remote_port,
-            "local_port": self.local_port,
+            "session_port": self.session_port,
+            "caller_port": self.caller_port,
             "target_host": self.target_host,
         }
 
@@ -195,12 +195,12 @@ class ForwardSpec:
         Raises:
             ForwardConfigurationError: If a field is missing or invalid.
         """
-        fields = ("remote_port", "local_port", "target_host")
+        fields = ("session_port", "caller_port", "target_host")
         require_fields(data, fields, "forward", ForwardConfigurationError)
-        local_port = data["local_port"]
+        caller_port = data["caller_port"]
         return cls(
-            remote_port=_validate_port("remote_port", data["remote_port"]),
-            local_port=None if local_port is None else _validate_port("local_port", local_port),
+            session_port=_validate_port("session_port", data["session_port"]),
+            caller_port=None if caller_port is None else _validate_port("caller_port", caller_port),
             target_host=string_field(data, "target_host", ForwardConfigurationError),
         )
 
@@ -218,15 +218,15 @@ class ResolvedForward:
 
     Attributes:
         spec: The specification that the caller asked for.
-        local_port: The port the forward is offered on locally.
+        caller_port: The port the forward is offered on locally.
         control_path: The control socket of the SSH master carrying it, empty when none.
         state: How far acquisition of the forward got.
         connect_host: The address the tunnel connects to instead of `spec.target_host`.
-        connect_port: The port the tunnel connects to instead of `spec.remote_port`.
+        connect_port: The port the tunnel connects to instead of `spec.session_port`.
     """
 
     spec: ForwardSpec
-    local_port: int
+    caller_port: int
     control_path: str = ""
     state: ResourceState = ResourceState.PLANNED
     connect_host: str | None = None
@@ -238,7 +238,7 @@ class ResolvedForward:
         Raises:
             ForwardConfigurationError: If a port or the address is unusable.
         """
-        _validate_port("local_port", self.local_port)
+        _validate_port("caller_port", self.caller_port)
         if self.connect_host is not None:
             _validate_host("connect_host", self.connect_host)
         if self.connect_port is not None:
@@ -253,7 +253,7 @@ class ResolvedForward:
             The connect overrides, or the spec's address and port where none is set.
         """
         host = self.connect_host if self.connect_host is not None else self.spec.target_host
-        port = self.connect_port if self.connect_port is not None else self.spec.remote_port
+        port = self.connect_port if self.connect_port is not None else self.spec.session_port
         return host, port
 
     @property
@@ -284,7 +284,7 @@ class ResolvedForward:
         """
         return {
             "spec": self.spec.to_dict(),
-            "local_port": self.local_port,
+            "caller_port": self.caller_port,
             "control_path": self.control_path,
             "state": self.state.value,
             "connect_host": self.connect_host,
@@ -304,14 +304,14 @@ class ResolvedForward:
         Raises:
             ForwardConfigurationError: If a field is missing or invalid.
         """
-        fields = ("spec", "local_port", "control_path", "state", "connect_host", "connect_port")
+        fields = ("spec", "caller_port", "control_path", "state", "connect_host", "connect_port")
         require_fields(data, fields, "resolved forward", ForwardConfigurationError)
         spec_data = _recorded_spec(data, "forward")
         control_path, resource_state = _recorded_tunnel(data)
         connect_port = data["connect_port"]
         return cls(
             spec=ForwardSpec.from_dict(spec_data),
-            local_port=_validate_port("local_port", data["local_port"]),
+            caller_port=_validate_port("caller_port", data["caller_port"]),
             control_path=control_path,
             state=resource_state,
             connect_host=optional_string_field(data, "connect_host", ForwardConfigurationError),
@@ -328,15 +328,15 @@ class ReverseForwardSpec:
     The fields are keyword-only, because `ForwardSpec` has its ports in the other order.
 
     Attributes:
-        local_port: The port on the caller's machine the session should reach.
-        remote_port: The port to offer it on to the session, or `None` to let the session's host
+        caller_port: The port on the caller's machine the session should reach.
+        session_port: The port to offer it on to the session, or `None` to let the session's host
             choose a free one.
-        local_host: The address the port is reached at from the caller's machine.
+        target_host: The address the port is reached at from the caller's machine.
     """
 
-    local_port: int
-    remote_port: int | None = None
-    local_host: str = DEFAULT_TARGET_HOST
+    caller_port: int
+    session_port: int | None = None
+    target_host: str = DEFAULT_TARGET_HOST
 
     def __post_init__(self) -> None:
         """Validate the ports and the address the local port is reached at.
@@ -344,10 +344,10 @@ class ReverseForwardSpec:
         Raises:
             ForwardConfigurationError: If a port or the address is unusable.
         """
-        _validate_port("local_port", self.local_port)
-        if self.remote_port is not None:
-            _validate_port("remote_port", self.remote_port)
-        _validate_host("local_host", self.local_host)
+        _validate_port("caller_port", self.caller_port)
+        if self.session_port is not None:
+            _validate_port("session_port", self.session_port)
+        _validate_host("target_host", self.target_host)
 
     def to_dict(self) -> dict[str, object]:
         """Return the JSON-compatible reverse forward specification.
@@ -356,9 +356,9 @@ class ReverseForwardSpec:
             The specification as ports and address.
         """
         return {
-            "local_port": self.local_port,
-            "remote_port": self.remote_port,
-            "local_host": self.local_host,
+            "caller_port": self.caller_port,
+            "session_port": self.session_port,
+            "target_host": self.target_host,
         }
 
     @classmethod
@@ -374,13 +374,15 @@ class ReverseForwardSpec:
         Raises:
             ForwardConfigurationError: If a field is missing or invalid.
         """
-        fields = ("local_port", "remote_port", "local_host")
+        fields = ("caller_port", "session_port", "target_host")
         require_fields(data, fields, "reverse forward", ForwardConfigurationError)
-        remote_port = data["remote_port"]
+        session_port = data["session_port"]
         return cls(
-            local_port=_validate_port("local_port", data["local_port"]),
-            remote_port=None if remote_port is None else _validate_port("remote_port", remote_port),
-            local_host=string_field(data, "local_host", ForwardConfigurationError),
+            caller_port=_validate_port("caller_port", data["caller_port"]),
+            session_port=None
+            if session_port is None
+            else _validate_port("session_port", session_port),
+            target_host=string_field(data, "target_host", ForwardConfigurationError),
         )
 
 
@@ -391,23 +393,23 @@ class ResolvedReverseForward:
     A session on the local machine reaches the caller's ports already, so it owns no tunnel,
     its `control_path` is empty, and it reaches the port at the spec's own address. A
     session on a remote host owns one SSH master per reverse forward, named by that path,
-    which opens `listen_host:remote_port` on the session's host.
+    which opens `listen_host:session_port` on the session's host.
 
     Attributes:
         spec: The specification that the caller asked for.
-        remote_port: The port the session reaches the caller's port at, or `None` until the
+        session_port: The port the session reaches the caller's port at, or `None` until the
             session's host has chosen one.
         control_path: The control socket of the SSH master carrying it, empty when none.
         state: How far acquisition of the reverse forward got.
-        remote_host: The address the session reaches the caller's port at. The tunnel listens on it,
-            unless it is `DOCKER_HOST_NAME`.
+        session_host: The address the session reaches the caller's port at. The tunnel listens on
+            it, unless it is `DOCKER_HOST_NAME`.
     """
 
     spec: ReverseForwardSpec
-    remote_port: int | None = None
+    session_port: int | None = None
     control_path: str = ""
     state: ResourceState = ResourceState.PLANNED
-    remote_host: str = DEFAULT_TARGET_HOST
+    session_host: str = DEFAULT_TARGET_HOST
 
     def __post_init__(self) -> None:
         """Validate the resolved port and address, and normalize the lifecycle state.
@@ -416,9 +418,9 @@ class ResolvedReverseForward:
             ForwardConfigurationError: If the port or address is unusable, or a tunnel
                 would listen on anything but a single unicast IP address.
         """
-        if self.remote_port is not None:
-            _validate_port("remote_port", self.remote_port)
-        _validate_host("remote_host", self.remote_host)
+        if self.session_port is not None:
+            _validate_port("session_port", self.session_port)
+        _validate_host("session_host", self.session_host)
         if self.tunnelled:
             # Only a tunnel listens; a local session's address is the caller's own.
             validate_listen_address(self.listen_host)
@@ -429,18 +431,18 @@ class ResolvedReverseForward:
         """The address the tunnel listens on, on the session's host.
 
         Returns:
-            The loopback address for `DOCKER_HOST_NAME`, and otherwise `remote_host`.
+            The loopback address for `DOCKER_HOST_NAME`, and otherwise `session_host`.
         """
-        return DEFAULT_TARGET_HOST if self.remote_host == DOCKER_HOST_NAME else self.remote_host
+        return DEFAULT_TARGET_HOST if self.session_host == DOCKER_HOST_NAME else self.session_host
 
     @property
-    def local_port(self) -> int:
+    def caller_port(self) -> int:
         """The caller's port this reverse forward reaches, which identifies it.
 
         Returns:
             The spec's local port.
         """
-        return self.spec.local_port
+        return self.spec.caller_port
 
     @property
     def tunnelled(self) -> bool:
@@ -470,10 +472,10 @@ class ResolvedReverseForward:
         """
         return {
             "spec": self.spec.to_dict(),
-            "remote_port": self.remote_port,
+            "session_port": self.session_port,
             "control_path": self.control_path,
             "state": self.state.value,
-            "remote_host": self.remote_host,
+            "session_host": self.session_host,
         }
 
     @classmethod
@@ -489,15 +491,17 @@ class ResolvedReverseForward:
         Raises:
             ForwardConfigurationError: If a field is missing or invalid.
         """
-        fields = ("spec", "remote_port", "control_path", "state", "remote_host")
+        fields = ("spec", "session_port", "control_path", "state", "session_host")
         require_fields(data, fields, "resolved reverse forward", ForwardConfigurationError)
         spec_data = _recorded_spec(data, "reverse forward")
         control_path, resource_state = _recorded_tunnel(data)
-        remote_port = data["remote_port"]
+        session_port = data["session_port"]
         return cls(
             spec=ReverseForwardSpec.from_dict(spec_data),
-            remote_port=None if remote_port is None else _validate_port("remote_port", remote_port),
+            session_port=None
+            if session_port is None
+            else _validate_port("session_port", session_port),
             control_path=control_path,
             state=resource_state,
-            remote_host=string_field(data, "remote_host", ForwardConfigurationError),
+            session_host=string_field(data, "session_host", ForwardConfigurationError),
         )

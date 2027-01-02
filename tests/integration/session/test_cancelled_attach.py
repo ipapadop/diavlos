@@ -53,14 +53,14 @@ async def test_a_cancelled_local_attach_ends(
     kind: SessionType,
 ) -> None:
     transport: Transport = request.getfixturevalue(f"local_{kind.value}_transport")
-    name = {"session_name": f"diavlos-{uuid.uuid4().hex}"} if kind is SessionType.TMUX else {}
+    name = {"name": f"diavlos-{uuid.uuid4().hex}"} if kind is SessionType.TMUX else {}
     session = await SessionFactory().create(
         kind, transport, isolated_registry, host=None, workspace="/tmp", **name
     )
     support.add_finalizer(request, session.terminate)
     interactive = AsyncMock()
     monkeypatch.setattr(transport, "interactive", interactive)
-    await session.interactive_shell()
+    await session.attach()
     command = interactive.call_args.args[0]
     cancel = tmp_path / "cancel"
     master, slave = pty.openpty()

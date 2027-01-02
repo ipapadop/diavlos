@@ -39,7 +39,7 @@ async def start(diavlos: Diavlos) -> None:
     """
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name="diavlos-registry",
+        name="diavlos-registry",
         workspace="/tmp",
         # Diavlos stores this value with the record and never reads it.
         user_data={"task": "count to five"},
@@ -59,10 +59,10 @@ async def resume(diavlos: Diavlos) -> None:
     Args:
         diavlos: The entry point that holds the saved registry.
     """
-    # The sweep releases the sessions whose tmux session is gone. `cleanup_incomplete` also
+    # The sweep releases the sessions whose tmux session is gone. `include_incomplete` also
     # releases a session whose creation was interrupted. It is safe only if no other program is
     # creating a session with this registry.
-    report = await diavlos.reconcile(cleanup_incomplete=True)
+    report = await diavlos.reconcile(include_incomplete=True)
     print(f"Active: {len(report.active)}, released: {len(report.released)}")
     for handle_id, error in report.failed.items():
         print(f"Could not check or release {handle_id}: {error}")

@@ -31,7 +31,7 @@ async def test_jobs_of_an_ended_session(
     )
     root = PurePosixPath(tmp_path / "diavlos-session-h")
     registry = registry_mock()
-    registry.get_session.return_value = {
+    registry.get_record.return_value = {
         "type": session_class.runtime_class.session_type,
         "state": "active",
         "data": {
@@ -57,7 +57,7 @@ async def test_jobs_of_an_ended_session(
     result = await finished.wait()
     assert (result.exit_code, result.stdout) == (3, "out\n")
     assert await never_started.status() is JobStatus.LOST
-    registry.delete_session.assert_not_called()
+    registry.delete_record.assert_not_called()
 
 
 async def test_an_ended_session_starts_no_job() -> None:

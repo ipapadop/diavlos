@@ -20,7 +20,7 @@ DOCKER = {
 TMUX = {
     "handle_id": "h",
     "host": None,
-    "session_name": "s",
+    "name": "s",
     "workspace": "/w",
     "session_root": {"path": "/tmp/diavlos-session-h", "state": "planned"},
 }
@@ -50,30 +50,30 @@ def _entry(session_type: str, data: Any, user_data: Any = None, state: str = "ac
 def test_round_trip() -> None:
     """Exported registry data can be serialized by the caller and restored."""
     registry = SessionRegistry()
-    registry.set_session("h", DOCKER, session_type=SessionType.DOCKER)
+    registry.set_record("h", DOCKER, session_type=SessionType.DOCKER)
 
     new_registry = SessionRegistry(json.loads(json.dumps(registry.data)))
-    stored = new_registry.get_session("h")
+    stored = new_registry.get_record("h")
     assert stored == _entry("docker", DOCKER)
-    assert new_registry.list_sessions() == ["h"]
+    assert new_registry.list_handles() == ["h"]
 
 
 def test_supplied_data_is_referenced() -> None:
     data = _registry_data("tmux", TMUX)
     registry = SessionRegistry(data)
 
-    registry.set_session("h2", {**TMUX, "handle_id": "h2"}, SessionType.TMUX)
+    registry.set_record("h2", {**TMUX, "handle_id": "h2"}, SessionType.TMUX)
 
     assert registry.data is data
-    assert registry.list_sessions() == ["h", "h2"]
+    assert registry.list_handles() == ["h", "h2"]
 
 
 def test_registry_delete() -> None:
     registry = SessionRegistry()
-    registry.set_session("h", DOCKER, SessionType.DOCKER)
-    registry.delete_session("h")
-    registry.delete_session("missing")
-    assert registry.get_session("h") is None
+    registry.set_record("h", DOCKER, SessionType.DOCKER)
+    registry.delete_record("h")
+    registry.delete_record("missing")
+    assert registry.get_record("h") is None
 
 
 @pytest.mark.parametrize(
@@ -87,22 +87,22 @@ def test_registry_delete() -> None:
 )
 def test_registry_stores_each_session_type(session_type: SessionType | str, data: Any) -> None:
     registry = SessionRegistry()
-    registry.set_session("h", data, session_type=session_type)
+    registry.set_record("h", data, session_type=session_type)
 
-    assert registry.get_session("h") == _entry(SessionType(session_type).value, data)
+    assert registry.get_record("h") == _entry(SessionType(session_type).value, data)
     SessionRegistry.validate(registry.data)
 
 
 def test_session_type_is_required() -> None:
     registry = SessionRegistry()
-    registry.set_session("h", DOCKER, SessionType.DOCKER)
+    registry.set_record("h", DOCKER, SessionType.DOCKER)
 
-    stored = registry.get_session("h")
+    stored = registry.get_record("h")
     assert stored is not None
     assert stored["type"] == SessionType.DOCKER.value
 
     with pytest.raises(TypeError):
-        registry.set_session("h2", DOCKER)
+        registry.set_record("h2", DOCKER)
 
 
 @pytest.mark.parametrize(
@@ -138,15 +138,15 @@ def test_registry_rejects_invalid_data(data: Any, match: str) -> None:
         SessionRegistry(data)
 
 
-def test_set_session_rejects_invalid_data() -> None:
+def test_set_record_rejects_invalid_data() -> None:
     registry = SessionRegistry()
 
     with pytest.raises(RegistryDataError, match="missing fields"):
-        registry.set_session("h", {"handle_id": "h"}, SessionType.TMUX)
+        registry.set_record("h", {"handle_id": "h"}, SessionType.TMUX)
     with pytest.raises(RegistryDataError, match="unknown type"):
-        registry.set_session("h", DOCKER, "custom")
+        registry.set_record("h", DOCKER, "custom")
 
-    assert registry.list_sessions() == []
+    assert registry.list_handles() == []
 
 
 @pytest.mark.parametrize(("session_type", "data"), [("docker", DOCKER), ("dtach", DTACH)])
@@ -160,12 +160,12 @@ def test_rejects_bad_stop_timeouts(
 
     registry = SessionRegistry()
     with pytest.raises(RegistryDataError, match="stop_timeout"):
-        registry.set_session("h", invalid, session_type)
+        registry.set_record("h", invalid, session_type)
 
-    registry.set_session("h", data, session_type)
+    registry.set_record("h", data, session_type)
     with pytest.raises(RegistryDataError, match="stop_timeout"):
         registry.update_session_data("h", {"stop_timeout": stop_timeout})
-    assert registry.get_session("h")["data"]["stop_timeout"] == data["stop_timeout"]
+    assert registry.get_record("h")["data"]["stop_timeout"] == data["stop_timeout"]
 
 
 @pytest.mark.parametrize(("session_type", "data"), [("docker", DOCKER), ("dtach", DTACH)])
@@ -174,17 +174,17 @@ def test_stop_timeout_round_trip(
     session_type: str, data: dict[str, Any], stop_timeout: int
 ) -> None:
     registry = SessionRegistry()
-    registry.set_session("h", data | {"stop_timeout": stop_timeout}, session_type)
+    registry.set_record("h", data | {"stop_timeout": stop_timeout}, session_type)
 
     restored = SessionRegistry(json.loads(json.dumps(registry.data)))
 
-    assert restored.get_session("h")["data"]["stop_timeout"] == stop_timeout
+    assert restored.get_record("h")["data"]["stop_timeout"] == stop_timeout
 
 
 @pytest.mark.parametrize("user_data", [None, {}, "", 0, [1, 2], {"owner": "me", "tags": ["a"]}])
 def test_registry_round_trips_user_data(user_data: Any) -> None:
     registry = SessionRegistry()
-    registry.set_session("h", DOCKER, SessionType.DOCKER, user_data=user_data)
+    registry.set_record("h", DOCKER, SessionType.DOCKER, user_data=user_data)
 
     restored = SessionRegistry(json.loads(json.dumps(registry.data)))
 
@@ -194,19 +194,19 @@ def test_registry_round_trips_user_data(user_data: Any) -> None:
 def test_any_user_data_object() -> None:
     marker = object()
     registry = SessionRegistry()
-    registry.set_session("h", DOCKER, SessionType.DOCKER, user_data=marker)
+    registry.set_record("h", DOCKER, SessionType.DOCKER, user_data=marker)
 
     assert registry.get_user_data("h") is marker
 
 
 def test_set_user_data_replaces_value() -> None:
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX, user_data={"a": 1})
+    registry.set_record("h", TMUX, SessionType.TMUX, user_data={"a": 1})
 
     registry.set_user_data("h", {"b": 2})
 
     assert registry.get_user_data("h") == {"b": 2}
-    assert registry.get_session("h") == _entry("tmux", TMUX, {"b": 2})
+    assert registry.get_record("h") == _entry("tmux", TMUX, {"b": 2})
 
 
 def test_user_data_unknown_handle() -> None:
@@ -219,14 +219,14 @@ def test_user_data_unknown_handle() -> None:
 
 
 def test_update_keeps_user_data() -> None:
-    """`set_session` update preserves `user_data` unless given."""
+    """`set_record` update preserves `user_data` unless given."""
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX, user_data={"a": 1})
+    registry.set_record("h", TMUX, SessionType.TMUX, user_data={"a": 1})
 
-    registry.set_session("h", {**TMUX, "workspace": "/new"}, SessionType.TMUX)
+    registry.set_record("h", {**TMUX, "workspace": "/new"}, SessionType.TMUX)
     assert registry.get_user_data("h") == {"a": 1}
 
-    registry.set_session("h", TMUX, SessionType.TMUX, user_data=None)
+    registry.set_record("h", TMUX, SessionType.TMUX, user_data=None)
     assert registry.get_user_data("h") is None
 
 
@@ -252,12 +252,12 @@ def test_list_filters_incomplete() -> None:
         ("creating", SessionRecordState.CREATING),
         ("pending", SessionRecordState.CLEANUP_PENDING),
     ]:
-        registry.set_session(
+        registry.set_record(
             handle_id, {**TMUX, "handle_id": handle_id}, SessionType.TMUX, state=state
         )
 
-    assert registry.list_sessions() == ["active"]
-    assert registry.list_sessions(include_incomplete=True) == ["active", "creating", "pending"]
+    assert registry.list_handles() == ["active"]
+    assert registry.list_handles(include_incomplete=True) == ["active", "creating", "pending"]
 
 
 @pytest.mark.parametrize(
@@ -270,11 +270,11 @@ def test_list_filters_incomplete() -> None:
 )
 def test_legal_transition(initial: SessionRecordState, target: SessionRecordState) -> None:
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX, state=initial)
+    registry.set_record("h", TMUX, SessionType.TMUX, state=initial)
 
     registry.transition_state("h", target)
 
-    assert registry.get_session("h")["state"] == target.value
+    assert registry.get_record("h")["state"] == target.value
 
 
 @pytest.mark.parametrize(
@@ -288,12 +288,12 @@ def test_legal_transition(initial: SessionRecordState, target: SessionRecordStat
 def test_backward_transition(initial: SessionRecordState, target: SessionRecordState) -> None:
     """Lifecycle transitions cannot resurrect or restart records."""
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX, state=initial)
+    registry.set_record("h", TMUX, SessionType.TMUX, state=initial)
 
     with pytest.raises(SessionStateError, match="h"):
         registry.transition_state("h", target)
 
-    assert registry.get_session("h")["state"] == initial.value
+    assert registry.get_record("h")["state"] == initial.value
 
 
 def test_transition_of_unknown_session() -> None:
@@ -304,22 +304,22 @@ def test_transition_of_unknown_session() -> None:
 def test_update_session_data_merges_updates() -> None:
     """Data updates preserve unrelated fields."""
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX)
+    registry.set_record("h", TMUX, SessionType.TMUX)
 
     registry.update_session_data("h", {"host": "new"})
 
-    assert registry.get_session("h")["data"] == {**TMUX, "host": "new"}
+    assert registry.get_record("h")["data"] == {**TMUX, "host": "new"}
 
 
 def test_update_rejects_bad_schema() -> None:
     """`update_session_data` rejects schema violation without mutating."""
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX)
+    registry.set_record("h", TMUX, SessionType.TMUX)
 
     with pytest.raises(RegistryDataError, match="unknown fields: bogus"):
         registry.update_session_data("h", {"host": "new", "bogus": 1})
 
-    assert registry.get_session("h")["data"] == TMUX
+    assert registry.get_record("h")["data"] == TMUX
 
 
 def test_update_of_unknown_session() -> None:
@@ -330,23 +330,23 @@ def test_update_of_unknown_session() -> None:
 def test_pending_is_not_resurrected() -> None:
     """Replacing a record cannot bypass lifecycle rules and resurrect cleanup work."""
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX, state=SessionRecordState.CLEANUP_PENDING)
+    registry.set_record("h", TMUX, SessionType.TMUX, state=SessionRecordState.CLEANUP_PENDING)
 
     with pytest.raises(SessionStateError, match="h"):
-        registry.set_session("h", {**TMUX, "host": "replacement"}, SessionType.TMUX)
+        registry.set_record("h", {**TMUX, "host": "replacement"}, SessionType.TMUX)
 
-    assert registry.get_session("h") == _entry("tmux", TMUX, state="cleanup_pending")
+    assert registry.get_record("h") == _entry("tmux", TMUX, state="cleanup_pending")
 
 
-def test_set_session_legal_update() -> None:
+def test_set_record_legal_update() -> None:
     """Replacing a record supports legal activation and ordinary active updates."""
     registry = SessionRegistry()
-    registry.set_session("h", TMUX, SessionType.TMUX, state=SessionRecordState.CREATING)
+    registry.set_record("h", TMUX, SessionType.TMUX, state=SessionRecordState.CREATING)
 
-    registry.set_session("h", {**TMUX, "workspace": "/active"}, SessionType.TMUX)
-    registry.set_session("h", {**TMUX, "workspace": "/updated"}, SessionType.TMUX)
+    registry.set_record("h", {**TMUX, "workspace": "/active"}, SessionType.TMUX)
+    registry.set_record("h", {**TMUX, "workspace": "/updated"}, SessionType.TMUX)
 
-    assert registry.get_session("h") == _entry("tmux", {**TMUX, "workspace": "/updated"})
+    assert registry.get_record("h") == _entry("tmux", {**TMUX, "workspace": "/updated"})
 
 
 class ChangeRecorder:
@@ -372,12 +372,12 @@ def test_on_change_after_each_mutation() -> None:
     registry = SessionRegistry(_registry_data("tmux", TMUX), on_change=recorder)
     assert recorder.snapshots == []
 
-    registry.set_session("h2", _tmux("h2"), SessionType.TMUX, state=SessionRecordState.CREATING)
+    registry.set_record("h2", _tmux("h2"), SessionType.TMUX, state=SessionRecordState.CREATING)
     registry.update_session_data("h2", {"workspace": "/new"})
     registry.transition_state("h2", SessionRecordState.ACTIVE)
     registry.set_user_data("h2", {"k": 1})
-    registry.delete_session("h")
-    registry.delete_session("missing")
+    registry.delete_record("h")
+    registry.delete_record("missing")
 
     assert len(recorder.snapshots) == 5
     assert recorder.snapshots[-1] == registry.data
@@ -390,7 +390,7 @@ def test_on_change_skips_invalid() -> None:
     registry = SessionRegistry(on_change=recorder)
 
     with pytest.raises(RegistryDataError):
-        registry.set_session("h", {"handle_id": "h"}, SessionType.TMUX)
+        registry.set_record("h", {"handle_id": "h"}, SessionType.TMUX)
 
     assert recorder.snapshots == []
 
@@ -398,12 +398,12 @@ def test_on_change_skips_invalid() -> None:
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda r: r.set_session("new", _tmux("new"), SessionType.TMUX),
-        lambda r: r.set_session("h", {**TMUX, "workspace": "/x"}, SessionType.TMUX),
+        lambda r: r.set_record("new", _tmux("new"), SessionType.TMUX),
+        lambda r: r.set_record("h", {**TMUX, "workspace": "/x"}, SessionType.TMUX),
         lambda r: r.update_session_data("h", {"workspace": "/x"}),
         lambda r: r.transition_state("h", SessionRecordState.CLEANUP_PENDING),
         lambda r: r.set_user_data("h", "changed"),
-        lambda r: r.delete_session("h"),
+        lambda r: r.delete_record("h"),
     ],
     ids=["add", "replace", "update", "transition", "user_data", "delete"],
 )
@@ -440,7 +440,7 @@ def test_on_change_interrupt_rolls_back() -> None:
     with pytest.raises(KeyboardInterrupt):
         registry.update_session_data("h", {"workspace": "/x"})
 
-    assert registry.get_session("h")["data"] == TMUX
+    assert registry.get_record("h")["data"] == TMUX
 
 
 def test_on_change_persists_creating() -> None:
@@ -448,12 +448,12 @@ def test_on_change_persists_creating() -> None:
     recorder = ChangeRecorder()
     registry = SessionRegistry(on_change=recorder)
 
-    registry.set_session("h", TMUX, SessionType.TMUX, state=SessionRecordState.CREATING)
+    registry.set_record("h", TMUX, SessionType.TMUX, state=SessionRecordState.CREATING)
     recovered = SessionRegistry(recorder.snapshots[-1])
 
-    assert recovered.list_sessions() == []
-    assert recovered.list_sessions(include_incomplete=True) == ["h"]
-    assert recovered.get_session("h")["state"] == "creating"
+    assert recovered.list_handles() == []
+    assert recovered.list_handles(include_incomplete=True) == ["h"]
+    assert recovered.get_record("h")["state"] == "creating"
 
 
 @pytest.mark.parametrize(
@@ -488,7 +488,7 @@ def test_unsafe_handle_is_rejected() -> None:
     with pytest.raises(RegistryDataError, match="handle"):
         SessionRegistry({"sessions": {handle_id: _entry("tmux", _tmux(handle_id))}})
     with pytest.raises(RegistryDataError, match="handle"):
-        registry.set_session(handle_id, _tmux(handle_id), SessionType.TMUX)
+        registry.set_record(handle_id, _tmux(handle_id), SessionType.TMUX)
     assert registry.data == {"sessions": {}}
 
 
@@ -497,6 +497,6 @@ def test_unsafe_handle_is_rejected() -> None:
 )
 def test_safe_handles_load_and_store(handle_id: str) -> None:
     registry = SessionRegistry()
-    registry.set_session(handle_id, _tmux(handle_id), SessionType.TMUX)
+    registry.set_record(handle_id, _tmux(handle_id), SessionType.TMUX)
 
-    assert SessionRegistry(registry.data).list_sessions() == [handle_id]
+    assert SessionRegistry(registry.data).list_handles() == [handle_id]

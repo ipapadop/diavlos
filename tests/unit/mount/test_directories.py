@@ -99,7 +99,7 @@ async def test_rollback_keeps_a_directory_of_someone_else(tmp_path: Path) -> Non
     """A target that appears after it was seen absent is not one that Diavlos made."""
     first, second = tmp_path / "first", tmp_path / "second"
     registry = SessionRegistry()
-    registry.set_session("handle", tmux_data("handle", mounts=[]), SessionType.TMUX)
+    registry.set_record("handle", tmux_data("handle", mounts=[]), SessionType.TMUX)
     provider = AsyncMock(spec=MountProvider)
     provider.health.return_value = MountHealth.ABSENT
     provider.mount.side_effect = lambda _mount: second.mkdir()

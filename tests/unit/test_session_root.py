@@ -42,19 +42,19 @@ def _seed(
     data: dict[str, Any] = {
         "handle_id": HANDLE,
         "host": None,
-        "session_name": "work",
+        "name": "work",
         "workspace": "/w",
-        "runtime": {"session_name": "work", "state": "planned"},
+        "runtime": {"name": "work", "state": "planned"},
         "session_root": {"path": f"/tmp/diavlos-session-{HANDLE}", "state": "planned"},
     }
     if state is not None:
         root = path if path is not None else str(session_root_path(HANDLE))
         data[SESSION_ROOT_FIELD] = {"path": root, "state": state.value}
-    registry.set_session(HANDLE, data, SessionType.TMUX, state=record_state)
+    registry.set_record(HANDLE, data, SessionType.TMUX, state=record_state)
 
 
 def _recorded_state(registry: SessionRegistry) -> str:
-    record = registry.get_session(HANDLE)
+    record = registry.get_record(HANDLE)
     assert record is not None
     return record["data"][SESSION_ROOT_FIELD]["state"]
 
@@ -230,7 +230,7 @@ async def test_cleanup_order() -> None:
     await lifecycle.terminate(HANDLE, release_runtime)
 
     assert events == ["runtime", "mounts", "root"]
-    assert registry.get_session(HANDLE) is None
+    assert registry.get_record(HANDLE) is None
 
 
 @pytest.mark.parametrize("failing", ["runtime", "mounts"])
@@ -253,7 +253,7 @@ async def test_cleanup_keeps_used_root(failing: str) -> None:
         await lifecycle.terminate(HANDLE, release_runtime)
 
     assert "root" not in events
-    assert registry.get_session(HANDLE) is not None
+    assert registry.get_record(HANDLE) is not None
 
 
 async def test_cleanup_reports_unremoved_root(
@@ -270,7 +270,7 @@ async def test_cleanup_reports_unremoved_root(
 
     (failure,) = raised.value.failures
     assert (failure.phase, failure.locator) == ("session_root", str(root))
-    assert registry.get_session(HANDLE) is not None
+    assert registry.get_record(HANDLE) is not None
     assert (root / "mounts" / "0").is_dir()
 
 
@@ -283,13 +283,13 @@ async def test_crashed_creation_cleanup(
     _seed(registry, state=root_state, record_state=SessionRecordState.CREATING)
     root = Path(f"{local_session_root}{HANDLE}")
     root.mkdir(mode=0o700)
-    record = registry.get_session(HANDLE)
+    record = registry.get_record(HANDLE)
     assert record is not None
 
     await TmuxSession.cleanup_record(HANDLE, record, LocalTransport(), registry)
 
     assert not root.exists()
-    assert registry.get_session(HANDLE) is None
+    assert registry.get_record(HANDLE) is None
 
 
 async def test_create_makes_root_first() -> None:
@@ -303,7 +303,7 @@ async def test_create_makes_root_first() -> None:
     root = session_root_path("new-handle")
     assert transport.commands[0] == private_root_command(root)
     assert any(f"{root}/dtach/socket" in command for command in transport.commands[1:])
-    record = registry.get_session("new-handle")
+    record = registry.get_record("new-handle")
     assert record is not None
     assert record["data"][SESSION_ROOT_FIELD] == {"path": str(root), "state": "owned"}
 
@@ -327,7 +327,7 @@ async def test_failed_creation_removes_root(local_session_root: Path) -> None:
         await DtachSession.create(StartFails(), registry, workspace="/w")
 
     assert not Path(f"{local_session_root}new-handle").exists()
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -449,16 +449,16 @@ def _unrecorded_session(
         async def create(cls, transport, registry, *args: Any, **kwargs: Any) -> Never:
             raise NotImplementedError
 
-        async def run_cmd(self, command: str) -> str:
+        async def send_command(self, command: str) -> str:
             return ""
 
-        async def exec_cmd(self, command: str, *, timeout: float | None = None) -> CommandResult:
+        async def run(self, command: str, *, timeout: float | None = None) -> CommandResult:
             return CommandResult(command, 0, "", "")
 
         async def capture_output(self, *, lines: int = 200) -> str:
             return ""
 
-        async def interactive_shell(self) -> None:
+        async def attach(self) -> None:
             pass
 
         def runtime_data(self) -> dict[str, Any]:
