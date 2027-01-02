@@ -14,6 +14,9 @@ All notable changes to this project are documented in this file. The format is b
   in it. Diavlos now finds a tmux session by its tag, whatever its name is.
   `terminate_unrecorded_session()` also no longer refuses a tmux session whose name Diavlos would not
   create. See [tmux](docs/sessions.md#tmux).
+- `interactive_shell()` of a dtach session showed an empty screen if a terminal of the same size had
+  been attached before. The program in the session now draws its screen on each attach. See
+  [dtach](docs/sessions.md#dtach).
 
 ## [0.2.0] - 2027-01-01
 

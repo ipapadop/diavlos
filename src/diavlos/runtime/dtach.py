@@ -479,6 +479,35 @@ class DtachRuntime(Runtime):
         )
 
     @classmethod
+    def attach_command(cls, socket: str) -> str:
+        """Render attaching a terminal to the session, so that its program draws the screen again.
+
+        dtach keeps no screen. It sends Ctrl+L on an attach, but only to a program that reads single
+        keys, and a terminal of the same size as the last one causes no `SIGWINCH`. The command
+        therefore first gives the terminal of the session another height, which the attach corrects.
+        The `winch` method of dtach isn't enough: `htop` and the prompt of bash ignore the signal if
+        the size is the same.
+
+        Args:
+            socket: The path to the dtach socket.
+
+        Returns:
+            The shell command. It attaches also if the height can't be changed.
+        """
+        resize = (
+            f"leaders=$( {cls._leaders_command(cls._process_pattern(socket))} )\n"
+            "size=$(stty size) || exit\n"
+            "for leader in $leaders; do\n"
+            '  tty=/dev/$(ps -o tty= -p "$leader" | tr -d " ")\n'
+            '  [ ! -c "$tty" ] || stty rows "$((${size% *} + 1))" <"$tty"\n'
+            "done"
+        )
+        return (
+            f"sh -c {shlex.quote(resize)} 2>/dev/null; "
+            f"exec {shlex.quote(cls.executable)} -a {shlex.quote(socket)}"
+        )
+
+    @classmethod
     async def interrupt(cls, data: dict[str, Any], transport: Transport) -> None:
         """Send `SIGINT` to the session's shell and to the processes that it started.
 
