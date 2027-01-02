@@ -749,7 +749,7 @@ See [Command line](cli.md).
 |---|---|
 | `runtime.py` | `Runtime`, the base class: the check of the tool, plan, acquire, probe, kill, and release from the record, and killing the processes that outlive a runtime. `stages_mounts` and `publishes_ports` state whether a backend has a mount namespace and a network of its own. |
 | `process_sessions.py` | `ProcessSessions`, the recorded POSIX session IDs of processes that can outlive a runtime, and `Terminal`, the recorded POSIX session of its shell. |
-| `named_runtime.py` | `NamedRuntime`, the base class of the tmux and screen runtimes, which the caller names: the record, and the lookup of the shells. |
+| `named_runtime.py` | `NamedRuntime`, the base class of the tmux and screen runtimes, which the caller names: the rule for the name, the record, and the lookup of the shells. |
 | `tmux.py` | The tmux runtime. |
 | `screen.py` | The screen runtime. |
 | `dtach.py` | The dtach runtime. |
@@ -764,7 +764,7 @@ See [Command line](cli.md).
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
 | `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `exec_cmd()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
-| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, and `run_cmd()`. |
+| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, `run_cmd()`, and the name of an automatic session. |
 | `spool.py` | Collects exit codes and output for tmux, screen, and dtach. |
 | `ended_session.py` | `EndedSession`, the jobs of a session whose runtime is gone. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |

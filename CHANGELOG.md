@@ -32,6 +32,8 @@ All notable changes to this project are documented in this file. The format is b
 - `interactive_shell()` of a dtach session showed an empty screen if a terminal of the same size had
   been attached before. The program in the session now draws its screen on each attach. See
   [dtach](docs/sessions.md#dtach).
+- A tmux session whose name is not valid UTF-8 kept running without a tag after its creation failed,
+  because tmux changes such a name. Diavlos now refuses the name with `SessionNameError`.
 
 ## [0.2.0] - 2027-01-01
 

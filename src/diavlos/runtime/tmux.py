@@ -386,10 +386,6 @@ class TmuxRuntime(NamedRuntime):
         )
         return self.session_name
 
-    def _name_taken(self) -> SessionNameError:
-        """Return the error for a name that another tmux session has."""
-        return SessionNameError(f"Tmux session {self.session_name!r} already exists")
-
     @classmethod
     async def connect(cls, data: dict[str, Any], transport: Transport) -> TmuxConnection:
         """Pair the transport with the owner tag the record's session must carry.
@@ -496,6 +492,10 @@ class TmuxRuntime(NamedRuntime):
         """
         command = cls.targeted_command(locator, "kill-session", owner=connection.owner)
         await connection.transport.run(cls.bounded(command))
+
+    def _name_taken(self) -> SessionNameError:
+        """Return the error for a name that another tmux session has."""
+        return SessionNameError(f"Tmux session {self.session_name!r} already exists")
 
     @classmethod
     def _kill_programs(cls) -> tuple[str, ...]:
