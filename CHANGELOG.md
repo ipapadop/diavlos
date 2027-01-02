@@ -20,11 +20,8 @@ All notable changes to this project are documented in this file. The format is b
 - `FileSessionRegistry.hold()` and `FileSessionRegistry.hold_new()`, which keep other processes and
   tasks, and `diavlos-cli`, from a session while you create, change, or end it. If another holder has
   the session, they raise `SessionBusyError`. See [Hold a session](docs/registry.md#hold-a-session).
-
-### Changed
-
-- `diavlos-cli` takes its locks through these methods. `SessionBusyError` of `diavlos.cli` is now the
-  one of `diavlos`, and its message ends with `in use by another process or task`.
+  `diavlos-cli` uses them too. `SessionBusyError` of `diavlos.cli` is therefore the one of `diavlos`,
+  and its message now ends with `in use by another process or task`.
 
 ### Fixed
 
