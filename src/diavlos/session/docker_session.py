@@ -228,7 +228,7 @@ class DockerSession(Session):
                 registry=registry,
                 late_mount_root=data.get("late_mount_root"),
             )
-            await session._reconcile_resources()
+            await session._restore_resources()
         except BaseException:
             await call_in_thread(partial(close_client, client))
             raise

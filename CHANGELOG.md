@@ -50,14 +50,14 @@ All notable changes to this project are documented in this file. The format is b
   | `ResolvedForward.local_port` | `ResolvedForward.caller_port` |
   | `ResolvedReverseForward.local_port`, `remote_port`, `remote_host` | `ResolvedReverseForward.caller_port`, `session_port`, `session_host` |
 
-- **Breaking:** Records of tmux and screen sessions, and of sessions with forwards or reverse forwards,
-  have new field names. Diavlos cannot read such a record of an earlier version. End these sessions
-  with the earlier version before you upgrade.
+- **Breaking:** Records have a new shape, with `schema_version` 2. Diavlos does not read a record of an
+  earlier version, and shows its session as `unusable`. End your sessions with the earlier version
+  before you upgrade.
 - **Breaking:** `diavlos-cli` prints the status `ended` in place of `vanished`. The option
   `--max-workers` of `push-manifest` is now `--max-concurrency`, and `--mount-root` of `create docker`
   is `--late-mount-root`.
-- `diavlos-cli forward` and `reverse-forward` exit with 2 if a port is not valid, as for other
-  arguments that are not valid. Before, they exited with 1.
+- `diavlos-cli forward` and `reverse-forward` exit with 2 if a port or an address is not valid, as for
+  other arguments. Before, they exited with 1.
 
 ### Removed
 

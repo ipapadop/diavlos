@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The base class of sessions that a terminal multiplexer keeps under a session name."""
 
-import logging
 import secrets
 from typing import Any, Self, cast
 
@@ -14,8 +13,6 @@ from diavlos.runtime.named_runtime import NamedRuntime
 from diavlos.transport import Transport
 
 from .spooled_session import SpooledSession
-
-logger = logging.getLogger(__name__)
 
 
 class NamedSessionData(SessionResourceData, total=True):
@@ -106,7 +103,7 @@ class NamedSession(SpooledSession):
             workspace=data["workspace"],
             registry=registry,
         )
-        await session._reconcile_resources()
+        await session._restore_resources()
         return session
 
     def runtime_data(self) -> dict[str, Any]:
@@ -116,23 +113,6 @@ class NamedSession(SpooledSession):
             The session data naming the runtime, and the handle, which proves its owner.
         """
         return {"handle_id": self.handle_id, "name": self.name}
-
-    async def send_command(self, command: str) -> str:
-        """Send a command to the session's shell without waiting for it to finish.
-
-        Args:
-            command: The command string to send.
-
-        Returns:
-            A confirmation message.
-
-        Raises:
-            SessionExecutionError: If the session ends before it takes the command.
-            TransportError: If the command can't be sent.
-        """
-        logger.debug("Sending a command to session %r", self.handle_id)
-        await self._deliver(command)
-        return f"Command sent to {self.session_type} session: {self.name}"
 
     @classmethod
     def _automatic_name(cls, request: AutomaticRequest) -> str:

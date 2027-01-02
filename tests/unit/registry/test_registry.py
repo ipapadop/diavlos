@@ -39,7 +39,7 @@ def _registry_data(session_type: str, data: Any) -> dict[str, Any]:
 
 def _entry(session_type: str, data: Any, user_data: Any = None, state: str = "active") -> Any:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": session_type,
         "state": state,
         "data": data,
@@ -233,7 +233,7 @@ def test_update_keeps_user_data() -> None:
 @pytest.mark.parametrize(
     ("entry", "match"),
     [
-        ({**_entry("tmux", TMUX), "schema_version": 2}, "unsupported schema_version"),
+        ({**_entry("tmux", TMUX), "schema_version": 1}, "unsupported schema_version"),
         (_entry("tmux", TMUX, state="gone"), "unknown state 'gone'"),
         ({**_entry("tmux", TMUX), "state": ["active"]}, "unknown state"),
         ({**_entry("tmux", TMUX), "state": {}}, "unknown state"),

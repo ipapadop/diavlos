@@ -90,7 +90,7 @@ async def main() -> None:
     )
     async with terminating(session):
         caller_port = session.forwards[0].caller_port
-        print(f"Remote port {args.session_port} is reachable on local port {caller_port}")
+        print(f"Session port {args.session_port} is reachable on local port {caller_port}")
 
         print(f"\n--- Step 2: Starting an HTTP server on port {args.session_port} ---")
         await session.send_command(

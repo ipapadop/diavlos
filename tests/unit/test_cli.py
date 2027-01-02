@@ -1700,6 +1700,17 @@ def test_reverse_forward_prints_the_address(
     assert capsys.readouterr().out == f"{printed}\n"
 
 
+@pytest.mark.parametrize(
+    ("command", "option"), [("forward", "--target-host"), ("reverse-forward", "--local-host")]
+)
+def test_an_invalid_address_is_an_error(
+    file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], command: str, option: str
+) -> None:
+    with pytest.raises(SystemExit):
+        _run(file, command, "h", "80", option, "db:5432")
+    assert f"{option}: 'db:5432' is not the address" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("command", ["remove-forward", "remove-reverse-forward"])
 def test_a_forward_is_removed(file: cli.RegistryFile, changing: MagicMock, command: str) -> None:
     assert _run(file, command, "h", "8080") == 0

@@ -160,7 +160,7 @@ class DtachSession(SpooledSession):
             registry=registry,
             keep_log=data.get("keep_log") is True,
         )
-        await session._reconcile_resources()
+        await session._restore_resources()
         return session
 
     @classmethod
@@ -289,23 +289,6 @@ class DtachSession(SpooledSession):
             "handle_id": self.handle_id,
             "keep_log": self.log_path is not None,
         }
-
-    async def send_command(self, command: str) -> str:
-        """Write a command to the session's FIFO without waiting for it to finish.
-
-        Args:
-            command: The command string to send to the dtach session.
-
-        Returns:
-            A confirmation message.
-
-        Raises:
-            SessionExecutionError: If the session ends before it takes the command.
-            TransportError: If the command can't be sent.
-        """
-        logger.debug("Sending a command to session %r", self.handle_id)
-        await self._deliver(command)
-        return f"Command sent to dtach session via FIFO: {self.fifo_path}"
 
     async def capture_output(self, *, lines: int = Session.DEFAULT_CAPTURE_LINES) -> str:
         """Return the tail of the log this session appends its output to.

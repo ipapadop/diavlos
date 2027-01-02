@@ -110,6 +110,9 @@ were tested.
 
 ## Quick start
 
+The examples need a version after 0.2.0. In version 0.2.0, `run()` is `exec_cmd()`, and `name` is
+`session_name`.
+
 ### Run a command in a local session
 
 This example needs `tmux`:

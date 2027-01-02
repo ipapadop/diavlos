@@ -2507,6 +2507,25 @@ def port_number(value: str) -> int:
     return port
 
 
+def target_address(value: str) -> str:
+    """Read the argument of an address, so that an error names the option as the user typed it.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The address.
+
+    Raises:
+        ArgumentTypeError: If the argument isn't an address.
+    """
+    try:
+        return ForwardSpec(session_port=1, target_host=value).target_host
+    except DiavlosError as exc:
+        msg = f"{value!r} is not the address of a host"
+        raise argparse.ArgumentTypeError(msg) from exc
+
+
 def add_tunnel_command(
     add_parser: Callable[..., argparse.ArgumentParser],
     name: str,
@@ -2550,6 +2569,7 @@ def add_tunnel_command(
     )
     command.add_argument(
         address_option,
+        type=target_address,
         default="127.0.0.1",
         metavar="ADDRESS",
         help=f"address that {source} reaches the port at; the default is %(default)s",

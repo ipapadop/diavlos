@@ -135,7 +135,7 @@ def test_begin_creation_record() -> None:
     lifecycle.begin_creation("handle", SessionType.TMUX, session_data)
 
     assert registry.get_record("handle") == {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": "tmux",
         "state": "creating",
         "data": session_data,
@@ -171,7 +171,7 @@ def test_activate_write_failure() -> None:
 
     assert events == []
     assert registry.get_record("handle") == {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": "tmux",
         "state": "creating",
         "data": TMUX_DATA,

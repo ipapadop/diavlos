@@ -462,9 +462,7 @@ async def test_send_command_only_sends() -> None:
 
     result = await _dtach_session(transport).send_command("sleep 1")
 
-    assert (
-        result == "Command sent to dtach session via FIFO: /tmp/diavlos-session-handle/dtach/fifo"
-    )
+    assert result == "Command sent to dtach session 'handle'"
     assert transport.run.call_count == 1
 
 

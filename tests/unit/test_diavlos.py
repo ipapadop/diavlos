@@ -675,7 +675,7 @@ async def test_reconcile_unreadable_record() -> None:
     transport = PerSessionTransport(set())
     registry = _registry(("live", SessionRecordState.ACTIVE))
     registry.data["sessions"]["odd"] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": "nope",
         "state": "active",
         "data": {"handle_id": "odd"},
@@ -693,7 +693,7 @@ async def test_reconcile_unreadable_record() -> None:
 def _inject_unsafe_record(registry: SessionRegistry, handle_id: str) -> None:
     """Plant a record the registry would refuse, as a tampered file edited in place would."""
     registry.data["sessions"][handle_id] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": "tmux",
         "state": "active",
         "data": tmux_data(handle_id, runtime={"name": f"diavlos-{handle_id}", "state": "owned"}),

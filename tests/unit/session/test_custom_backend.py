@@ -223,7 +223,7 @@ async def test_ended_shell_does_not_block(
             diavlos.transport, str(FifoShellRuntime.fifo_path(session.handle_id))
         )
 
-        with pytest.raises(TransportError):
+        with pytest.raises(SessionExecutionError):
             await session.send_command("echo never")
     finally:
         await session.terminate()

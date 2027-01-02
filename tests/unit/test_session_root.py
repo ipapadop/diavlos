@@ -449,9 +449,6 @@ def _unrecorded_session(
         async def create(cls, transport, registry, *args: Any, **kwargs: Any) -> Never:
             raise NotImplementedError
 
-        async def send_command(self, command: str) -> str:
-            return ""
-
         async def run(self, command: str, *, timeout: float | None = None) -> CommandResult:
             return CommandResult(command, 0, "", "")
 

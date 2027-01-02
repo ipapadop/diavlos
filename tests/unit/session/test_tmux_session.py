@@ -75,7 +75,7 @@ async def test_send_command(mock_transport: MagicMock, tmux_session: TmuxSession
         tmux_session: The tmux session fixture.
     """
     result = await tmux_session.send_command("echo hello")
-    assert result == "Command sent to tmux session: test-session"
+    assert result == "Command sent to tmux session 'test-handle'"
     mock_transport.run.assert_called_once_with(
         TmuxRuntime.bounded(
             TmuxRuntime.targeted_command(
@@ -574,7 +574,7 @@ def _tmux_session(transport: MagicMock | LocalTransport) -> TmuxSession:
 
 
 async def test_run_non_zero_exit() -> None:
-    """A failing command is a result, not an error, unlike send_command on Docker."""
+    """A failing command is a result, not an error."""
     transport = spooling_transport(exit_code="7", stdout="out", stderr="err")
 
     result = await _tmux_session(transport).run("false")

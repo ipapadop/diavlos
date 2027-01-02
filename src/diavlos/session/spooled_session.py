@@ -191,6 +191,23 @@ class SpooledSession(Session):
         root = recorded_session_root(data, handle_id)
         return await find_job_sessions(transport, handle_id, root)
 
+    async def send_command(self, command: str) -> str:
+        """Type a command into the session's shell, without waiting for it to finish.
+
+        Args:
+            command: The command string to send.
+
+        Returns:
+            A confirmation that the command was sent.
+
+        Raises:
+            SessionExecutionError: If the session ends before it takes the command.
+            TransportError: If the command can't be sent.
+        """
+        logger.debug("Sending a command to session %r", self.handle_id)
+        await self._deliver(command)
+        return f"Command sent to {self.session_type} session {self.handle_id!r}"
+
     async def run(
         self,
         command: str,

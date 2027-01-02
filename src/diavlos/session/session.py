@@ -976,7 +976,6 @@ class Session(ABC):
         logger.debug(
             "Session %r: copying %d manifest entries", self.handle_id, len(resolved_mappings)
         )
-        workers = max_concurrency or self.DEFAULT_PUSH_CONCURRENCY
 
         async def transfer(mapping: SyncMapping) -> SyncFailure | None:
             """Copy one entry, returning its failure rather than raising it."""
@@ -986,12 +985,14 @@ class Session(ABC):
                 return SyncFailure(mapping, e)
             return None
 
-        outcomes = await map_bounded(workers, transfer, resolved_mappings)
-        errors = [outcome for outcome in outcomes if outcome is not None]
+        outcomes = await map_bounded(
+            max_concurrency or self.DEFAULT_PUSH_CONCURRENCY, transfer, resolved_mappings
+        )
+        failures = [outcome for outcome in outcomes if outcome is not None]
 
-        if errors:
-            msg = f"{len(errors)} transfers failed during batch sync"
-            raise BatchSyncError(msg, errors)
+        if failures:
+            msg = f"{len(failures)} transfers failed during batch sync"
+            raise BatchSyncError(msg, failures)
 
     async def manifest_variables(self) -> dict[str, str]:
         """Return the session-specific variables substituted into manifest paths.
@@ -1196,17 +1197,17 @@ class Session(ABC):
             target_path: The declared target of the mount to remove.
         """
 
-    async def _reconcile_resources(self) -> None:
+    async def _restore_resources(self) -> None:
         """Verify or restore every mount, forward, and reverse forward this session owns.
 
-        A rebuilt session calls this once its fields are set, since the backend's
-        reconciliation may read them. A forward that can't be restored is only logged: commands
+        A rebuilt session calls this once its fields are set, since the backend may
+        read them. A forward that can't be restored is only logged: commands
         don't need it, and only a rebuilt session can remove it.
         """
         await self.restore_mounts()
-        for reconcile in (self.restore_forwards, self.restore_reverse_forwards):
+        for restore in (self.restore_forwards, self.restore_reverse_forwards):
             try:
-                await reconcile()
+                await restore()
             except ForwardSetupError as exc:
                 logger.warning(
                     # The message holds only fixed text, port numbers, and a container ID.

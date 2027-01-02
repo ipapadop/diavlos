@@ -256,7 +256,7 @@ class SessionRegistry:
             SessionStateError: If the handle is missing or the transition is illegal.
             RegistryDataError: If the merged data doesn't match the session schema.
         """
-        record = self._get_record(handle_id)
+        record = self._require_record(handle_id)
         validate_state_transition(handle_id, SessionRecordState(record["state"]), state)
         if updates:
             record = {**record, "data": {**record["data"], **updates}}
@@ -274,7 +274,7 @@ class SessionRegistry:
             SessionStateError: If the handle isn't registered.
             RegistryDataError: If the merged data doesn't match the session schema.
         """
-        record = self._get_record(handle_id)
+        record = self._require_record(handle_id)
         merged = {**record["data"], **updates}
         validate_session_data(handle_id, record["type"], merged)
         self._commit(handle_id, {**record, "data": merged})
@@ -325,7 +325,7 @@ class SessionRegistry:
                 sessions[handle_id] = previous
             raise
 
-    def _get_record(self, handle_id: str) -> dict[str, Any]:
+    def _require_record(self, handle_id: str) -> dict[str, Any]:
         """Return a registered record or raise a lifecycle error.
 
         Args:

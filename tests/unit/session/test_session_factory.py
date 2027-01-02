@@ -39,9 +39,6 @@ class MockDockerSession(Session):
     async def create(cls, transport, registry, **kwargs: Any) -> Session:
         return cls(transport, handle_id="handle", host=None, registry=registry)
 
-    async def send_command(self, cmd) -> str:
-        return ""
-
     async def run(self, command, *, timeout=None) -> CommandResult:
         return CommandResult(command, 0, "", "")
 

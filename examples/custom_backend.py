@@ -300,7 +300,7 @@ class FifoShellSession(SpooledSession):
         session = cls(
             transport, handle_id=data["handle_id"], host=data.get("host"), registry=registry
         )
-        await session._reconcile_resources()
+        await session._restore_resources()
         return session
 
     @classmethod
@@ -334,18 +334,6 @@ class FifoShellSession(SpooledSession):
             The handle, which the FIFO path is derived from.
         """
         return {"handle_id": self.handle_id}
-
-    async def send_command(self, command: str) -> str:
-        """Send a command to the shell without waiting for it to finish.
-
-        Args:
-            command: The command to send.
-
-        Returns:
-            A confirmation message.
-        """
-        await self._send_line(command)
-        return "Command sent to the FIFO shell"
 
     async def capture_output(
         self,

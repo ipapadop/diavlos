@@ -301,7 +301,7 @@ Diavlos tries the next type only if the tool is the problem and nothing is left 
 | Case | Result |
 |---|---|
 | The tool is not usable, or fails to start the session | The next type is tried |
-| No type is left | `NoUsableToolError`. Its `tools` attribute holds the reason for each type |
+| No type is left | `NoUsableToolError`. Its `reasons` attribute holds the reason for each type |
 | The `name` is taken | `SessionNameError`, because another type would hide the conflict. A screen session has a directory of its own, so its name is never taken |
 | The `workspace` cannot be entered | `SessionSetupError`, before any type is tried |
 | A forward finds no free local port, or no private directory for its control socket | `ForwardSetupError`, before the session is recorded |

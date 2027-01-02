@@ -133,16 +133,16 @@ Set `registry_schema` and `runtime_class`, then implement these methods. All of 
 | Method | Contract |
 |---|---|
 | `create(transport, registry, *, host=None, ...)` | Build the runtime, call `diavlos.session.create_session(runtime)`, and return the session for the handle that it returns. `Diavlos.create_session()` always passes `host`. |
-| `from_registry_data(data, transport, registry)` | Build the session from its record, then call `session._reconcile_resources()`, which restores the mounts and forwards. |
+| `from_registry_data(data, transport, registry)` | Build the session from its record, then call `session._restore_resources()`, which restores the mounts and forwards. |
 | `runtime_data()` | Return the fields that locate the runtime when the record is gone. |
-| `send_command(command)` | Optional. Type a command into the shared shell of the session and do not wait for it. The default raises `SessionExecutionError`. |
+| `send_command(command)` | Optional. Type a command into the shared shell of the session and do not wait for it. The default raises `SessionExecutionError`. `SpooledSession` supplies it. |
 | `run(command, ...)` | Run a command and return its exit code and output. If you take `max_output_bytes`, return the end of a longer output, and set the sizes and `truncated` of the `CommandResult`. Diavlos itself never passes it. |
 | `capture_output(lines=...)` | Return the recent output of the session. |
 | `attach()` | Attach the terminal of the caller to the session. |
 
 If the backend can only send a line of text to a shell, extend `SpooledSession`. You then implement
-the coroutine `_send_line(line)`, and `SpooledSession` supplies `run()`. This `run()`
-collects the exit code and the output through files in the session root. The command runs in the
+the coroutine `_send_line(line)`, and `SpooledSession` supplies `run()` and `send_command()`. This
+`run()` collects the exit code and the output through files in the session root. The command runs in the
 shell of the session, so a command such as `exit 3` ends the session. `SpooledSession` also supplies
 [durable jobs](sessions.md#durable-jobs).
 
@@ -333,10 +333,10 @@ The session base class supplies the rest:
 
 ### The session lock
 
-A lock for each session keeps its release, and the addition, removal, and reconciliation of its
+A lock for each session keeps its release, and the addition, removal, and restoration of its
 mounts and forwards, from running at the same time. The task that holds the lock can take it again,
 and so can the methods of your runtime that it calls. A task that you start cannot take it. Do not
-start tasks that add, remove, or reconcile the resources of the same session. See [Locking and
+start tasks that add, remove, or restore the resources of the same session. See [Locking and
 concurrency](architecture.md#locking-and-concurrency).
 
 ## Rules for a crash-safe backend

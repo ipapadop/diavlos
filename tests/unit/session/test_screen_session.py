@@ -105,7 +105,7 @@ async def test_send_command_uses_private_screendir_and_escaped_chunks(
     long_command = "echo " + ("$HOME^" * 200)  # more than one chunk
     result = await screen_session.send_command(long_command)
 
-    assert result == "Command sent to screen session: test-session"
+    assert result == f"Command sent to screen session {screen_session.handle_id!r}"
     [command] = [call.args[0] for call in mock_transport.run.call_args_list]
     calls = command[command.index("SCREENDIR=") :].removesuffix(
         "; else printf __DIAVLOS_NO_SHELL__; fi"

@@ -763,8 +763,8 @@ See [Command line](cli.md).
 | Path | Purpose |
 |---|---|
 | `session.py` | `Session`, the abstract base class, with the shared synchronization and context behavior. |
-| `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `run()` runs through the spool. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
-| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, `send_command()`, and the name of an automatic session. |
+| `spooled_session.py` | `SpooledSession`, the base class of tmux, screen, and dtach sessions. Its `run()` runs through the spool, and its `send_command()` types a line. A backend supplies only `_send_line()`, `_send_interrupt()` if it can interrupt its shell, and `_line_command()` if its shell takes a line at once. |
+| `named_session.py` | `NamedSession`, the base class of tmux and screen sessions: the rebuild from the record, and the name of an automatic session. |
 | `spool.py` | Collects exit codes and output for tmux, screen, and dtach. |
 | `ended_session.py` | `EndedSession`, the jobs of a session whose runtime is gone. |
 | `job.py` | `Job`, a command that outlives its caller, `JobHost`, through which a backend starts and reads one, and the functions that find the jobs of a session. |
