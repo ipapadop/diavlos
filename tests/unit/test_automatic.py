@@ -320,6 +320,7 @@ async def test_isolation_needs_an_image(host: _Host) -> None:
         ({"image": ""}, ValueError, "isolation"),
         ({"session_name": ""}, ValueError, "session_name"),
         ({"session_name": "a.b"}, SessionNameError, "tmux"),
+        ({"session_name": "a\udce9b"}, SessionNameError, "tmux"),
         ({"session_name": "n" * 35}, SessionNameError, "34 bytes"),
         ({"session_name": "a b", **ISOLATED}, SessionNameError, "container"),
         ({"session_name": "a", **ISOLATED}, SessionNameError, "container"),
@@ -712,15 +713,17 @@ async def test_real_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 async def test_taken_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, raced: bool) -> None:
     """The call stops, also if the name is taken only after the check, and the first stays."""
     monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    # In this locale, the error of tmux has `_` in place of the last letter.
+    monkeypatch.setenv("LC_ALL", "C")
     diavlos = Diavlos(LocalTransport(), SessionFactory(), SessionRegistry())
     first = await diavlos.create_auto_session(
-        workspace=str(tmp_path), session_name="mine", types=["tmux"]
+        workspace=str(tmp_path), session_name="café", types=["tmux"]
     )
     try:
         if raced:
             monkeypatch.setattr(TmuxRuntime, "preflight", AsyncMock())
-        with pytest.raises(SessionNameError, match="'mine' already exists") as caught:
-            await diavlos.create_auto_session(workspace=str(tmp_path), session_name="mine")
+        with pytest.raises(SessionNameError, match="'café' already exists") as caught:
+            await diavlos.create_auto_session(workspace=str(tmp_path), session_name="café")
 
         assert caught.value.failed_step == ("runtime" if raced else "preflight")
         assert caught.value.cleanup_error is None

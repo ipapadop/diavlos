@@ -127,8 +127,9 @@ class TmuxRuntime(NamedRuntime):
     # tmux rewrites `.` and `:` to `_`, splits a target at `:` and `.`, resolves a `/`
     # name as a client tty and a `$`, `@`, or `%` name as an ID even after `=`, expands
     # `#` formats, escapes `\`, strips a trailing `;` as a command separator, and reads
-    # a leading `-` as an option.
-    _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f:./#\\]|^[$@%=-]|;\Z")
+    # a leading `-` as an option. It escapes a byte that isn't valid UTF-8, which Python holds
+    # as a surrogate.
+    _invalid_session_name = re.compile(r"[\s\x00-\x1f\x7f:./#\\\ud800-\udfff]|^[$@%=-]|;\Z")
     _resolved_variable = "diavlos_tmux_session"
     _pane_variable = "diavlos_tmux_pane"
 
@@ -194,8 +195,8 @@ class TmuxRuntime(NamedRuntime):
         """Reject a name tmux would rewrite or resolve as something other than itself.
 
         A valid name is non-empty; has no whitespace, control character, `:`, `.`, `/`,
-        `#`, or backslash; doesn't start with `$`, `@`, `%`, `=`, or `-`; and doesn't
-        end with `;`.
+        `#`, or backslash; is valid UTF-8; doesn't start with `$`, `@`, `%`, `=`, or `-`; and
+        doesn't end with `;`.
 
         Args:
             session_name: The tmux session name.
@@ -371,7 +372,8 @@ class TmuxRuntime(NamedRuntime):
         try:
             await self.transport.run(self.bounded(start.render(), seconds))
         except TransportError as exc:
-            if f"duplicate session: {self.session_name}" not in str(exc):
+            # Without the name, which tmux prints differently in a locale without UTF-8.
+            if "duplicate session: " not in str(exc):
                 raise
             raise self._name_taken() from exc
         # tmux sets `TMUX` to `<socket>,<server process>,<session number>` in each pane.

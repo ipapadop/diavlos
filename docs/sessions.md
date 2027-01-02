@@ -85,6 +85,7 @@ The session name must not be taken. It must also meet these rules, or creation r
 
 - It is not empty.
 - It contains no whitespace, control character, `:`, `.`, `/`, `#`, or backslash.
+- It is valid UTF-8.
 - It does not start with `$`, `@`, `%`, `=`, or `-`.
 - It does not end with `;`.
 
