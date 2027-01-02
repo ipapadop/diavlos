@@ -44,7 +44,7 @@ def fetch(port: int) -> int:
 async def wait_for(port: int, timeout: float = 15.0) -> None:
     """Retry a local port until it answers.
 
-    `run_cmd()` on a tmux session sends the command and doesn't wait for it, so the server
+    `send_command()` on a tmux session sends the command and doesn't wait for it, so the server
     might not be ready at once.
 
     Args:
@@ -70,9 +70,9 @@ async def main() -> None:
     """Reach a server inside a tmux session through one port forward."""
     parser = argparse.ArgumentParser(description="Forward a session port with Diavlos.")
     parser.add_argument("host", help="SSH host string (e.g., user@host)")
-    parser.add_argument("session_name", help="Name of the tmux session")
+    parser.add_argument("name", help="Name of the tmux session")
     parser.add_argument("workspace", help="Remote workspace directory the server lists")
-    parser.add_argument("--remote-port", type=int, default=8000, help="Port inside the session")
+    parser.add_argument("--session-port", type=int, default=8000, help="Port inside the session")
     parser.add_argument(
         "--connections", type=int, default=5, help="Requests to send through the forward at once"
     )
@@ -84,25 +84,25 @@ async def main() -> None:
     print(f"--- Step 1: Creating tmux session on {args.host} with a forward ---")
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name=args.session_name,
+        name=args.name,
         workspace=args.workspace,
-        forwards=[ForwardSpec(remote_port=args.remote_port)],
+        forwards=[ForwardSpec(session_port=args.session_port)],
     )
     async with terminating(session):
-        local_port = session.forwards[0].local_port
-        print(f"Remote port {args.remote_port} is reachable on local port {local_port}")
+        caller_port = session.forwards[0].caller_port
+        print(f"Session port {args.session_port} is reachable on local port {caller_port}")
 
-        print(f"\n--- Step 2: Starting an HTTP server on port {args.remote_port} ---")
-        await session.run_cmd(
-            f"python3 -m http.server {args.remote_port} --bind 127.0.0.1 "
+        print(f"\n--- Step 2: Starting an HTTP server on port {args.session_port} ---")
+        await session.send_command(
+            f"python3 -m http.server {args.session_port} --bind 127.0.0.1 "
             f"--directory {shlex.quote(args.workspace)}"
         )
-        await wait_for(local_port)
+        await wait_for(caller_port)
 
         print(f"\n--- Step 3: Sending {args.connections} requests through the forward at once ---")
         # Each request is its own TCP connection; one forward carries all of them.
         sizes = await asyncio.gather(
-            *(asyncio.to_thread(fetch, local_port) for _ in range(args.connections))
+            *(asyncio.to_thread(fetch, caller_port) for _ in range(args.connections))
         )
         for index, size in enumerate(sizes, start=1):
             print(f"Connection {index}: {size} bytes")

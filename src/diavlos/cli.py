@@ -84,6 +84,7 @@ REMOTE_TIMEOUT_SECONDS = 60
 PROBE_WORKERS = 8
 LOCK_POLL_SECONDS = 0.05
 MIN_PREFIX_LENGTH = 4
+MAX_PORT = 65535
 JOB_ID_LENGTH = 32
 HANDLE_HELP = "handle of the session, its first characters, or its name"
 ANSWER_SECONDS = 5
@@ -306,8 +307,8 @@ class _NewSessionRegistry(FileSessionRegistry):
         super().__init__(path)
         self._lock_session = lock
 
-    def set_session(self, handle_id: str, *args: Any, **kwargs: Any) -> None:
-        """Lock a session, and store it as `SessionRegistry.set_session()` does.
+    def set_record(self, handle_id: str, *args: Any, **kwargs: Any) -> None:
+        """Lock a session, and store it as `SessionRegistry.set_record()` does.
 
         Args:
             handle_id: The handle of the session.
@@ -315,7 +316,7 @@ class _NewSessionRegistry(FileSessionRegistry):
             **kwargs: The other keyword arguments.
         """
         self._lock_session(handle_id)
-        super().set_session(handle_id, *args, **kwargs)
+        super().set_record(handle_id, *args, **kwargs)
 
 
 def _try_share(descriptor: int) -> bool:
@@ -436,7 +437,7 @@ def get_record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
         RegistryDataError: If this version can't read the record.
         SessionStateError: If the registry has no such session.
     """
-    record = registry.get_session(handle_id)
+    record = registry.get_record(handle_id)
     if record is None:
         msg = f"No session has the handle {handle_id!r}"
         raise SessionStateError(msg)
@@ -455,7 +456,7 @@ def session_name(record: dict[str, Any]) -> str | None:
     """
     data = record["data"]
     if record["type"] != SessionType.DOCKER:
-        return data.get("session_name")
+        return data.get("name")
     return data["runtime"].get("name")
 
 
@@ -491,7 +492,7 @@ def resolve_handle(registry: SessionRegistry, reference: str) -> str:
     Raises:
         SessionStateError: If several sessions match.
     """
-    handles = registry.list_sessions(include_incomplete=True)
+    handles = registry.list_handles(include_incomplete=True)
     if reference in handles or reference in registry.unreadable:
         return reference
     names = {handle_id: session_name(get_record(registry, handle_id)) for handle_id in handles}
@@ -611,7 +612,7 @@ async def rebuild_session(registry: SessionRegistry, handle_id: str) -> Session:
     diavlos = connect_to(registry, handle_id)
     session = await diavlos.get_session(handle_id)
     if session is None:
-        if await diavlos.session_status(handle_id) is not SessionStatus.VANISHED:
+        if await diavlos.session_status(handle_id) is not SessionStatus.ENDED:
             # It can still run, so the error must not suggest to end it.
             msg = f"The record of session {handle_id!r} can't be used"
             raise SessionStateError(msg)
@@ -704,7 +705,7 @@ async def probe(registry: SessionRegistry) -> dict[str, SessionStatus | Exceptio
         except Exception as exc:
             return exc
 
-    handle_ids = registry.list_sessions(include_incomplete=True)
+    handle_ids = registry.list_handles(include_incomplete=True)
     statuses = dict(zip(handle_ids, await for_each(status, handle_ids), strict=True))
     return statuses | dict.fromkeys(registry.unreadable, SessionStatus.UNUSABLE)
 
@@ -729,7 +730,7 @@ async def create(file: RegistryFile, args: argparse.Namespace) -> int:
     else:
         options = {"workspace": host_workspace(args.workspace, args.host)}
         if session_type is SessionType.TMUX or session_type is SessionType.SCREEN:
-            options["session_name"] = args.name
+            options["name"] = args.name
         else:
             options["keep_log"] = args.keep_log
     # `create screen` doesn't have the option.
@@ -780,7 +781,7 @@ async def create_auto(file: RegistryFile, args: argparse.Namespace) -> int:
     async def start(diavlos: Diavlos, user_data: object) -> Session:
         return await diavlos.create_auto_session(
             workspace=workspace,
-            needs=args.need,
+            required_features=args.need,
             image=args.image,
             session_root_parent=args.session_root_parent,
             user_data=user_data,
@@ -834,7 +835,7 @@ async def create_recorded(
         "label": args.label,
     }
     async with file.new_session() as registry:
-        existing = registry.list_sessions(include_incomplete=True)
+        existing = registry.list_handles(include_incomplete=True)
         creation = asyncio.create_task(start(connect(registry, args.host), user_data))
         try:
             await asyncio.wait([creation])
@@ -853,7 +854,7 @@ async def create_recorded(
                     await asyncio.wait([creation])
             if not creation.cancelled() and creation.exception() is None:
                 creation.result().close()
-            for handle_id in registry.list_sessions(include_incomplete=True):
+            for handle_id in registry.list_handles(include_incomplete=True):
                 if handle_id not in existing:
                     print(f"To release it: diavlos-cli terminate {handle_id}", file=sys.stderr)
             raise
@@ -931,14 +932,14 @@ def docker_options(args: argparse.Namespace) -> dict[str, Any]:
         ValueError: If a container option isn't valid.
     """
     config = mount_config(args)
-    if (args.mount_root is None) != (config is None):
-        msg = "--mount-root and --source-host need each other"
+    if (args.late_mount_root is None) != (config is None):
+        msg = "--late-mount-root and --source-host need each other"
         raise ValueError(msg)
     return {
         "image": args.image,
         "name": args.name,
         "forwards": args.forward,
-        "late_mount_root": args.mount_root,
+        "late_mount_root": args.late_mount_root,
         "mount_config": config,
         "options": ContainerOptions(
             environment=environment(args),
@@ -1149,10 +1150,10 @@ async def list_unrecorded(file: RegistryFile, args: argparse.Namespace) -> int:
     )
     # Another command may have recorded a session since. It does so before the session exists.
     registry = file.read()
-    recorded = {*registry.list_sessions(include_incomplete=True), *registry.unreadable}
+    recorded = {*registry.list_handles(include_incomplete=True), *registry.unreadable}
     statuses = {
         RuntimeStatus.PRESENT: SessionStatus.ACTIVE,
-        RuntimeStatus.ABSENT: SessionStatus.VANISHED,
+        RuntimeStatus.ABSENT: SessionStatus.ENDED,
         None: SessionStatus.UNKNOWN,
     }
     rows = [
@@ -1278,7 +1279,7 @@ async def execute(file: RegistryFile, args: argparse.Namespace) -> int:
     with await limit.apply(opening, "so the command was not started") as session:
         lift_time_limit(session)  # `--timeout` limits the command
         try:
-            result = await session.exec_cmd(
+            result = await session.run(
                 command, cwd=args.cwd, env=environment(args), timeout=limit.remaining()
             )
         except (SessionTimeoutError, SessionExecutionError) as exc:
@@ -1495,7 +1496,7 @@ async def report_all(registry: SessionRegistry) -> list[dict[str, Any]]:
             ):
                 with await rebuild_session(registry, handle_id) as session:
                     row |= await session_contents(session, slots)
-            elif status is SessionStatus.VANISHED:
+            elif status is SessionStatus.ENDED:
                 ended = await connect_to(registry, handle_id).get_ended_session(handle_id)
                 if ended is not None:
                     row |= await session_contents(ended, slots)
@@ -1541,7 +1542,7 @@ async def show_status(file: RegistryFile, args: argparse.Namespace) -> int:
     else:
         with await open_jobs(file, args.handle) as session:
             ended = isinstance(session, EndedSession)
-            status = SessionStatus.VANISHED if ended else SessionStatus.ACTIVE
+            status = SessionStatus.ENDED if ended else SessionStatus.ACTIVE
             row = session_row(registry, args.handle, status)
             rows = [row | await session_contents(session)]
     if args.json:
@@ -1642,7 +1643,7 @@ async def push(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     with await open_session(file, args.handle) as session:
         lift_time_limit(session)
-        await session.sync_local_to_remote(args.local, args.remote)
+        await session.push(args.local, args.remote)
     return 0
 
 
@@ -1658,8 +1659,8 @@ async def push_manifest(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     with await open_session(file, args.handle) as session:
         lift_time_limit(session)
-        await session.sync_from_manifest(
-            args.manifest, args.base_path, max_workers=args.max_workers
+        await session.push_manifest(
+            args.manifest, args.base_path, max_concurrency=args.max_concurrency
         )
     return 0
 
@@ -1676,7 +1677,7 @@ async def pull(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     with await open_session(file, args.handle) as session:
         lift_time_limit(session)
-        await session.sync_remote_to_local(args.remote, args.local)
+        await session.pull(args.remote, args.local)
     return 0
 
 
@@ -1706,11 +1707,11 @@ async def forward(file: RegistryFile, args: argparse.Namespace) -> int:
         The exit status.
     """
     spec = ForwardSpec(
-        remote_port=args.remote_port, local_port=args.local_port, target_host=args.target_host
+        session_port=args.remote_port, caller_port=args.local_port, target_host=args.target_host
     )
     async with locked_session(file, args.handle) as session:
         (added,) = await session.add_forwards([spec])
-    print(added.local_port)
+    print(added.caller_port)
     return 0
 
 
@@ -1725,11 +1726,11 @@ async def reverse_forward(file: RegistryFile, args: argparse.Namespace) -> int:
         The exit status.
     """
     spec = ReverseForwardSpec(
-        local_port=args.local_port, remote_port=args.remote_port, local_host=args.local_host
+        caller_port=args.local_port, session_port=args.remote_port, target_host=args.local_host
     )
     async with locked_session(file, args.handle) as session:
         (added,) = await session.add_reverse_forwards([spec])
-    print(address(added.remote_host, added.remote_port))
+    print(address(added.session_host, added.session_port))
     return 0
 
 
@@ -1746,19 +1747,19 @@ def forward_rows(session: Session) -> list[dict[str, Any]]:
         {
             "type": "forward",
             "local_host": "127.0.0.1",
-            "local_port": item.local_port,
+            "local_port": item.caller_port,
             "remote_host": item.spec.target_host,
-            "remote_port": item.spec.remote_port,
+            "remote_port": item.spec.session_port,
             "open": item.state is ResourceState.OWNED,
         }
         for item in session.forwards
     ] + [
         {
             "type": "reverse",
-            "local_host": item.spec.local_host,
-            "local_port": item.local_port,
-            "remote_host": item.remote_host,
-            "remote_port": item.remote_port,
+            "local_host": item.spec.target_host,
+            "local_port": item.caller_port,
+            "remote_host": item.session_host,
+            "remote_port": item.session_port,
             "open": item.state is ResourceState.OWNED,
         }
         for item in session.reverse_forwards
@@ -1898,7 +1899,7 @@ async def attach(file: RegistryFile, args: argparse.Namespace) -> int:
     """
     with await open_session(file, args.handle) as session:
         try:
-            await session.interactive_shell()
+            await session.attach()
         except TransportError as exc:
             if isinstance(exc.__cause__, subprocess.CalledProcessError):
                 return exc.__cause__.returncode
@@ -1941,7 +1942,7 @@ async def terminate_unrecorded(file: RegistryFile, args: argparse.Namespace) -> 
         SessionStateError: If the file names the session, or the host doesn't have it.
     """
     async with file.session(args.handle) as registry:
-        if args.handle in registry.list_sessions(include_incomplete=True):
+        if args.handle in registry.list_handles(include_incomplete=True):
             msg = (
                 f"Session {args.handle!r} has a record; "
                 f"end it with: diavlos-cli terminate {args.handle}"
@@ -1986,7 +1987,7 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
     Returns:
         The exit status: nonzero if a session couldn't be probed or released.
     """
-    releasable = {SessionStatus.VANISHED}
+    releasable = {SessionStatus.ENDED}
     if args.incomplete:
         releasable.add(SessionStatus.INCOMPLETE)
     exit_status = 0
@@ -2004,7 +2005,7 @@ async def reconcile(file: RegistryFile, args: argparse.Namespace) -> int:
     for handle_id in stale:
         try:
             async with file.session(handle_id) as registry:
-                if registry.get_session(handle_id) is None:
+                if registry.get_record(handle_id) is None:
                     continue  # another process released it
                 diavlos = connect_to(registry, handle_id)
                 status = await diavlos.session_status(handle_id)
@@ -2036,7 +2037,7 @@ def report_error(
     """
     if isinstance(error, NoUsableToolError):
         print(f"{subject}: No tool can start the session", file=sys.stderr)
-        for session_type, reason in error.tools:
+        for session_type, reason in error.reasons:
             print(f"  {printable(session_type)}: {printable(reason)}", file=sys.stderr)
         return
     print(f"{subject}: {printable_lines(str(error))}", file=sys.stderr)
@@ -2046,7 +2047,7 @@ def report_error(
         if reason not in str(error):
             print(f"  reason: {printable_lines(reason)}", file=sys.stderr)
     if isinstance(error, BatchSyncError):
-        for failed in error.errors:
+        for failed in error.failures:
             source, destination = map(printable, failed.mapping)
             print(
                 f"  not copied: {source} to {destination}: {printable_lines(str(failed.error))}",
@@ -2305,7 +2306,7 @@ def add_copy_commands(
         help="directory of each relative src; the default is that of the manifest",
     )
     command.add_argument(
-        "--max-workers",
+        "--max-concurrency",
         type=int,
         metavar="N",
         help="most copies to run at once; 1 copies in the order of the manifest",
@@ -2338,9 +2339,9 @@ def forward_argument(value: str) -> ForwardSpec:
     """
     local, colon, remote = value.rpartition(":")
     try:
-        return ForwardSpec(remote_port=int(remote), local_port=int(local) if colon else None)
+        return ForwardSpec(session_port=int(remote), caller_port=int(local) if colon else None)
     except (DiavlosError, ValueError) as exc:
-        msg = f"{value!r} is not [LOCAL_PORT:]PORT with ports from 1 to 65535"
+        msg = f"{value!r} is not [LOCAL_PORT:]PORT with ports from 1 to {MAX_PORT}"
         raise argparse.ArgumentTypeError(msg) from exc
 
 
@@ -2415,7 +2416,7 @@ def add_container_options(parser: argparse.ArgumentParser) -> None:
         "--device", action="append", default=[], help="device of the host; can be repeated"
     )
     parser.add_argument(
-        "--mount-root",
+        "--late-mount-root",
         metavar="DIR",
         help="directory of the container under which the command mount can mount; needs "
         "--source-host",
@@ -2484,6 +2485,47 @@ def add_mount_commands(
     command.add_argument("target", help="its path in the session")
 
 
+def port_number(value: str) -> int:
+    """Read the argument of a port, so that an error names the option as the user typed it.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The port.
+
+    Raises:
+        ArgumentTypeError: If the argument isn't a port.
+    """
+    try:
+        port = int(value)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= MAX_PORT:
+        msg = f"{value!r} is not a port from 1 to {MAX_PORT}"
+        raise argparse.ArgumentTypeError(msg)
+    return port
+
+
+def target_address(value: str) -> str:
+    """Read the argument of an address, so that an error names the option as the user typed it.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The address.
+
+    Raises:
+        ArgumentTypeError: If the argument isn't an address.
+    """
+    try:
+        return ForwardSpec(session_port=1, target_host=value).target_host
+    except DiavlosError as exc:
+        msg = f"{value!r} is not the address of a host"
+        raise argparse.ArgumentTypeError(msg) from exc
+
+
 def add_tunnel_command(
     add_parser: Callable[..., argparse.ArgumentParser],
     name: str,
@@ -2518,15 +2560,16 @@ def add_tunnel_command(
         help=summary,
         description=f"{summary.capitalize()}. {exposure}",
     )
-    command.add_argument(port, type=int, help="port to reach")
+    command.add_argument(port, type=port_number, help="port to reach")
     command.add_argument(
         listen_option,
-        type=int,
+        type=port_number,
         metavar="PORT",
         help="port to listen on; the default is a free one",
     )
     command.add_argument(
         address_option,
+        type=target_address,
         default="127.0.0.1",
         metavar="ADDRESS",
         help=f"address that {source} reaches the port at; the default is %(default)s",

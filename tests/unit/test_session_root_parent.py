@@ -59,18 +59,18 @@ def _seed(
         **extra,
     }
     if session_type is SessionType.TMUX:
-        data |= {"session_name": "work", "runtime": {"session_name": "work", "state": "released"}}
+        data |= {"name": "work", "runtime": {"name": "work", "state": "released"}}
     else:
         data |= {
             "keep_log": False,
             "stop_timeout": 2,
             "runtime": {"socket": f"{path}/dtach/socket", "state": "owned"},
         }
-    registry.set_session(HANDLE, data, session_type, state=state)
+    registry.set_record(HANDLE, data, session_type, state=state)
 
 
 def _data(registry: SessionRegistry) -> dict[str, Any]:
-    record = registry.get_session(HANDLE)
+    record = registry.get_record(HANDLE)
     assert record is not None
     return record["data"]
 
@@ -109,7 +109,7 @@ async def test_every_type_takes_the_parent() -> None:
         patch("diavlos.runtime.docker.docker.from_env", return_value=client),
     ):
         for transport, session_type, options in [
-            (RecordingTransport(), "tmux", {"session_name": "work", "workspace": "/w"}),
+            (RecordingTransport(), "tmux", {"name": "work", "workspace": "/w"}),
             (RecordingTransport(), "dtach", {"workspace": "/w"}),
             (docker_transport, "docker", {"image": "alpine"}),
         ]:
@@ -138,7 +138,7 @@ async def test_creation_refuses_an_unusable_parent(parent: str) -> None:
         await _create(transport, registry, parent)
 
     assert transport.commands == []
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 async def test_parent_is_normalized() -> None:
@@ -173,7 +173,7 @@ async def test_tmux_refuses_a_parent_too_long_for_a_terminal(longest: str, too_l
     """A busy shell takes lines of at most 1024 bytes on macOS, with the newline."""
     transport = RecordingTransport()
     diavlos = Diavlos(transport, SessionFactory(), SessionRegistry())
-    options = {"session_name": "work", "workspace": "/w"}
+    options = {"name": "work", "workspace": "/w"}
     session = await diavlos.create_session("tmux", session_root_parent=longest, **options)
     root = session.session_root
     spool = SpoolPaths(root / "exec" / ("0" * 32), root)
@@ -217,7 +217,7 @@ async def test_creation_refuses_an_unsafe_parent(short_path: Path, mode: int | N
         await _create_tmux_root(str(parent), registry)
 
     assert not parent.exists() or list(parent.iterdir()) == []
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 class LocalFilesTransport(LocalTransport):
@@ -234,7 +234,7 @@ async def _create_tmux_root(parent: str, registry: SessionRegistry | None = None
         return await TmuxSession.create(
             LocalFilesTransport(),
             registry or SessionRegistry(),
-            session_name="work",
+            name="work",
             workspace="/w",
             session_root_parent=parent,
         )
@@ -255,7 +255,7 @@ async def test_work_stays_in_the_recorded_root(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setattr(session, "_line_command", lambda _line: None)
     monkeypatch.setattr(session, "_is_alive", present)
 
-    assert (await session.exec_cmd("printf ok")).stdout == "ok"
+    assert (await session.run("printf ok")).stdout == "ok"
     job = await session.start_job("printf job")
     assert (await job.wait(timeout=20)).stdout == "job"
 
@@ -266,7 +266,7 @@ async def test_work_stays_in_the_recorded_root(tmp_path: Path, monkeypatch) -> N
 async def test_docker_stages_copies_in_the_recorded_root(tmp_path: Path) -> None:
     root = tmp_path / f"diavlos-session-{HANDLE}"
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         HANDLE,
         {
             "handle_id": HANDLE,
@@ -320,10 +320,10 @@ async def test_cleanup_from_the_record(tmp_path: Path, session_type: SessionType
     registry = SessionRegistry()
     _seed(registry, str(root), session_type=session_type, state=SessionRecordState.CLEANUP_PENDING)
 
-    await Diavlos(LocalTransport(), SessionFactory(), registry).cleanup_session(HANDLE)
+    await Diavlos(LocalTransport(), SessionFactory(), registry).release_incomplete_session(HANDLE)
 
     assert not root.exists()
-    assert registry.get_session(HANDLE) is None
+    assert registry.get_record(HANDLE) is None
 
 
 @pytest.mark.parametrize("session_type", [SessionType.TMUX, SessionType.DTACH])
@@ -341,7 +341,7 @@ async def test_cleanup_waits_for_an_absent_parent(
     unmounted = parent.rename(tmp_path / "unmounted")
 
     with pytest.raises(SessionCleanupError) as caught:
-        await diavlos.cleanup_session(HANDLE)
+        await diavlos.release_incomplete_session(HANDLE)
 
     [failure] = caught.value.failures
     assert (failure.phase, failure.locator) == ("session_root", str(root))
@@ -349,9 +349,9 @@ async def test_cleanup_waits_for_an_absent_parent(
     assert _data(registry)["session_root"]["state"] == "owned"
 
     unmounted.rename(parent)
-    await diavlos.cleanup_session(HANDLE)
+    await diavlos.release_incomplete_session(HANDLE)
     assert not root.exists()
-    assert registry.get_session(HANDLE) is None
+    assert registry.get_record(HANDLE) is None
 
 
 async def test_mounts_wait_for_an_absent_parent(tmp_path: Path) -> None:
@@ -372,7 +372,7 @@ async def test_termination_without_a_record_reports_an_absent_parent(tmp_path: P
     registry = SessionRegistry()
     _seed(registry, str(root))
     session = await DtachSession.from_registry_data(_data(registry), LocalTransport(), registry)
-    registry.delete_session(HANDLE)
+    registry.delete_record(HANDLE)
 
     with pytest.raises(TransportError, match="doesn't exist"):
         await session.terminate()
@@ -388,7 +388,7 @@ async def test_termination_without_a_record(tmp_path: Path) -> None:
     )
     (root / "exec").mkdir(parents=True)
     (root / "dtach").mkdir()
-    registry.delete_session(HANDLE)
+    registry.delete_record(HANDLE)
 
     await session.terminate()
 
@@ -415,10 +415,10 @@ async def test_a_damaged_record_removes_nothing(path: str) -> None:
     transport = RecordingTransport()
 
     with pytest.raises(SessionCleanupError):
-        await Diavlos(transport, SessionFactory(), registry).cleanup_session(HANDLE)
+        await Diavlos(transport, SessionFactory(), registry).release_incomplete_session(HANDLE)
 
     assert transport.commands == []
-    assert registry.get_session(HANDLE) is not None
+    assert registry.get_record(HANDLE) is not None
     with pytest.raises(MountConfigurationError):
         _ = MountManager(transport, registry, HANDLE).late_directory
 
@@ -431,7 +431,7 @@ async def test_dtach_refuses_a_socket_outside_the_recorded_root() -> None:
     transport = RecordingTransport()
 
     with pytest.raises(SessionCleanupError) as caught:
-        await Diavlos(transport, SessionFactory(), registry).cleanup_session(HANDLE)
+        await Diavlos(transport, SessionFactory(), registry).release_incomplete_session(HANDLE)
 
     assert any("Recorded dtach socket" in str(failure.error) for failure in caught.value.failures)
     assert not [command for command in transport.commands if "dtach" in command]

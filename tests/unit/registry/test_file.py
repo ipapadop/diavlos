@@ -40,7 +40,7 @@ def path(tmp_path: Path) -> Path:
 
 
 def _add(registry: FileSessionRegistry, handle_id: str, user_data: object = None) -> None:
-    registry.set_session(handle_id, tmux_data(handle_id), SessionType.TMUX, user_data)
+    registry.set_record(handle_id, tmux_data(handle_id), SessionType.TMUX, user_data)
 
 
 def _saved(path: Path) -> dict[str, dict[str, Any]]:
@@ -69,7 +69,7 @@ def test_each_change_is_saved_privately(path: Path) -> None:
     registry.transition_state("h", SessionRecordState.CLEANUP_PENDING)
     assert FileSessionRegistry(path).data["sessions"]["h"]["state"] == "cleanup_pending"
 
-    registry.delete_session("h")
+    registry.delete_record("h")
     assert FileSessionRegistry(path).data == {"sessions": {}}
 
 
@@ -92,11 +92,11 @@ def test_changes_to_other_sessions_are_kept(path: Path) -> None:
     first.set_user_data("a", 1)
 
     saved = FileSessionRegistry(path)
-    assert {handle: saved.get_user_data(handle) for handle in saved.list_sessions()} == {
+    assert {handle: saved.get_user_data(handle) for handle in saved.list_handles()} == {
         "a": 1,
         "b": None,
     }
-    assert first.list_sessions() == ["a"]
+    assert first.list_handles() == ["a"]
 
 
 @pytest.mark.parametrize("removed", [False, True])
@@ -104,7 +104,7 @@ def test_a_change_to_the_same_session_is_refused(path: Path, *, removed: bool) -
     _add(FileSessionRegistry(path), "h")
     registry, other = FileSessionRegistry(path), FileSessionRegistry(path)
     if removed:
-        other.delete_session("h")
+        other.delete_record("h")
     else:
         other.update_session_data("h", {"workspace": "/theirs"})
     saved = path.read_text()
@@ -116,7 +116,7 @@ def test_a_change_to_the_same_session_is_refused(path: Path, *, removed: bool) -
         registry.update_session_data("h", {})
 
     assert path.read_text() == saved
-    record = registry.get_session("h")
+    record = registry.get_record("h")
     assert record is not None
     assert record["data"]["workspace"] == "/w"
 
@@ -129,7 +129,7 @@ def test_user_data_and_managed_data_do_not_conflict(path: Path) -> None:
     registry.update_session_data("h", {"workspace": "/ours"})
     other.set_user_data("h", "theirs again")
 
-    saved = FileSessionRegistry(path).get_session("h")
+    saved = FileSessionRegistry(path).get_record("h")
     assert saved is not None
     assert (saved["data"]["workspace"], saved["user_data"]) == ("/ours", "theirs again")
     assert registry.get_user_data("h") is None
@@ -147,18 +147,18 @@ def test_removal_after_another_process_changed_or_removed_it(path: Path) -> None
 
     other.update_session_data("h", {"workspace": "/theirs"})
     with pytest.raises(RegistryConflictError):
-        late.delete_session("h")
-    assert late.list_sessions() == ["h"]
+        late.delete_record("h")
+    assert late.list_handles() == ["h"]
 
-    other.delete_session("h")
-    later.delete_session("h")
-    assert later.list_sessions() == []
+    other.delete_record("h")
+    later.delete_record("h")
+    assert later.list_handles() == []
 
 
 async def test_a_session_that_another_process_ended_is_dropped(path: Path) -> None:
     _add(FileSessionRegistry(path), "h")
     registry = FileSessionRegistry(path)
-    FileSessionRegistry(path).delete_session("h")
+    FileSessionRegistry(path).delete_record("h")
 
     transport = ScriptedTransport(tmux_present=False)
     report = await Diavlos(transport, SessionFactory(), registry).reconcile()
@@ -175,8 +175,8 @@ async def test_a_creation_whose_record_was_removed_is_rolled_back(path: Path) ->
             output = await super().run(command)
             if "new-session" in self.commands[-1]:
                 other = FileSessionRegistry(path)
-                (handle_id,) = other.list_sessions(include_incomplete=True)
-                other.delete_session(handle_id)
+                (handle_id,) = other.list_handles(include_incomplete=True)
+                other.delete_record(handle_id)
             if "kill-session" in self.commands[-1]:
                 states = [record["state"] for record in _saved(path).values()]
                 assert states == ["cleanup_pending"]
@@ -185,7 +185,7 @@ async def test_a_creation_whose_record_was_removed_is_rolled_back(path: Path) ->
     transport, registry = RacedTransport(), FileSessionRegistry(path)
     with pytest.raises(SessionSetupError):
         await Diavlos(transport, SessionFactory(), registry).create_session(
-            SessionType.TMUX, session_name="build", workspace="/w"
+            SessionType.TMUX, name="build", workspace="/w"
         )
 
     assert any("kill-session" in command for command in transport.commands)
@@ -209,12 +209,12 @@ def test_a_record_that_could_not_be_loaded_is_refused(path: Path) -> None:
         "arguments": ("a",),
         "session_root": tmux_data()["session_root"],
     }
-    SessionRegistry().set_session("h", data, "tupled")
+    SessionRegistry().set_record("h", data, "tupled")
 
     with pytest.raises(RegistryDataError, match="arguments"):
-        registry.set_session("h", data, "tupled")
+        registry.set_record("h", data, "tupled")
 
-    assert registry.list_sessions() == []
+    assert registry.list_handles() == []
     assert not path.exists()
 
 
@@ -225,7 +225,7 @@ def test_a_handle_that_another_process_took_is_refused(path: Path) -> None:
     with pytest.raises(RegistryConflictError):
         _add(registry, "h")
 
-    assert registry.list_sessions() == []
+    assert registry.list_handles() == []
     assert FileSessionRegistry(path).get_user_data("h") == "theirs"
 
 
@@ -236,7 +236,7 @@ def test_a_record_that_this_version_cannot_read_is_kept(path: Path) -> None:
     data["sessions"]["newer"] = {"schema_version": 99, "new": [1]}
     path.write_text(json.dumps(data))
 
-    registry.delete_session("h")
+    registry.delete_record("h")
 
     assert json.loads(path.read_text()) == {"sessions": {"newer": data["sessions"]["newer"]}}
 
@@ -254,7 +254,7 @@ def test_an_invalid_file_is_kept(path: Path, content: str | bytes) -> None:
         _add(registry, "h")
 
     assert path.read_bytes() == encoded
-    assert registry.list_sessions() == []
+    assert registry.list_handles() == []
 
 
 def test_a_failed_save_changes_nothing(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,7 +268,7 @@ def test_a_failed_save_changes_nothing(path: Path, monkeypatch: pytest.MonkeyPat
     with pytest.raises(TypeError):
         registry.set_user_data("h", object())
 
-    assert registry.list_sessions() == FileSessionRegistry(path).list_sessions() == ["h"]
+    assert registry.list_handles() == FileSessionRegistry(path).list_handles() == ["h"]
     assert registry.get_user_data("h") is None
     assert sorted(entry.name for entry in path.parent.iterdir()) == [
         "sessions.json",
@@ -286,9 +286,9 @@ def test_a_failed_directory_sync_keeps_file_and_memory_equal(
         patch.setattr(os, "fsync", MagicMock(side_effect=[None, OSError("disk full")]))
         with pytest.raises(OSError, match="disk full"):
             _add(registry, "h")
-    assert registry.list_sessions() == FileSessionRegistry(path).list_sessions() == ["h"]
+    assert registry.list_handles() == FileSessionRegistry(path).list_handles() == ["h"]
 
-    registry.delete_session("h")
+    registry.delete_record("h")
     assert _saved(path) == {}
 
 
@@ -309,7 +309,7 @@ def test_a_held_lock_is_given_up(path: Path) -> None:
     with pytest.raises(RegistryLockError, match=r"sessions\.json\.save\.lock"):
         _add(registry, "h")
 
-    assert registry.list_sessions() == []
+    assert registry.list_handles() == []
     assert not path.exists()
 
 
@@ -326,14 +326,14 @@ from tests.unit.fakes import tmux_data
 registry = FileSessionRegistry(sys.argv[1], lock_timeout=30)
 for index in range(20):
     handle_id = f"{sys.argv[2]}-{index}"
-    registry.set_session(handle_id, tmux_data(handle_id), "tmux")
+    registry.set_record(handle_id, tmux_data(handle_id), "tmux")
     registry.set_user_data(handle_id, index)
 """
     writers = [_python(script, str(path), name) for name in ("a", "b", "c")]
     assert [writer.wait(timeout=60) for writer in writers] == [0, 0, 0]
 
     saved = FileSessionRegistry(path)
-    assert {handle: saved.get_user_data(handle) for handle in saved.list_sessions()} == {
+    assert {handle: saved.get_user_data(handle) for handle in saved.list_handles()} == {
         f"{name}-{index}": index for name in ("a", "b", "c") for index in range(20)
     }
 
@@ -354,15 +354,15 @@ class KilledTransport(RecordingTransport):
 
 registry = FileSessionRegistry(sys.argv[1])
 diavlos = Diavlos(KilledTransport(), SessionFactory(), registry)
-asyncio.run(diavlos.create_session("tmux", session_name="build", workspace="/w"))
+asyncio.run(diavlos.create_session("tmux", name="build", workspace="/w"))
 """
     assert _python(script, str(path)).wait(timeout=60) == -signal.SIGKILL
 
     registry = FileSessionRegistry(path)
-    (handle_id,) = registry.list_sessions(include_incomplete=True)
-    assert registry.list_sessions() == []
+    (handle_id,) = registry.list_handles(include_incomplete=True)
+    assert registry.list_handles() == []
     transport = ScriptedTransport()
-    await Diavlos(transport, SessionFactory(), registry).cleanup_session(handle_id)
+    await Diavlos(transport, SessionFactory(), registry).release_incomplete_session(handle_id)
 
     assert any("kill-session" in command for command in transport.commands)
     assert FileSessionRegistry(path).data == {"sessions": {}}
@@ -380,7 +380,7 @@ async def test_an_unreadable_record_is_reported_and_kept(
     registry = FileSessionRegistry(path)
     diavlos = Diavlos(ScriptedTransport(), SessionFactory(), registry)
 
-    assert registry.list_sessions() == ["h"]
+    assert registry.list_handles() == ["h"]
     assert registry.unreadable == {
         "later": ("session 'later' has unknown type 'later'", data["sessions"]["later"])
     }
@@ -388,15 +388,15 @@ async def test_an_unreadable_record_is_reported_and_kept(
     assert "has unknown type 'later'" in caplog.text
     assert await diavlos.get_session("later") is None
     assert await diavlos.get_ended_session("later") is None
-    for release in (diavlos.terminate_session, diavlos.cleanup_session):
+    for release in (diavlos.terminate_session, diavlos.release_incomplete_session):
         with pytest.raises(RegistryDataError, match="has unknown type 'later'"):
             await release("later")
-    report = await diavlos.reconcile(cleanup_incomplete=True)
+    report = await diavlos.reconcile(include_incomplete=True)
     assert report.active == ["h"]
     assert report.released == []
     assert isinstance(report.failed["later"], RegistryDataError)
 
-    registry.delete_session("h")
+    registry.delete_record("h")
     assert json.loads(path.read_text())["sessions"] == {"later": data["sessions"]["later"]}
     assert list((await diavlos.reconcile()).failed) == ["later"]
 
@@ -409,8 +409,8 @@ def test_no_change_reaches_an_unreadable_record(path: Path, record: object) -> N
     registry = FileSessionRegistry(path)
 
     for use in (
-        registry.get_session,
-        registry.delete_session,
+        registry.get_record,
+        registry.delete_record,
         registry.get_user_data,
         lambda handle_id: registry.set_user_data(handle_id, 1),
         lambda handle_id: registry.update_session_data(handle_id, {}),

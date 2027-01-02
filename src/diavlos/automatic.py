@@ -61,27 +61,27 @@ class _Reason(NamedTuple):
 def make_request(
     *,
     workspace: str,
-    needs: Iterable[Feature | str],
+    required_features: Iterable[Feature | str],
     image: str | None,
     mounts: Sequence[MountSpec],
     mount_config: SSHFSConfig | None,
     forwards: Sequence[ForwardSpec],
     reverse_forwards: Sequence[ReverseForwardSpec],
     session_root_parent: str | None,
-    session_name: str | None,
+    name: str | None,
 ) -> AutomaticRequest:
     """Check the arguments that no type could take, and return them as a request.
 
     Args:
         workspace: The directory the session starts in.
-        needs: The features that the session must have.
+        required_features: The features that the session must have.
         image: The container image, or `None`.
         mounts: The caller directories the session mounts.
         mount_config: The SSHFS configuration, required when `mounts` is non-empty.
         forwards: The ports of the session to make reachable on the caller's machine.
         reverse_forwards: The ports of the caller's machine to make reachable from the session.
         session_root_parent: The directory that holds the session root, or `None`.
-        session_name: The name of the session, or `None` for a generated one.
+        name: The name of the session, or `None` for a generated one.
 
     Returns:
         The request.
@@ -89,7 +89,7 @@ def make_request(
     Raises:
         ForwardConfigurationError: If two forwards or two reverse forwards ask for the same port.
         MountConfigurationError: If the mounts or their configuration are invalid.
-        ValueError: If `workspace` or `session_name` is empty, `needs` has an unknown feature,
+        ValueError: If `workspace` or `name` is empty, `required_features` has an unknown feature,
             `image` is given without isolation, or `session_root_parent` isn't a usable absolute
             path.
     """
@@ -97,13 +97,13 @@ def make_request(
     if not workspace:
         msg = "workspace must not be empty"
         raise ValueError(msg)
-    if session_name is not None and not session_name:
-        msg = "session_name must not be empty"
+    if name is not None and not name:
+        msg = "name must not be empty"
         raise ValueError(msg)
-    features = _features(needs)
+    features = _features(required_features)
     isolation = Feature.ISOLATION in features
     if image is not None and not isolation:
-        msg = f"image needs isolation: add {Feature.ISOLATION.value!r} to needs"
+        msg = f"image needs isolation: add {Feature.ISOLATION.value!r} to required_features"
         raise ValueError(msg)
     validate_mount_config("automatic", mounts, mount_config)
     ForwardManager.validate_specs(forwards)
@@ -112,21 +112,21 @@ def make_request(
         session_root_parent = validate_session_root_parent(session_root_parent)
     return AutomaticRequest(
         workspace=workspace if isolation else exact_directory(workspace),
-        needs=features,
+        required_features=features,
         image=image,
         mounts=tuple(mounts),
         mount_config=mount_config,
         forwards=tuple(forwards),
         reverse_forwards=tuple(reverse_forwards),
         session_root_parent=session_root_parent,
-        session_name=session_name,
+        name=name,
     )
 
 
 async def create(
     request: AutomaticRequest,
     *,
-    types: Iterable[SessionType | str] | None,
+    session_types: Iterable[SessionType | str] | None,
     transport: Transport,
     factory: SessionFactory,
     host: str | None,
@@ -137,7 +137,7 @@ async def create(
 
     Args:
         request: The arguments of the caller, from `make_request()`.
-        types: The types that may be picked, or `None` for all of them.
+        session_types: The types that may be picked, or `None` for all of them.
         transport: The transport reaching the host.
         factory: The factory that knows the session classes.
         host: The host string, such as `user@address`, or `None` for the local machine.
@@ -154,12 +154,14 @@ async def create(
         SessionSetupError: If the workspace can't be entered, or a creation fails in a way that
             forbids another attempt.
         TransportError: If the command that checks the host fails.
-        ValueError: If `types` is empty, or names a type that takes no part.
+        ValueError: If `session_types` is empty, or names a type that takes no part.
     """
-    allowed = None if types is None else _type_names(types)
+    allowed = None if session_types is None else _type_names(session_types)
     # Docker is loaded only if it can be picked, or if the caller named it and learns why it can't.
     docker = (
-        Feature.ISOLATION in request.needs if allowed is None else SessionType.DOCKER in allowed
+        Feature.ISOLATION in request.required_features
+        if allowed is None
+        else SessionType.DOCKER in allowed
     )
     classes = await factory.automatic_classes(docker=docker)
     if allowed is not None:
@@ -199,31 +201,33 @@ async def create(
     ) from last_failure
 
 
-def _features(needs: Iterable[Feature | str]) -> frozenset[Feature]:
+def _features(required_features: Iterable[Feature | str]) -> frozenset[Feature]:
     """Return the features that the caller named.
 
     Raises:
         ValueError: If one is unknown.
     """
     # A string would be read as one feature for each character.
-    names = [needs] if isinstance(needs, str) else list(needs)
+    names = [required_features] if isinstance(required_features, str) else list(required_features)
     known = set(Feature)
-    if isinstance(needs, str) or not known.issuperset(names):
-        msg = f"needs must be a collection of features ({', '.join(Feature)}): {names!r}"
+    if isinstance(required_features, str) or not known.issuperset(names):
+        msg = (
+            f"required_features must be a collection of features ({', '.join(Feature)}): {names!r}"
+        )
         raise ValueError(msg)
     return frozenset(map(Feature, names))
 
 
-def _type_names(types: Iterable[SessionType | str]) -> frozenset[str]:
+def _type_names(session_types: Iterable[SessionType | str]) -> frozenset[str]:
     """Return the session types that the caller named.
 
     Raises:
-        ValueError: If there is none, one is malformed, or `types` is a single string.
+        ValueError: If there is none, one is malformed, or `session_types` is a single string.
     """
     # A string would be read as one type for each character.
-    names = [types] if isinstance(types, str) else list(types)
-    if isinstance(types, str) or not names:
-        msg = f"types must be a collection of at least one session type: {names!r}"
+    names = [session_types] if isinstance(session_types, str) else list(session_types)
+    if isinstance(session_types, str) or not names:
+        msg = f"session_types must be a collection of at least one session type: {names!r}"
         raise ValueError(msg)
     return frozenset(map(session_type_name, names))
 
@@ -236,7 +240,7 @@ def _only(classes: Sequence[type[Session]], allowed: frozenset[str]) -> list[typ
     """
     if unknown := allowed.difference(_names(classes)):
         names = ", ".join(map(repr, sorted(unknown)))
-        msg = f"types has no automatic session type of the name {names}"
+        msg = f"session_types has no automatic session type of the name {names}"
         raise ValueError(msg)
     return [c for c in classes if c.runtime_class.session_type in allowed]
 
@@ -259,10 +263,10 @@ def _candidates(
     for session_class in classes:
         runtime = session_class.runtime_class
         name = runtime.session_type
-        if missing := request.needs - runtime.features:
+        if missing := request.required_features - runtime.features:
             reason = f"has no {', '.join(sorted(missing))}"
-        elif Feature.ISOLATION in runtime.features - request.needs:
-            reason = "takes part only if needs has isolation"
+        elif Feature.ISOLATION in runtime.features - request.required_features:
+            reason = "takes part only if required_features has isolation"
         else:
             try:
                 options[name] = session_class.automatic_options(request)
@@ -309,7 +313,7 @@ async def _check_tools(
     if not candidates:
         return {}
     # An isolated session has its workspace in the container.
-    skip_workspace = skip_workspace or Feature.ISOLATION in request.needs
+    skip_workspace = skip_workspace or Feature.ISOLATION in request.required_features
     workspace = None if skip_workspace else request.workspace
     runtimes = [session_class.runtime_class for session_class in candidates]
     check = await check_host(transport, runtimes, workspace=workspace)

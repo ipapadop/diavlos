@@ -109,7 +109,7 @@ class RecordingTransport(Transport):
 
 def registry_mock(**configure: Any) -> MagicMock:
     """A registry mock without records. Its lock is real, since a mock cannot be awaited."""
-    registry = MagicMock(spec=SessionRegistry, **({"get_session.return_value": None} | configure))
+    registry = MagicMock(spec=SessionRegistry, **({"get_record.return_value": None} | configure))
     registry.resource_lock.return_value = ResourceLock()
     return registry
 
@@ -141,7 +141,7 @@ def tmux_data(handle_id: str = "h", **extra: Any) -> dict[str, Any]:
     return {
         "handle_id": handle_id,
         "host": None,
-        "session_name": f"diavlos-{handle_id}",
+        "name": f"diavlos-{handle_id}",
         "workspace": "/w",
         **extra,
         "session_root": {"path": f"/tmp/diavlos-session-{handle_id}", "state": "planned"},

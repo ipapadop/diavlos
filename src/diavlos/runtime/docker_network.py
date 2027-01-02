@@ -148,7 +148,7 @@ class ContainerNetwork:
         if not forwards:
             return []
         host = DOCKER_HOST_NAME if await self._in_virtual_machine() else await self.gateway()
-        return [replace(forward, remote_host=host) for forward in forwards]
+        return [replace(forward, session_host=host) for forward in forwards]
 
     async def retarget(self) -> Callable[[ResolvedForward], ResolvedForward]:
         """Inspect the container once and return how to point its forwards at it now.
@@ -172,7 +172,7 @@ class ContainerNetwork:
                 forward can listen on.
         """
         host = await self.gateway()
-        return lambda forward: replace(forward, remote_host=host)
+        return lambda forward: replace(forward, session_host=host)
 
     async def _in_virtual_machine(self) -> bool:
         """Return whether the container runs in a virtual machine of the Docker host.
@@ -244,7 +244,7 @@ def bind_declared(forwards: Sequence[ResolvedForward], *, local: bool) -> list[R
     if not local:
         return list(forwards)
     return [
-        replace(forward, connect_host=PUBLISHED_HOST, connect_port=forward.local_port)
+        replace(forward, connect_host=PUBLISHED_HOST, connect_port=forward.caller_port)
         for forward in forwards
     ]
 
@@ -286,7 +286,7 @@ def require_removable_forward(forward: ResolvedForward) -> None:
     """
     if not forward.tunnelled:
         msg = (
-            f"Local port {forward.local_port} is published by the container and is "
+            f"Local port {forward.caller_port} is published by the container and is "
             "released only with the session"
         )
         raise ForwardConfigurationError(msg)
@@ -369,8 +369,8 @@ def published_ports(
     """
     bindings: dict[str, list[tuple[str, int | None]]] = {}
     for forward in forwards:
-        published = bindings.setdefault(f"{forward.spec.remote_port}/tcp", [])
-        binding = (PUBLISHED_HOST, forward.local_port if local else None)
+        published = bindings.setdefault(f"{forward.spec.session_port}/tcp", [])
+        binding = (PUBLISHED_HOST, forward.caller_port if local else None)
         if binding not in published:
             published.append(binding)
     return bindings
@@ -397,7 +397,7 @@ async def require_gateway_listener(
         ForwardSetupError: If the listeners can't be listed, or the port doesn't listen on the
             gateway alone.
     """
-    port = forward.remote_port
+    port = forward.session_port
     listeners = shlex.join([ss_executable, "-ltnH", f"sport = :{port}"])
     command = f"if {has_program(ss_executable)}; then {listeners}; else netstat -an; fi"
     try:
@@ -450,7 +450,7 @@ def _at_published_port(forward: ResolvedForward, attrs: dict[str, Any]) -> Resol
     Raises:
         ForwardSetupError: If the container doesn't publish the forward's port.
     """
-    port = forward.spec.remote_port
+    port = forward.spec.session_port
     settings: dict[str, Any] = attrs.get("NetworkSettings") or {}
     ports: dict[str, list[dict[str, str]] | None] = settings.get("Ports") or {}
     for binding in ports.get(f"{port}/tcp") or []:
@@ -477,7 +477,7 @@ def _at_container_address(forward: ResolvedForward, attrs: dict[str, Any]) -> Re
     address = _first_network_field(
         attrs, "IPAddress", "The container has no network address to forward to"
     )
-    return replace(forward, connect_host=address, connect_port=forward.spec.remote_port)
+    return replace(forward, connect_host=address, connect_port=forward.spec.session_port)
 
 
 def _first_network_field(attrs: dict[str, Any], key: str, missing: str) -> str:

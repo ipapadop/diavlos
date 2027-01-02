@@ -110,6 +110,9 @@ were tested.
 
 ## Quick start
 
+The examples need a version after 0.2.0. In version 0.2.0, `run()` is `exec_cmd()`, and `name` is
+`session_name`.
+
 ### Run a command in a local session
 
 This example needs `tmux`:
@@ -128,11 +131,11 @@ async def main() -> None:
     diavlos = Diavlos(LocalTransport(), SessionFactory())
     session = await diavlos.create_session(
         SessionType.TMUX,
-        session_name="diavlos-demo",
+        name="diavlos-demo",
         workspace=str(workspace),
     )
     try:
-        result = await session.exec_cmd("echo 'hello from Diavlos'", timeout=30)
+        result = await session.run("echo 'hello from Diavlos'", timeout=30)
         print(result.exit_code, result.stdout)
     finally:
         await session.terminate()
@@ -165,12 +168,12 @@ from diavlos import MountSpec, SessionType, SSHFSConfig
 
 session = await diavlos.create_session(
     SessionType.TMUX,
-    session_name="review",
+    name="review",
     workspace="/tmp",
     mounts=[MountSpec("/home/me/project", "/tmp/project")],
     mount_config=SSHFSConfig("me@my-machine.example.com"),
 )
-print((await session.exec_cmd("ls /tmp/project")).stdout)
+print((await session.run("ls /tmp/project")).stdout)
 await session.terminate()  # Also removes the mount.
 ```
 

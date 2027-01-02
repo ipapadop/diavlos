@@ -217,7 +217,7 @@ async def terminate_unrecorded(
             await _kill_jobs(transport, handle_id, PurePosixPath(session.session_root))
     else:
         scratch = SessionRegistry()
-        scratch.set_session(handle_id, data, session.session_type)
+        scratch.set_record(handle_id, data, session.session_type)
         record = scratch.data["sessions"][handle_id]
         await factory.cleanup(handle_id, record, transport, scratch, kill_children=kill_children)
     if session.session_root is not None:
@@ -391,7 +391,7 @@ def _runtimes_in(root: _Root) -> list[_Candidate]:
         if len(names) > 1:
             # To end one of them would remove the sockets of the others.
             problem = f"several screen sessions use its directory: {', '.join(names)}"
-        data = {"workspace": "", "session_name": name or _ENDED_SCREEN}
+        data = {"workspace": "", "name": name or _ENDED_SCREEN}
         found.append((SessionType.SCREEN, MarkedRuntime(root.handle_id, name, data, problem)))
     return found
 

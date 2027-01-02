@@ -78,7 +78,7 @@ class SessionLifecycle:
             session_type: The backend type that owns the runtime.
             session_data: The complete validated provisional ownership data.
         """
-        self.registry.set_session(
+        self.registry.set_record(
             handle_id,
             session_data,
             session_type,
@@ -95,7 +95,7 @@ class SessionLifecycle:
         Raises:
             SessionStateError: If the session isn't registered or isn't being created.
         """
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         if record is None:
             message = f"Session {handle_id!r} is not registered"
             raise SessionStateError(message)
@@ -171,7 +171,7 @@ class SessionLifecycle:
             SessionStateError: If the record is in another lifecycle state.
             SessionCleanupError: If the transition can't be recorded.
         """
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         if record is None:
             return False
 
@@ -204,7 +204,7 @@ class SessionLifecycle:
             handle_id: The session handle being cleaned up.
             release_runtime: An idempotent backend cleanup callback, or `None`.
         """
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         stop_timeout = recorded_stop_timeout(record["data"]) if record is not None else None
         await releasing(self._cleanup(handle_id, release_runtime), stop_timeout or 0)
 
@@ -267,7 +267,7 @@ class SessionLifecycle:
             raise SessionCleanupError(handle_id, failures) from exc
 
         try:
-            self.registry.delete_session(handle_id)
+            self.registry.delete_record(handle_id)
         except Exception as exc:
             failures.append(CleanupFailure("registry", "registry", handle_id, exc))
             raise SessionCleanupError(handle_id, failures) from exc
@@ -351,7 +351,7 @@ async def _roll_back(
     if was_abandoned(error):
         logger.warning(
             "Creation of session %r was cancelled during a step that may still take effect; "
-            "its record is kept for cleanup_session()",
+            "its record is kept for release_incomplete_session()",
             handle_id,
         )
         return None
@@ -361,8 +361,8 @@ async def _roll_back(
         await lifecycle.rollback_creation(handle_id, release_runtime)
     except SessionCleanupError as exc:
         logger.warning(
-            "Rollback of session %r is incomplete; its record is kept for cleanup_session(). "
-            "Not released: %s",
+            "Rollback of session %r is incomplete; its record is kept for "
+            "release_incomplete_session(). Not released: %s",
             handle_id,
             _failure_summary(exc.failures),
         )
@@ -383,7 +383,7 @@ def _keep_record(handle_id: str, locator: str, error: BaseException) -> SessionC
     """
     logger.warning(
         "Creation of session %r failed with %s, but its runtime may still start; "
-        "its record is kept for cleanup_session()",
+        "its record is kept for release_incomplete_session()",
         handle_id,
         type(error).__name__,
     )
@@ -471,7 +471,7 @@ def _planned_data(
 
 async def _release_attempt(runtime: Runtime, handle_id: str) -> None:
     """Release whatever runtime a failed creation may have started."""
-    record = runtime.registry.get_session(handle_id)
+    record = runtime.registry.get_record(handle_id)
     if record is not None:
         await runtime.release_own(handle_id, record["data"])
 
@@ -658,7 +658,7 @@ async def create_session(
         locator = await creation.run(mounts, resolved_forwards, reverse_specs)
     # A cancellation too: its caller never learns the handle that names what was made. The
     # rollback is bounded by the timeout of the transport. A cancellation that meets it
-    # gives it a grace to end, and then leaves the record for `cleanup_session()`.
+    # gives it a grace to end, and then leaves the record for `release_incomplete_session()`.
     except (Exception, asyncio.CancelledError) as exc:
         release = (
             partial(_release_attempt, runtime, handle_id) if creation.runtime_attempted else None

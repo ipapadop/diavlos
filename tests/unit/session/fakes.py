@@ -23,9 +23,9 @@ class EventRegistry(SessionRegistry):
         self.events = events
         super().__init__()
 
-    def set_session(self, *args: Any, **kwargs: Any) -> None:
+    def set_record(self, *args: Any, **kwargs: Any) -> None:
         """Record successful provisional persistence."""
-        super().set_session(*args, **kwargs)
+        super().set_record(*args, **kwargs)
         state = kwargs.get("state", SessionRecordState.ACTIVE)
         self.events.append(f"state:{state.value}")
 
@@ -36,9 +36,9 @@ class EventRegistry(SessionRegistry):
         super().transition_state(handle_id, state, updates)
         self.events.append(f"state:{state.value}")
 
-    def delete_session(self, handle_id: str) -> None:
+    def delete_record(self, handle_id: str) -> None:
         """Record successful ownership deletion."""
-        super().delete_session(handle_id)
+        super().delete_record(handle_id)
         self.events.append("registry:delete")
 
 
@@ -59,7 +59,7 @@ class RecordingMountManager:
     @property
     def items(self) -> list[ResolvedMount]:
         """Read the recorded mounts, like the real manager."""
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         raw_mounts = (record["data"].get("mounts") if record is not None else None) or []
         return [ResolvedMount.from_dict(raw_mount) for raw_mount in raw_mounts]
 

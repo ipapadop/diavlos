@@ -76,12 +76,12 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
             ForwardConfigurationError: If two reverse forwards reach the same local port,
                 or ask for the same remote port.
         """
-        local_ports = [spec.local_port for spec in specs]
-        if len(local_ports) != len(set(local_ports)):
+        caller_ports = [spec.caller_port for spec in specs]
+        if len(caller_ports) != len(set(caller_ports)):
             msg = "Two reverse forwards cannot reach the same local port"
             raise ForwardConfigurationError(msg)
-        remote_ports = [spec.remote_port for spec in specs if spec.remote_port is not None]
-        if len(remote_ports) != len(set(remote_ports)):
+        session_ports = [spec.session_port for spec in specs if spec.session_port is not None]
+        if len(session_ports) != len(set(session_ports)):
             msg = "Two reverse forwards cannot ask for the same remote port"
             raise ForwardConfigurationError(msg)
 
@@ -105,34 +105,34 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
         """
         self.validate_specs(specs)
         owned = self.items
-        taken_local = {forward.local_port for forward in owned}
-        taken_remote = {forward.remote_port for forward in owned}
+        taken_local = {forward.caller_port for forward in owned}
+        taken_remote = {forward.session_port for forward in owned}
         for spec in specs:
-            if spec.local_port in taken_local:
-                msg = f"Local port {spec.local_port} is already forwarded back by this session"
+            if spec.caller_port in taken_local:
+                msg = f"Local port {spec.caller_port} is already forwarded back by this session"
                 raise ForwardConfigurationError(msg)
-            if spec.remote_port is not None and spec.remote_port in taken_remote:
-                msg = f"Remote port {spec.remote_port} is already taken by this session"
+            if spec.session_port is not None and spec.session_port in taken_remote:
+                msg = f"Remote port {spec.session_port} is already taken by this session"
                 raise ForwardConfigurationError(msg)
         directory = self._control_directory()
 
         if directory is None:
             for spec in specs:
-                if spec.remote_port not in {None, spec.local_port}:
+                if spec.session_port not in {None, spec.caller_port}:
                     msg = (
                         "A session on the local machine reaches local port "
-                        f"{spec.local_port} as it is, so it cannot be offered on another"
+                        f"{spec.caller_port} as it is, so it cannot be offered on another"
                     )
                     raise ForwardConfigurationError(msg)
             return [
-                ResolvedReverseForward(spec, spec.local_port, remote_host=spec.local_host)
+                ResolvedReverseForward(spec, spec.caller_port, session_host=spec.target_host)
                 for spec in specs
             ]
         return [
             ResolvedReverseForward(
                 spec,
-                spec.remote_port,
-                self._control_path(directory, spec.local_port),
+                spec.session_port,
+                self._control_path(directory, spec.caller_port),
             )
             for spec in specs
         ]
@@ -159,7 +159,7 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
         Returns:
             `True` if the record proves the port was opened; `False` otherwise.
         """
-        return super()._proven_open(tunnel) and tunnel.remote_port is not None
+        return super()._proven_open(tunnel) and tunnel.session_port is not None
 
     async def _add_forwarding(self, tunnel: ResolvedReverseForward) -> ResolvedReverseForward:
         """Ask a started master to open the reverse forward's port, then check it.
@@ -178,22 +178,22 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
             TransportError: If the master doesn't open the port.
             Exception: Whatever `check` raised.
         """
-        requested = tunnel.remote_port if tunnel.remote_port is not None else 0
+        requested = tunnel.session_port if tunnel.session_port is not None else 0
         spec = tunnel.spec
         binding = (
             f"{binding_address(tunnel.listen_host)}:{requested}:"
-            f"{binding_address(spec.local_host)}:{spec.local_port}"
+            f"{binding_address(spec.target_host)}:{spec.caller_port}"
         )
         # Asked for port 0, the master prints the port the session's host chose.
         reported = await self._run_ssh(self._control_command(tunnel, "forward", "-R", binding))
-        remote_port = tunnel.remote_port
-        if remote_port is None:
+        session_port = tunnel.session_port
+        if session_port is None:
             try:
-                remote_port = int(reported.strip())
+                session_port = int(reported.strip())
             except ValueError as exc:
                 msg = f"The session's host reported an unreadable port {reported!r}"
                 raise ForwardSetupError(msg) from exc
-        opened = replace(tunnel, remote_port=remote_port)
+        opened = replace(tunnel, session_port=session_port)
         if self.check is not None:
             await self.check(opened)
         return opened
@@ -219,17 +219,17 @@ class ReverseForwardManager(TunnelManager[ResolvedReverseForward]):
             The error message.
         """
         return (
-            f"Could not forward local port {tunnel.spec.local_host}:{tunnel.local_port} "
+            f"Could not forward local port {tunnel.spec.target_host}:{tunnel.caller_port} "
             "back to the session's host"
         )
 
-    def _unknown_port_message(self, local_port: int) -> str:
+    def _unknown_port_message(self, caller_port: int) -> str:
         """Describe a local port no reverse forward of this session reaches.
 
         Args:
-            local_port: The port asked for.
+            caller_port: The port asked for.
 
         Returns:
             The error message.
         """
-        return f"No reverse forward of this session reaches local port {local_port}"
+        return f"No reverse forward of this session reaches local port {caller_port}"

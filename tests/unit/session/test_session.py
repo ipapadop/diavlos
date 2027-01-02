@@ -55,16 +55,13 @@ class MockSession(Session):
     async def create(cls, *args: Any, **kwargs: Any) -> None:
         pass
 
-    async def run_cmd(self, command) -> str:
-        return ""
-
-    async def exec_cmd(self, command, *, timeout=None) -> CommandResult:
-        return CommandResult(command, 0, await self.run_cmd(command), "")
+    async def run(self, command, *, timeout=None) -> CommandResult:
+        return CommandResult(command, 0, "", "")
 
     async def capture_output(self, *, lines=200) -> str:
         return ""
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         pass
 
     async def terminate(self) -> None:
@@ -74,7 +71,7 @@ class MockSession(Session):
 def _recorded_registry() -> SessionRegistry:
     """A registry with an active session that owns nothing."""
     registry = SessionRegistry()
-    registry.set_session("handle", tmux_data("handle"), SessionType.TMUX)
+    registry.set_record("handle", tmux_data("handle"), SessionType.TMUX)
     return registry
 
 
@@ -98,7 +95,7 @@ async def test_runtime_status() -> None:
     assert await session.runtime_status() is RuntimeStatus.PRESENT
 
 
-async def test_reconcile_mounts() -> None:
+async def test_restore_mounts() -> None:
     """The manager reads and rewrites the record; the session keeps no copy."""
     reconciled = ResolvedMount(
         MountSpec("/caller", "/session"),
@@ -125,7 +122,7 @@ async def test_reconcile_mounts() -> None:
         mount_manager=cast("MountManager", manager),
     )
 
-    await session.reconcile_mounts()
+    await session.restore_mounts()
 
     assert manager.calls == 1
     assert session.mounts == [reconciled]
@@ -135,24 +132,21 @@ async def test_reconcile_without_mounts() -> None:
     """Catch no-mount sessions requiring a provider or configuration to be usable."""
     session = MockSession(handle_id="handle", registry=_recorded_registry())
 
-    await session.reconcile_mounts()
+    await session.restore_mounts()
 
     assert session.mounts == []
 
 
 async def test_context_avoids_session_shell(monkeypatch) -> None:
-    """`run_cmd()` may only confirm a send, and `exec_cmd()` waits for a busy shell."""
+    """`run()` waits for a busy shell, so the lookup of the home directory must not use it."""
 
     class LineSession(MockSession):
-        async def run_cmd(self, command) -> str:
-            return f"Command sent to session: {command}"
-
-        async def exec_cmd(self, command, *, timeout=None) -> Never:
+        async def run(self, command, *, timeout=None) -> Never:
             pytest.fail(f"ran {command!r} in the session's shell")
 
     monkeypatch.setenv("HOME", "/home/with space")
 
-    assert (await LineSession(LocalTransport()).get_context())["home"] == "/home/with space"
+    assert (await LineSession(LocalTransport()).manifest_variables())["home"] == "/home/with space"
 
 
 @pytest.mark.parametrize("home", [None, ""])
@@ -164,7 +158,7 @@ async def test_context_without_home(monkeypatch, caplog, home) -> None:
         monkeypatch.setenv("HOME", home)
 
     with caplog.at_level(logging.WARNING):
-        context = await MockSession(LocalTransport()).get_context()
+        context = await MockSession(LocalTransport()).manifest_variables()
 
     assert context["home"] == "/root"
     assert caplog.record_tuples == [
@@ -182,7 +176,7 @@ async def test_context_undecodable_home() -> None:
     transport.run.return_value = "/home/a\N{REPLACEMENT CHARACTER}b"
 
     with pytest.raises(SessionExecutionError, match="home directory"):
-        await MockSession(transport).get_context()
+        await MockSession(transport).manifest_variables()
 
 
 async def test_context_unexpected_error() -> None:
@@ -190,16 +184,16 @@ async def test_context_unexpected_error() -> None:
     transport.run.side_effect = RuntimeError("unexpected failure")
 
     with pytest.raises(RuntimeError, match="unexpected failure"):
-        await MockSession(transport).get_context()
+        await MockSession(transport).manifest_variables()
 
 
-async def test_session_get_context_caching() -> None:
+async def test_session_manifest_variables_caching() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "/home/user"
     session = MockSession(transport)
 
-    assert (await session.get_context())["home"] == "/home/user"
-    assert (await session.get_context())["home"] == "/home/user"
+    assert (await session.manifest_variables())["home"] == "/home/user"
+    assert (await session.manifest_variables())["home"] == "/home/user"
 
     assert transport.run.call_count == 1
 
@@ -213,7 +207,7 @@ class MockSyncSession(MockSession):
         self.sync_calls = []
         self.fail_on: set[str] = set()
 
-    async def sync_local_to_remote(self, src, dest) -> None:
+    async def push(self, src, dest) -> None:
         if str(src) in self.fail_on:
             msg = "Sync failed"
             raise TransportError(msg)
@@ -228,14 +222,14 @@ class BarrierSyncSession(MockSyncSession):
         self.barrier = asyncio.Barrier(transfers)
         self.timeout = timeout
 
-    async def sync_local_to_remote(self, src, dest) -> None:
+    async def push(self, src, dest) -> None:
         try:
             async with asyncio.timeout(self.timeout):
                 await self.barrier.wait()
         except (TimeoutError, asyncio.BrokenBarrierError) as exc:
             msg = "the transfers did not overlap"
             raise TransportError(msg) from exc
-        await super().sync_local_to_remote(src, dest)
+        await super().push(src, dest)
 
 
 def _manifest(tmp_path, count: int) -> Path:
@@ -251,7 +245,7 @@ async def test_manifest_sync_is_concurrent(tmp_path) -> None:
     """Independent transfers must overlap instead of running one after another."""
     session = BarrierSyncSession(transfers=3)
 
-    await session.sync_from_manifest(str(_manifest(tmp_path, 3)))
+    await session.push_manifest(str(_manifest(tmp_path, 3)))
 
     assert sorted(dest for _, dest in session.sync_calls) == ["/r/0", "/r/1", "/r/2"]
 
@@ -261,9 +255,9 @@ async def test_manifest_worker_limit(tmp_path) -> None:
     session = BarrierSyncSession(transfers=3, timeout=0.05)
 
     with pytest.raises(BatchSyncError) as excinfo:
-        await session.sync_from_manifest(str(_manifest(tmp_path, 3)), max_workers=1)
+        await session.push_manifest(str(_manifest(tmp_path, 3)), max_concurrency=1)
 
-    assert len(excinfo.value.errors) == 3
+    assert len(excinfo.value.failures) == 3
 
 
 async def test_manifest_failure_order(tmp_path) -> None:
@@ -282,9 +276,9 @@ async def test_manifest_failure_order(tmp_path) -> None:
     session.fail_on = {str(tmp_path / "first-bad.txt"), str(tmp_path / "second-bad.txt")}
 
     with pytest.raises(BatchSyncError) as excinfo:
-        await session.sync_from_manifest(str(manifest_path))
+        await session.push_manifest(str(manifest_path))
 
-    errors = excinfo.value.errors
+    errors = excinfo.value.failures
     assert [error.mapping.dest for error in errors] == ["/r/first", "/r/second"]
     assert errors[0].mapping.src == str(tmp_path / "first-bad.txt")
     assert [dest for _, dest in session.sync_calls] == ["/r/good"]
@@ -294,8 +288,8 @@ async def test_manifest_rejects_bad_limit(tmp_path) -> None:
     """A worker limit that could never run a transfer is refused."""
     session = MockSyncSession()
 
-    with pytest.raises(ValueError, match="max_workers"):
-        await session.sync_from_manifest(str(_manifest(tmp_path, 1)), max_workers=0)
+    with pytest.raises(ValueError, match="max_concurrency"):
+        await session.push_manifest(str(_manifest(tmp_path, 1)), max_concurrency=0)
 
     assert session.sync_calls == []
 
@@ -304,7 +298,7 @@ async def test_empty_manifest(tmp_path) -> None:
     """A manifest with nothing to transfer does nothing."""
     session = MockSyncSession()
 
-    await session.sync_from_manifest(str(_manifest(tmp_path, 0)))
+    await session.push_manifest(str(_manifest(tmp_path, 0)))
 
     assert session.sync_calls == []
 
@@ -317,18 +311,18 @@ class SlowSyncSession(MockSyncSession):
         self.attempts = 0
         self.started = asyncio.Event()
 
-    async def sync_local_to_remote(self, src, dest) -> None:
+    async def push(self, src, dest) -> None:
         self.attempts += 1
         self.started.set()
         await asyncio.sleep(10)
-        await super().sync_local_to_remote(src, dest)
+        await super().push(src, dest)
 
 
 async def test_cancelled_manifest_sync(tmp_path) -> None:
     """A cancellation, which is how an interrupt arrives, must not wait for the manifest."""
     session = SlowSyncSession()
     batch = asyncio.create_task(
-        session.sync_from_manifest(str(_manifest(tmp_path, 20)), max_workers=1)
+        session.push_manifest(str(_manifest(tmp_path, 20)), max_concurrency=1)
     )
     await session.started.wait()
 
@@ -343,21 +337,28 @@ async def test_cancelled_manifest_sync(tmp_path) -> None:
 def _backend_session(backend: str) -> Session:
     """Build a session of one backend whose commands all succeed."""
     registry = registry_mock()
-    registry.get_session.return_value = active_record("h")
+    registry.get_record.return_value = active_record("h")
     fields = {"handle_id": "h", "host": None, "registry": registry}
     if backend == "tmux":
-        return TmuxSession(spooling_transport(), session_name="s", workspace="/w", **fields)
+        return TmuxSession(spooling_transport(), name="s", workspace="/w", **fields)
     if backend == "dtach":
         return DtachSession(spooling_transport(), workspace="/w", **fields)
     client = exec_client(0)
-    client.containers.get.return_value.exec_run.return_value = (0, b"")
     return DockerSession(
         MagicMock(spec=Transport), container_id="c", image="alpine", docker_client=client, **fields
     )
 
 
-@pytest.mark.parametrize("backend", ["tmux", "dtach", "docker"])
-@pytest.mark.parametrize("method", ["run_cmd", "exec_cmd"])
+@pytest.mark.parametrize(
+    ("backend", "method"),
+    [
+        ("tmux", "send_command"),
+        ("tmux", "run"),
+        ("dtach", "send_command"),
+        ("dtach", "run"),
+        ("docker", "run"),
+    ],
+)
 async def test_command_log(caplog, backend: str, method: str) -> None:
     """A command can hold a secret, such as a token in its arguments."""
     session = _backend_session(backend)
@@ -375,7 +376,7 @@ async def test_command_log(caplog, backend: str, method: str) -> None:
 async def test_interrupt_reports_a_busy_shell(monkeypatch, backend: str) -> None:
     """A command that ignores the signal must not pass for one that was stopped."""
     session = _backend_session(backend)
-    monkeypatch.setattr(session, "exec_cmd", AsyncMock(side_effect=SessionTimeoutError("secret")))
+    monkeypatch.setattr(session, "run", AsyncMock(side_effect=SessionTimeoutError("secret")))
     monkeypatch.setattr(session, "list_jobs", AsyncMock(return_value=[]))
 
     with pytest.raises(SessionTimeoutError, match="still busy 3 seconds") as raised:

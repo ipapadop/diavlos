@@ -27,10 +27,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.local]
 async def test_exec_preserves_file_when_input_is_piped(
     request: pytest.FixtureRequest, local_tmux_transport: LocalTransport, tmp_path: Path
 ) -> None:
-    session_name, _ = support.tmux_names(request, local_tmux_transport)
+    name, _ = support.tmux_names(request, local_tmux_transport)
     registry = tmp_path / "sessions.json"
     run = support.run_cli
-    status, output, error = await run(registry, "create", "tmux", session_name, str(tmp_path))
+    status, output, error = await run(registry, "create", "tmux", name, str(tmp_path))
     assert status == 0, error
     handle = output.strip()
     target = shlex.quote(str(tmp_path / "keep"))
@@ -79,7 +79,7 @@ async def test_sessions_outlive_each_command(
     assert json.loads((await run("inspect", first))[1])["status"] == "active"
 
     await local_tmux_transport.run(f"tmux kill-session -t ={names[1]}")
-    assert await run("reconcile") == (0, f"{first}: active, kept\n{second}: vanished, released\n")
+    assert await run("reconcile") == (0, f"{first}: active, kept\n{second}: ended, released\n")
 
     assert await run("terminate", first) == (0, "")
     assert await run("list", "--json") == (0, "[]\n")
@@ -167,9 +167,7 @@ async def test_jobs_outlive_the_shell(
     assert json.loads((await run("jobs", "--json", handle))[1])[1]["status"] == "cancelled"
 
     async def vanished() -> bool:
-        return [row["status"] for row in json.loads((await run("list", "--json"))[1])] == [
-            "vanished"
-        ]
+        return [row["status"] for row in json.loads((await run("list", "--json"))[1])] == ["ended"]
 
     await waiting.wait_until(vanished, description="the end of the session", timeout=10)
     assert (await run("exec", handle, "true"))[0] == 1
@@ -212,8 +210,8 @@ async def test_a_stalled_host_delays_only_its_own_sessions(
         wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(ssh)} -F /dev/null -p {port} "$@"\n')
         wrapper.chmod(0o755)
         monkeypatch.setenv("PATH", f"{wrapper.parent}:{os.environ['PATH']}")
-        data = tmux_data("far", runtime={"session_name": "diavlos-far", "state": "owned"})
-        FileSessionRegistry(file).set_session("far", {**data, "host": "nobody@127.0.0.1"}, "tmux")
+        data = tmux_data("far", runtime={"name": "diavlos-far", "state": "owned"})
+        FileSessionRegistry(file).set_record("far", {**data, "host": "nobody@127.0.0.1"}, "tmux")
 
         started = time.monotonic()
         stalled = asyncio.create_task(support.run_cli(file, "exec", "--timeout", "6", "far", ":"))
@@ -293,7 +291,7 @@ async def test_lost_session_without_its_first_pane_is_ended(
 
         _, output, _ = await run(lost, "list", "--unrecorded", "--json")
         rows = {row["handle_id"]: row for row in json.loads(output)}
-        assert (rows[handle]["type"], rows[handle]["status"]) == ("tmux", "vanished")
+        assert (rows[handle]["type"], rows[handle]["status"]) == ("tmux", "ended")
 
         status, _, error = await run(lost, "terminate", "--unrecorded", handle)
         assert status == 0, error

@@ -183,23 +183,23 @@ class NoUsableToolError(SessionSetupError):
     Nothing is left of the attempts.
 
     Attributes:
-        tools: The name of each session type and why it was passed over, the preferred type first.
+        reasons: The name of each session type and why it was passed over, the preferred type first.
             A reason can hold the text of an error.
     """
 
-    def __init__(self, tools: list[tuple[str, str]]) -> None:
+    def __init__(self, reasons: list[tuple[str, str]]) -> None:
         """Initialize the error with the reason for each type.
 
         Args:
-            tools: The name of each session type and why it was passed over.
+            reasons: The name of each session type and why it was passed over.
         """
-        reasons = "; ".join(f"{session_type}: {reason}" for session_type, reason in tools)
-        super().__init__(f"No tool can start the session: {reasons or 'no type takes part'}")
-        self.tools = tools
+        listed = "; ".join(f"{session_type}: {reason}" for session_type, reason in reasons)
+        super().__init__(f"No tool can start the session: {listed or 'no type takes part'}")
+        self.reasons = reasons
 
     def __reduce__(self) -> tuple[object, ...]:
         """Pickle the argument, because `Exception` keeps only the message."""
-        return type(self), (self.tools,), self.__dict__
+        return type(self), (self.reasons,), self.__dict__
 
 
 class RegistryDataError(DiavlosError):
@@ -239,7 +239,7 @@ class SessionExecutionError(DiavlosError):
 
     Attributes:
         exit_code: The nonzero exit code of the command, or `None` if the error isn't about one.
-        stdout: The end of what an `exec_cmd()` command had written to its standard output when the
+        stdout: The end of what a `run()` command had written to its standard output when the
             session ended, or an empty string. The message never holds it.
         stderr: The same for its standard error.
     """
@@ -268,7 +268,7 @@ class SessionTimeoutError(DiavlosError):
     means that Diavlos stopped waiting, not that the command stopped.
 
     Attributes:
-        stdout: The end of what an `exec_cmd()` command had written to its standard output, or an
+        stdout: The end of what a `run()` command had written to its standard output, or an
             empty string if that isn't known. The message never holds it.
         stderr: The same for its standard error.
     """
@@ -289,16 +289,16 @@ class SessionTimeoutError(DiavlosError):
 class BatchSyncError(DiavlosError):
     """Raised when one or more transfers fail during a batch sync operation."""
 
-    def __init__(self, message: str, errors: list[SyncFailure]) -> None:
+    def __init__(self, message: str, failures: list[SyncFailure]) -> None:
         """Initialize the batch sync error with individual transfer failures.
 
         Args:
             message: The summary error message.
-            errors: The details of each failed transfer.
+            failures: The details of each failed transfer.
         """
         super().__init__(message)
-        self.errors = errors
+        self.failures = failures
 
     def __reduce__(self) -> tuple[object, ...]:
         """Pickle both arguments, because `Exception` keeps only the message."""
-        return type(self), (str(self), self.errors), self.__dict__
+        return type(self), (str(self), self.failures), self.__dict__

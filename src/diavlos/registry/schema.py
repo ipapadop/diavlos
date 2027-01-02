@@ -19,7 +19,7 @@ from typing import (
 from diavlos.exceptions import RegistryDataError, SessionStateError
 from diavlos.session_type import session_type_name
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ENTRY_KEYS = frozenset({"schema_version", "type", "state", "data", "user_data"})
 
 MAX_HANDLE_ID_LENGTH = 40

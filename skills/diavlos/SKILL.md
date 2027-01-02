@@ -115,7 +115,7 @@ Read only the file that you need:
 
 | File | Read it when |
 |---|---|
-| [`references/recovery.md`](references/recovery.md) | `diavlos-cli` prints an error other than a timeout, `interrupt` fails, your process was interrupted, or a session is `vanished`, `incomplete`, `unusable`, or `unreachable` |
+| [`references/recovery.md`](references/recovery.md) | `diavlos-cli` prints an error other than a timeout, `interrupt` fails, your process was interrupted, or a session is `ended`, `incomplete`, `unusable`, or `unreachable` |
 | [`references/files-and-ports.md`](references/files-and-ports.md) | You copy files, forward a port, or mount a directory |
 | [`references/session-types.md`](references/session-types.md) | You use Docker, or must name a type |
 | [`references/python.md`](references/python.md) | You write a Python program with the `diavlos` library |

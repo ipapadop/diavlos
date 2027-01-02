@@ -132,13 +132,13 @@ config = SSHFSConfig(
 
 session = await diavlos.create_session(
     SessionType.TMUX,
-    session_name="diavlos-mounted",
+    name="diavlos-mounted",
     workspace="/workspace",
     mounts=mounts,
     mount_config=config,
 )
 async with terminating(session):
-    print((await session.exec_cmd("ls /workspace/source")).stdout)
+    print((await session.run("ls /workspace/source")).stdout)
 ```
 
 The end of the block calls `session.terminate()`, which unmounts every mount that the session made. It
@@ -457,13 +457,13 @@ can write to, such as `/source`.
 ## Interrupted sessions
 
 [Interrupted sessions](registry.md#interrupted-sessions) describes how to complete an interrupted
-creation or termination with `cleanup_session()`. Cleanup treats mounts as follows:
+creation or termination with `release_incomplete_session()`. Cleanup treats mounts as follows:
 
 - It leaves a target directory that existed before the mount.
 - It reports a path that was replaced after Diavlos recorded it, and does not delete that path.
 
-If `get_session()` raises `MountRecoveryError`, the record stays active and `cleanup_session()`
-refuses it. Release the session as described in
+If `get_session()` raises `MountRecoveryError`, the record stays active and
+`release_incomplete_session()` refuses it. Release the session as described in
 [Sessions that cannot be rebuilt](registry.md#sessions-that-cannot-be-rebuilt).
 
 ## Errors

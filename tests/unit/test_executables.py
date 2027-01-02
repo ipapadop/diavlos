@@ -39,7 +39,7 @@ def _tmux_session(transport: MagicMock) -> TmuxSession:
         transport,
         handle_id="handle",
         host=None,
-        session_name="work",
+        name="work",
         workspace="/w",
         registry=registry_mock(),
     )
@@ -50,7 +50,7 @@ async def test_tmux_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(TmuxRuntime, "executable", "/opt/bin/tmux")
     transport = MagicMock(spec=Transport)
     transport.run.return_value = "1"
-    runtime = TmuxRuntime(transport, registry_mock(), session_name="w", workspace="/w")
+    runtime = TmuxRuntime(transport, registry_mock(), name="w", workspace="/w")
 
     await runtime.preflight()
     await runtime.acquire("handle", [])
@@ -85,9 +85,9 @@ async def test_tmux_session_commands(
     transport.run.return_value = ""
     session = _tmux_session(transport)
 
-    await session.run_cmd("true")
+    await session.send_command("true")
     await session.capture_output(lines=10)
-    await session.interactive_shell()
+    await session.attach()
 
     rendered = _rendered(transport)
     assert "/opt/bin/tmux if-shell" in rendered
@@ -138,7 +138,7 @@ async def _dtach_attach_command() -> str:
         workspace="/w",
         registry=registry_mock(),
     )
-    await session.interactive_shell()
+    await session.attach()
     return _rendered(transport)
 
 
@@ -180,11 +180,11 @@ async def test_docker_commands(
         container_id="abc",
         image="alpine",
         docker_client=MagicMock(),
-        registry=registry_mock(**{"get_session.return_value": active_record("handle")}),
+        registry=registry_mock(**{"get_record.return_value": active_record("handle")}),
     )
 
-    await session.interactive_shell()
-    await session.sync_local_to_remote("/tmp/file", "/inside")
+    await session.attach()
+    await session.push("/tmp/file", "/inside")
 
     rendered = _rendered(transport)
     assert "/opt/bin/docker exec -it abc" in rendered
@@ -214,7 +214,7 @@ async def test_port_forwards(
     runner = MagicMock(spec=Transport)
     runner.run.return_value = ""
     manager = ForwardManager("user@host", SessionRegistry(), "missing-handle", runner)
-    forward = ResolvedForward(ForwardSpec(remote_port=80), 8080, "/run/fwd")
+    forward = ResolvedForward(ForwardSpec(session_port=80), 8080, "/run/fwd")
 
     await manager.start([forward])
     await manager.health_all([forward])

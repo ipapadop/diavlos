@@ -65,7 +65,7 @@ class Tunnel(Protocol):
     """What the shared lifecycle needs of one recorded tunnel."""
 
     @property
-    def local_port(self) -> int:
+    def caller_port(self) -> int:
         """The caller's port the tunnel serves, unique within one session's kind."""
         ...
 
@@ -158,7 +158,7 @@ class TunnelManager(ABC, Generic[_T]):
             ForwardConfigurationError: If the recorded tunnels are malformed, or one names a control
                 socket this manager wouldn't have named.
         """
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         if record is None:
             return []
         tunnels = self._parse(record["data"].get(self._record_key))
@@ -184,8 +184,8 @@ class TunnelManager(ABC, Generic[_T]):
                 alone. An error from the registry has the same effect, and propagates unchanged.
         """
         async with self._lock:
-            ports = {tunnel.local_port for tunnel in tunnels}
-            existing = [tunnel for tunnel in self.items if tunnel.local_port not in ports]
+            ports = {tunnel.caller_port for tunnel in tunnels}
+            existing = [tunnel for tunnel in self.items if tunnel.caller_port not in ports]
             established: list[_T] = []
             opening: _T | None = None
             try:
@@ -215,7 +215,7 @@ class TunnelManager(ABC, Generic[_T]):
                         "Session %r: opened the %s of local port %d",
                         self.handle_id,
                         self._noun,
-                        tunnel.local_port,
+                        tunnel.caller_port,
                     )
             return established
 
@@ -267,7 +267,7 @@ class TunnelManager(ABC, Generic[_T]):
             for index, (tunnel, health) in enumerate(zip(list(current), healths, strict=True)):
                 failure = await self._restore(current, index, health, retarget)
                 if failure is not None:
-                    failed.append((tunnel.local_port, failure))
+                    failed.append((tunnel.caller_port, failure))
             self._persist(current)
             if len(current) != len(recorded):
                 logger.debug(
@@ -277,7 +277,7 @@ class TunnelManager(ABC, Generic[_T]):
                     self._noun,
                 )
             if failed:
-                ports = ", ".join(str(local_port) for local_port, _ in failed)
+                ports = ", ".join(str(caller_port) for caller_port, _ in failed)
                 plural = "s" if len(failed) > 1 else ""
                 msg = f"Could not restore the {self._noun}{plural} of local port{plural} {ports}"
                 raise ForwardSetupError(msg) from failed[0][1]
@@ -300,27 +300,27 @@ class TunnelManager(ABC, Generic[_T]):
                 msg = f"{len(failures)} {self._noun}s could not be released"
                 raise ForwardCleanupError(msg, failures)
 
-    async def remove(self, local_port: int) -> list[_T]:
+    async def remove(self, caller_port: int) -> list[_T]:
         """Close one tunnel and stop recording it, leaving the others running.
 
         Args:
-            local_port: The local port of the tunnel to close.
+            caller_port: The local port of the tunnel to close.
 
         Returns:
             The tunnels the session still owns.
 
         Raises:
-            ForwardConfigurationError: If no tunnel serves `local_port`.
+            ForwardConfigurationError: If no tunnel serves `caller_port`.
             ForwardCleanupError: If the tunnel couldn't be closed; it stays recorded.
         """
         async with self._lock:
             current = self.items
             index = next(
-                (i for i, tunnel in enumerate(current) if tunnel.local_port == local_port),
+                (i for i, tunnel in enumerate(current) if tunnel.caller_port == caller_port),
                 None,
             )
             if index is None:
-                raise ForwardConfigurationError(self._unknown_port_message(local_port))
+                raise ForwardConfigurationError(self._unknown_port_message(caller_port))
             remaining = [*current[:index], *current[index + 1 :]]
 
             async def release() -> None:
@@ -329,14 +329,14 @@ class TunnelManager(ABC, Generic[_T]):
                 # record can't be saved, as when another process changed the session.
                 self._persist(current)
                 if failures := await self._release(current, [index]):
-                    msg = f"The {self._noun} of local port {local_port} could not be released"
+                    msg = f"The {self._noun} of local port {caller_port} could not be released"
                     raise ForwardCleanupError(msg, failures)
                 self._persist(remaining)
                 logger.info(
                     "Session %r: removed the %s of local port %d",
                     self.handle_id,
                     self._noun,
-                    local_port,
+                    caller_port,
                 )
 
             # One step: a tunnel that is closed but still recorded would be opened again.
@@ -408,7 +408,7 @@ class TunnelManager(ABC, Generic[_T]):
             "Session %r: starting the SSH master of the %s of local port %d",
             self.handle_id,
             self._noun,
-            tunnel.local_port,
+            tunnel.caller_port,
         )
         self._require_private_directory(tunnel)
         try:
@@ -477,7 +477,7 @@ class TunnelManager(ABC, Generic[_T]):
             self.handle_id,
             "moved" if moved else "restored",
             self._noun,
-            tunnel.local_port,
+            tunnel.caller_port,
         )
         return None
 
@@ -511,7 +511,7 @@ class TunnelManager(ABC, Generic[_T]):
                 "after it failed to open: %s",
                 self.handle_id,
                 self._noun,
-                tunnel.local_port,
+                tunnel.caller_port,
                 type(close_error).__name__,
             )
 
@@ -530,16 +530,16 @@ class TunnelManager(ABC, Generic[_T]):
         """
         return tunnel.state is ResourceState.OWNED
 
-    def _unknown_port_message(self, local_port: int) -> str:
+    def _unknown_port_message(self, caller_port: int) -> str:
         """Describe a local port no tunnel of this session serves.
 
         Args:
-            local_port: The port asked for.
+            caller_port: The port asked for.
 
         Returns:
             The error message.
         """
-        return f"No {self._noun} of this session is offered on local port {local_port}"
+        return f"No {self._noun} of this session is offered on local port {caller_port}"
 
     @property
     def _lock(self) -> ResourceLock:
@@ -567,28 +567,28 @@ class TunnelManager(ABC, Generic[_T]):
             raise ForwardSetupError(msg)
         return directory
 
-    def _control_path(self, directory: Path, local_port: int) -> str:
+    def _control_path(self, directory: Path, caller_port: int) -> str:
         """Return the control socket path of this session's tunnel serving one local port.
 
         Args:
             directory: The private control directory.
-            local_port: The caller's port the tunnel serves.
+            caller_port: The caller's port the tunnel serves.
 
         Returns:
             The control socket path.
         """
-        return str(directory / self._socket_name(local_port))
+        return str(directory / self._socket_name(caller_port))
 
-    def _socket_name(self, local_port: int) -> str:
+    def _socket_name(self, caller_port: int) -> str:
         """Name the control socket of this session's tunnel serving one local port.
 
         Args:
-            local_port: The caller's port the tunnel serves.
+            caller_port: The caller's port the tunnel serves.
 
         Returns:
             The socket's file name.
         """
-        return f"{self._socket_prefix}-{self.handle_id}-{local_port}"
+        return f"{self._socket_prefix}-{self.handle_id}-{caller_port}"
 
     def _check_control_path(self, tunnel: _T) -> None:
         """Reject a recorded control socket this manager wouldn't have named.
@@ -610,7 +610,7 @@ class TunnelManager(ABC, Generic[_T]):
         path = tunnel.control_path
         if not path:
             return
-        expected = self._socket_name(tunnel.local_port)
+        expected = self._socket_name(tunnel.caller_port)
         parsed = Path(path)
         if (
             self.host is None
@@ -646,7 +646,7 @@ class TunnelManager(ABC, Generic[_T]):
             except Exception as exc:
                 failures.append(
                     CleanupFailure(
-                        self._resource_type, self._resource_type, str(tunnel.local_port), exc
+                        self._resource_type, self._resource_type, str(tunnel.caller_port), exc
                     )
                 )
                 continue
@@ -675,7 +675,7 @@ class TunnelManager(ABC, Generic[_T]):
                 "Session %r: no SSH master answers for the %s of local port %d: %s",
                 self.handle_id,
                 self._noun,
-                tunnel.local_port,
+                tunnel.caller_port,
                 type(exc).__name__,
             )
             return ForwardHealth.ABSENT
@@ -715,7 +715,7 @@ class TunnelManager(ABC, Generic[_T]):
                     "socket was gone",
                     self.handle_id,
                     self._noun,
-                    tunnel.local_port,
+                    tunnel.caller_port,
                 )
             if present:
                 # One local system call; a worker thread would cost more than it frees.
@@ -853,7 +853,7 @@ class TunnelManager(ABC, Generic[_T]):
         Args:
             tunnels: The tunnels to record.
         """
-        if self.registry.get_session(self.handle_id) is None:
+        if self.registry.get_record(self.handle_id) is None:
             return
         self.registry.update_session_data(
             self.handle_id, {self._record_key: [tunnel.to_dict() for tunnel in tunnels]}

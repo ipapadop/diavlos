@@ -36,15 +36,15 @@ def _manager(
 
 
 def _recorded(registry: SessionRegistry) -> list[dict[str, Any]]:
-    return registry.get_session("h")["data"]["reverse_forwards"]
+    return registry.get_record("h")["data"]["reverse_forwards"]
 
 
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"local_port": 0},
-        {"local_port": 1883, "remote_port": 70000},
-        {"local_port": 1883, "local_host": "-oProxy"},
+        {"caller_port": 0},
+        {"caller_port": 1883, "session_port": 70000},
+        {"caller_port": 1883, "target_host": "-oProxy"},
     ],
 )
 def test_spec_rejects_bad_values(kwargs: dict[str, Any]) -> None:
@@ -55,11 +55,11 @@ def test_spec_rejects_bad_values(kwargs: dict[str, Any]) -> None:
 def test_resolved_round_trip() -> None:
     """Resolved reverse forward round trips through its record."""
     forward = ResolvedReverseForward(
-        ReverseForwardSpec(local_port=1883, remote_port=2883),
+        ReverseForwardSpec(caller_port=1883, session_port=2883),
         2883,
         "/run/rfwd",
         ResourceState.OWNED,
-        remote_host="172.17.0.1",
+        session_host="172.17.0.1",
     )
 
     assert parse_reverse_forwards([forward.to_dict()]) == [forward]
@@ -76,13 +76,13 @@ def test_parse_rejects_malformed(raw: object) -> None:
     ("specs", "match"),
     [
         (
-            [ReverseForwardSpec(local_port=1883), ReverseForwardSpec(local_port=1883)],
+            [ReverseForwardSpec(caller_port=1883), ReverseForwardSpec(caller_port=1883)],
             "same local port",
         ),
         (
             [
-                ReverseForwardSpec(local_port=1883, remote_port=9000),
-                ReverseForwardSpec(local_port=1884, remote_port=9000),
+                ReverseForwardSpec(caller_port=1883, session_port=9000),
+                ReverseForwardSpec(caller_port=1884, session_port=9000),
             ],
             "same remote port",
         ),
@@ -95,9 +95,9 @@ def test_validate_specs_rejects_collisions(specs: list[ReverseForwardSpec], matc
 
 def test_resolve_dynamic_port() -> None:
     """Resolve names a control socket and leaves a dynamic port unresolved."""
-    resolved = _manager().resolve([ReverseForwardSpec(local_port=1883)])
+    resolved = _manager().resolve([ReverseForwardSpec(caller_port=1883)])
 
-    assert resolved[0].remote_port is None
+    assert resolved[0].session_port is None
     assert resolved[0].state is ResourceState.PLANNED
     assert "rfwd-h-1883" in resolved[0].control_path
 
@@ -105,17 +105,17 @@ def test_resolve_dynamic_port() -> None:
 def test_resolve_local_keeps_port() -> None:
     """Resolve for a local session reaches the port as it is."""
     resolved = _manager(host=None).resolve(
-        [ReverseForwardSpec(local_port=1883, local_host="127.0.0.2")]
+        [ReverseForwardSpec(caller_port=1883, target_host="127.0.0.2")]
     )
 
     assert resolved[0].tunnelled is False
-    assert (resolved[0].remote_host, resolved[0].remote_port) == ("127.0.0.2", 1883)
+    assert (resolved[0].session_host, resolved[0].session_port) == ("127.0.0.2", 1883)
 
 
 def test_resolve_local_rejects_other_port() -> None:
     """Resolve for a local session rejects another remote port."""
     with pytest.raises(ForwardConfigurationError, match="cannot be offered on another"):
-        _manager(host=None).resolve([ReverseForwardSpec(local_port=1883, remote_port=2883)])
+        _manager(host=None).resolve([ReverseForwardSpec(caller_port=1883, session_port=2883)])
 
 
 async def test_start_records_chosen_port() -> None:
@@ -124,9 +124,9 @@ async def test_start_records_chosen_port() -> None:
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
 
-    owned = await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    owned = await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
-    assert owned[0].remote_port == 40621
+    assert owned[0].session_port == 40621
     assert owned[0].state is ResourceState.OWNED
     master, forward = runner.commands
     assert master.startswith("ssh -M -S ")
@@ -137,7 +137,7 @@ async def test_start_records_chosen_port() -> None:
     )
     assert forward.startswith("ssh -F /dev/null -S ")
     assert forward.endswith(" -O forward -R 127.0.0.1:0:127.0.0.1:1883 -- user@host")
-    assert _recorded(registry)[0]["remote_port"] == 40621
+    assert _recorded(registry)[0]["session_port"] == 40621
     assert _recorded(registry)[0]["state"] == "owned"
 
 
@@ -145,7 +145,7 @@ async def test_start_local_runs_nothing() -> None:
     runner = MasterRunner()
     manager = _manager(host=None, runner=runner)
 
-    owned = await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    owned = await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
     assert owned[0].state is ResourceState.OWNED
     assert runner.commands == []
@@ -173,7 +173,7 @@ async def test_start_failure_closes_master(
     manager = _manager(registry=registry, runner=runner)
 
     with pytest.raises(raised, match=message):
-        await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+        await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
     assert runner.matching("-O exit")
     assert runner.alive == set()
@@ -196,7 +196,7 @@ async def test_start_waits_then_closes_master() -> None:
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
     starting = asyncio.create_task(
-        manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+        manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
     )
     await started.wait()
 
@@ -217,7 +217,7 @@ async def test_start_rejects_unreadable_port() -> None:
     manager = _manager(runner=runner)
 
     with pytest.raises(ForwardSetupError) as excinfo:
-        await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+        await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
     assert "unreadable port" in str(excinfo.value.__cause__)
     assert runner.alive == set()
@@ -236,9 +236,9 @@ async def test_failed_check_releases() -> None:
     manager = _manager(registry=registry, runner=runner, check=check)
 
     with pytest.raises(ForwardSetupError):
-        await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+        await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
-    assert [forward.remote_port for forward in checked] == [40621]
+    assert [forward.session_port for forward in checked] == [40621]
     assert runner.alive == set()
     assert _recorded(registry) == []
 
@@ -248,15 +248,15 @@ async def test_reconcile_requests_recorded_port() -> None:
     runner = MasterRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
-    await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
     runner.alive.clear()
     runner.commands.clear()
 
     restored = await manager.reconcile()
 
-    assert [forward.remote_port for forward in restored] == [40621]
+    assert [forward.session_port for forward in restored] == [40621]
     assert runner.matching("-R 127.0.0.1:40621:127.0.0.1:1883")
-    assert _recorded(registry)[0]["remote_port"] == 40621
+    assert _recorded(registry)[0]["session_port"] == 40621
 
 
 async def test_reconcile_moves_address() -> None:
@@ -264,19 +264,19 @@ async def test_reconcile_moves_address() -> None:
     runner = MasterRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
-    await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
     runner.commands.clear()
 
     moved = await manager.reconcile(
         lambda forward: ResolvedReverseForward(
-            forward.spec, forward.remote_port, forward.control_path, forward.state, "172.18.0.1"
+            forward.spec, forward.session_port, forward.control_path, forward.state, "172.18.0.1"
         )
     )
 
-    assert moved[0].remote_host == "172.18.0.1"
+    assert moved[0].session_host == "172.18.0.1"
     assert runner.matching("-O exit")
     assert runner.matching("-R 172.18.0.1:40621:127.0.0.1:1883")
-    assert _recorded(registry)[0]["remote_host"] == "172.18.0.1"
+    assert _recorded(registry)[0]["session_host"] == "172.18.0.1"
 
 
 async def test_remove_closes_one() -> None:
@@ -285,14 +285,16 @@ async def test_remove_closes_one() -> None:
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
     await manager.start(
-        manager.resolve([ReverseForwardSpec(local_port=1883), ReverseForwardSpec(local_port=1884)])
+        manager.resolve(
+            [ReverseForwardSpec(caller_port=1883), ReverseForwardSpec(caller_port=1884)]
+        )
     )
 
     remaining = await manager.remove(1883)
 
-    assert [forward.local_port for forward in remaining] == [1884]
+    assert [forward.caller_port for forward in remaining] == [1884]
     assert len(runner.alive) == 1
-    assert [entry["spec"]["local_port"] for entry in _recorded(registry)] == [1884]
+    assert [entry["spec"]["caller_port"] for entry in _recorded(registry)] == [1884]
 
 
 async def test_remove_rejects_unknown_port() -> None:
@@ -303,10 +305,10 @@ async def test_remove_rejects_unknown_port() -> None:
 async def test_resolve_rejects_forwarded_port() -> None:
     """Resolve rejects a local port already forwarded back."""
     manager = _manager()
-    await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
     with pytest.raises(ForwardConfigurationError, match="already forwarded back"):
-        manager.resolve([ReverseForwardSpec(local_port=1883)])
+        manager.resolve([ReverseForwardSpec(caller_port=1883)])
 
 
 async def test_release_reports_stuck_master() -> None:
@@ -319,7 +321,7 @@ async def test_release_reports_stuck_master() -> None:
 
     runner = StuckRunner()
     manager = _manager(runner=runner)
-    await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
 
     with pytest.raises(ForwardCleanupError) as excinfo:
         await manager.release_all()
@@ -343,7 +345,7 @@ async def test_reconcile_failure_closes_master(
     runner = MasterRunner()
     registry = tmux_registry()
     manager = _manager(registry=registry, runner=runner)
-    await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
+    await manager.start(manager.resolve([ReverseForwardSpec(caller_port=1883)]))
     runner.alive.clear()
     runner.forward_error = error
 
@@ -357,7 +359,7 @@ async def test_reconcile_failed_check() -> None:
     runner = MasterRunner()
     registry = tmux_registry()
     starter = _manager(registry=registry, runner=runner)
-    await starter.start(starter.resolve([ReverseForwardSpec(local_port=1883)]))
+    await starter.start(starter.resolve([ReverseForwardSpec(caller_port=1883)]))
     runner.alive.clear()
 
     def check(forward: ResolvedReverseForward) -> None:
@@ -371,17 +373,17 @@ async def test_reconcile_failed_check() -> None:
 
 
 @pytest.mark.parametrize(
-    ("state", "remote_port"),
+    ("state", "session_port"),
     [(ResourceState.ACQUIRING, 40621), (ResourceState.OWNED, None)],
 )
 async def test_reconcile_restarts_unproven_master(
-    state: ResourceState, remote_port: int | None
+    state: ResourceState, session_port: int | None
 ) -> None:
     """A master interrupted before its port was recorded may never have opened one."""
     runner = MasterRunner()
     registry = tmux_registry()
     forward = ResolvedReverseForward(
-        ReverseForwardSpec(local_port=1883), remote_port, CONTROL, state
+        ReverseForwardSpec(caller_port=1883), session_port, CONTROL, state
     )
     registry.update_session_data("h", {"reverse_forwards": [forward.to_dict()]})
     runner.alive.add(CONTROL)
@@ -390,7 +392,7 @@ async def test_reconcile_restarts_unproven_master(
 
     assert runner.matching(f"-S {CONTROL} -O exit")
     assert runner.matching(" -M ")
-    assert restored[0].remote_port == 40621
+    assert restored[0].session_port == 40621
     assert _recorded(registry)[0]["state"] == "owned"
 
 
@@ -399,7 +401,7 @@ async def test_reconcile_trusts_owned_master() -> None:
     runner = MasterRunner()
     registry = tmux_registry()
     forward = ResolvedReverseForward(
-        ReverseForwardSpec(local_port=1883), 40621, CONTROL, ResourceState.OWNED
+        ReverseForwardSpec(caller_port=1883), 40621, CONTROL, ResourceState.OWNED
     )
     registry.update_session_data("h", {"reverse_forwards": [forward.to_dict()]})
     runner.alive.add(CONTROL)
@@ -415,9 +417,9 @@ async def test_start_brackets_ipv6() -> None:
     runner = MasterRunner()
     manager = _manager(runner=runner)
     [planned] = manager.resolve(
-        [ReverseForwardSpec(local_port=5000, remote_port=6000, local_host="::1")]
+        [ReverseForwardSpec(caller_port=5000, session_port=6000, target_host="::1")]
     )
 
-    await manager.start([replace(planned, remote_host="fd00::1")])
+    await manager.start([replace(planned, session_host="fd00::1")])
 
     assert runner.matching("-O forward -R '[fd00::1]:6000:[::1]:5000' ")

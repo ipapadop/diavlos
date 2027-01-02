@@ -30,7 +30,7 @@ from tests.waiting import wait_until
 _TMUX_DATA = {
     "handle_id": "h",
     "host": None,
-    "session_name": "s",
+    "name": "s",
     "workspace": "/w",
     "session_root": {"path": "/tmp/diavlos-session-h", "state": "owned"},
 }
@@ -113,7 +113,7 @@ async def test_missing_pkill_is_refused(
     """A host without pkill is refused before anything is stopped."""
     monkeypatch.setattr(TmuxRuntime, "pkill_executable", "/nonexistent/pkill")
     monkeypatch.setattr(TmuxRuntime, "needs_kill", AsyncMock(return_value=True))
-    data = {"handle_id": "h", "session_name": "diavlos-h"}
+    data = {"handle_id": "h", "name": "diavlos-h"}
 
     with pytest.raises(TransportError, match="kill_children=False"):
         await TmuxRuntime.process_sessions(data, LocalTransport())
@@ -150,12 +150,10 @@ async def test_cancelled_release_kills_leftovers(
     killed: list[int] = []
     recorded: list[list[int] | None] = []
     registry = SessionRegistry()
-    registry.set_session(
-        "h", _TMUX_DATA, SessionType.TMUX, state=SessionRecordState.CLEANUP_PENDING
-    )
+    registry.set_record("h", _TMUX_DATA, SessionType.TMUX, state=SessionRecordState.CLEANUP_PENDING)
 
     def note() -> None:
-        record = registry.get_session("h")
+        record = registry.get_record("h")
         assert record is not None
         recorded.append((record["data"].get("process_sessions") or {}).get("ids"))
 
@@ -202,8 +200,8 @@ async def test_first_save_marks_processes(*, from_record: bool) -> None:
         saves.append(data["sessions"]["h"]["state"])
 
     registry = SessionRegistry(on_change=save)
-    registry.set_session("h", _TMUX_DATA, SessionType.TMUX)
-    record = registry.get_session("h")
+    registry.set_record("h", _TMUX_DATA, SessionType.TMUX)
+    record = registry.get_record("h")
     assert record is not None
     session = await TmuxSession.from_registry_data(_TMUX_DATA, _seeing_transport(), registry)
 
@@ -215,7 +213,7 @@ async def test_first_save_marks_processes(*, from_record: bool) -> None:
         await call
 
     assert saves == ["active", "cleanup_pending"]
-    left = registry.get_session("h")
+    left = registry.get_record("h")
     assert left is not None
     assert left["data"]["process_sessions"] == ProcessSessions().to_dict()
 

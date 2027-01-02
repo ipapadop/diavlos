@@ -50,13 +50,13 @@ async def session(local_session_root: Path) -> AsyncGenerator[LocalShellSession]
     data = tmux_data()
     root = f"{local_session_root}h"
     data["session_root"] = {"path": root, "state": "owned"}
-    data["runtime"] = {"session_name": "diavlos-h", "state": "owned"}
-    registry.set_session("h", data, SessionType.TMUX)
+    data["runtime"] = {"name": "diavlos-h", "state": "owned"}
+    registry.set_record("h", data, SessionType.TMUX)
     session = LocalShellSession(
         LocalTransport(),
         handle_id="h",
         host=None,
-        session_name="diavlos-h",
+        name="diavlos-h",
         workspace="/w",
         registry=registry,
     )
@@ -114,7 +114,7 @@ async def test_an_invalid_scope_starts_nothing(session: LocalShellSession, scope
 
 
 async def test_an_ended_session_starts_no_job(session: LocalShellSession) -> None:
-    session.registry.delete_session("h")
+    session.registry.delete_record("h")
 
     with pytest.raises(SessionStateError):
         await session.start_job("true")
@@ -260,17 +260,15 @@ async def test_removed_job_does_not_stop_an_interrupt(monkeypatch: pytest.Monkey
     vanishing.cancel.side_effect = removed.status.side_effect
     session = TmuxSession(
         MagicMock(spec=Transport),
-        session_name="s",
+        name="s",
         workspace="/w",
         handle_id="h",
         host=None,
-        registry=registry_mock(**{"get_session.return_value": active_record("h")}),
+        registry=registry_mock(**{"get_record.return_value": active_record("h")}),
     )
     session.transport.run.return_value = ""
     monkeypatch.setattr(session, "list_jobs", AsyncMock(return_value=[removed, vanishing]))
-    monkeypatch.setattr(
-        session, "exec_cmd", AsyncMock(return_value=CommandResult("true", 0, "", ""))
-    )
+    monkeypatch.setattr(session, "run", AsyncMock(return_value=CommandResult("true", 0, "", "")))
 
     await session.interrupt()
 

@@ -53,8 +53,8 @@ async def create_session(
 async def _read_from_container(session: DockerSession, forward: ResolvedReverseForward) -> str:
     """Connect to a reverse forward from inside the container and read the reply."""
     return (
-        await session.exec_cmd(
-            f"nc -w 5 {forward.remote_host} {forward.remote_port} </dev/null", timeout=15
+        await session.run(
+            f"nc -w 5 {forward.session_host} {forward.session_port} </dev/null", timeout=15
         )
     ).stdout
 
@@ -76,32 +76,32 @@ async def test_container_reaches_caller(
     caller_service: tuple[int, str],
 ) -> None:
     """A container reaches a caller service through its gateway."""
-    local_port, token = caller_service
-    session = await create_session([ReverseForwardSpec(local_port=local_port)])
+    caller_port, token = caller_service
+    session = await create_session([ReverseForwardSpec(caller_port=caller_port)])
     forward = session.reverse_forwards[0]
 
-    assert forward.remote_host == docker_gateway
-    assert await _listeners(ssh_transport, forward.remote_port) == {
-        f"{forward.listen_host}:{forward.remote_port}"
+    assert forward.session_host == docker_gateway
+    assert await _listeners(ssh_transport, forward.session_port) == {
+        f"{forward.listen_host}:{forward.session_port}"
     }
     assert token in await _read_from_container(session, forward)
 
     # A rebuild restores a dead tunnel on the port the container was told to connect to.
     support.close_master(forward.control_path, ssh_transport.host)
     assert token not in await _read_from_container(session, forward)
-    stored = isolated_registry.get_session(session.handle_id)
+    stored = isolated_registry.get_record(session.handle_id)
     assert stored is not None
     rebuilt = await SessionFactory().rebuild(
         stored["type"], stored["data"], ssh_transport, isolated_registry
     )
     assert isinstance(rebuilt, DockerSession)
-    assert rebuilt.reverse_forwards[0].remote_port == forward.remote_port
+    assert rebuilt.reverse_forwards[0].session_port == forward.session_port
     assert token in await _read_from_container(rebuilt, forward)
 
     await rebuilt.terminate()
 
-    assert isolated_registry.get_session(session.handle_id) is None
-    assert await _listeners(ssh_transport, forward.remote_port) == set()
+    assert isolated_registry.get_record(session.handle_id) is None
+    assert await _listeners(ssh_transport, forward.session_port) == set()
 
 
 async def test_add_remove_while_running(
@@ -111,16 +111,16 @@ async def test_add_remove_while_running(
     caller_service: tuple[int, str],
 ) -> None:
     """A reverse forward is added to and removed from a running container."""
-    local_port, token = caller_service
+    caller_port, token = caller_service
     session = await create_session()
 
-    forward = (await session.add_reverse_forwards([ReverseForwardSpec(local_port=local_port)]))[0]
+    forward = (await session.add_reverse_forwards([ReverseForwardSpec(caller_port=caller_port)]))[0]
 
-    assert forward.remote_host == docker_gateway
+    assert forward.session_host == docker_gateway
     assert token in await _read_from_container(session, forward)
-    await session.remove_reverse_forward(local_port)
+    await session.remove_reverse_forward(caller_port)
     assert token not in await _read_from_container(session, forward)
-    assert await _listeners(ssh_transport, forward.remote_port) == set()
+    assert await _listeners(ssh_transport, forward.session_port) == set()
 
 
 async def test_follows_network_change(
@@ -136,8 +136,8 @@ async def test_follows_network_change(
     """The old tunnel still looks healthy after the move, but the container has a new gateway."""
     if docker_in_virtual_machine:
         pytest.skip("a container in a virtual machine has one name for its host on every network")
-    local_port, token = caller_service
-    session = await create_session([ReverseForwardSpec(local_port=local_port)])
+    caller_port, token = caller_service
+    session = await create_session([ReverseForwardSpec(caller_port=caller_port)])
     before = session.reverse_forwards[0]
     network = ssh_docker_client.networks.create(f"diavlos-integration-{uuid.uuid4().hex}")
 
@@ -152,13 +152,13 @@ async def test_follows_network_change(
     ssh_docker_client.networks.get("bridge").disconnect(session.container_id)
     network.reload()
 
-    await session.reconcile_reverse_forwards()
+    await session.restore_reverse_forwards()
 
     after = session.reverse_forwards[0]
-    assert after.remote_host == network.attrs["IPAM"]["Config"][0]["Gateway"]
-    assert after.remote_host != docker_gateway
-    assert after.remote_port == before.remote_port
-    assert await _listeners(ssh_transport, after.remote_port) == {
-        f"{after.remote_host}:{after.remote_port}"
+    assert after.session_host == network.attrs["IPAM"]["Config"][0]["Gateway"]
+    assert after.session_host != docker_gateway
+    assert after.session_port == before.session_port
+    assert await _listeners(ssh_transport, after.session_port) == {
+        f"{after.session_host}:{after.session_port}"
     }
     assert token in await _read_from_container(session, after)

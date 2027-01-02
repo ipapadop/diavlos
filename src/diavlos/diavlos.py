@@ -50,7 +50,7 @@ class SessionStatus(StrEnum):
     ACTIVE = "active"
     """The record is active and its runtime is present."""
 
-    VANISHED = "vanished"
+    ENDED = "ended"
     """The record is active but its runtime is gone."""
 
     INCOMPLETE = "incomplete"
@@ -66,7 +66,7 @@ class ReconcileReport(NamedTuple):
     Attributes:
         active: The handles whose runtime is present.
         released: The handles whose resources were released and records deleted.
-        incomplete: The handles left for `cleanup_session()`, untouched by this sweep.
+        incomplete: The handles left for `release_incomplete_session()`, untouched by this sweep.
         failed: The exception for each handle that couldn't be probed or released.
     """
 
@@ -81,7 +81,7 @@ class Diavlos:
 
     Every operation goes through the one transport. A session recorded on a host other than `host`
     or the host of an `SSHTransport` is refused with `SessionHostError`, because through the wrong
-    host a running session looks vanished. An application with several hosts uses one `Diavlos` for
+    host a running session looks ended. An application with several hosts uses one `Diavlos` for
     each; they can share a registry.
 
     Attributes:
@@ -92,7 +92,7 @@ class Diavlos:
         factory: The session factory instance.
     """
 
-    DEFAULT_RECONCILE_WORKERS = 4
+    DEFAULT_RECONCILE_CONCURRENCY = 4
     """Runtimes a sweep probes at once when the caller names no limit."""
 
     host: str | None
@@ -120,7 +120,7 @@ class Diavlos:
                 reaches, which isn't checked.
         """
         if host is None and isinstance(transport, SSHTransport):
-            # A session recorded as local would look vanished to a `Diavlos` of this machine.
+            # A session recorded as local would look ended to a `Diavlos` of this machine.
             host = transport.host
         self.host = host
         self.transport = transport
@@ -151,7 +151,7 @@ class Diavlos:
         self,
         session_type: Literal[SessionType.TMUX, "tmux"],
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = ...,
         mounts: Sequence[MountSpec] = ...,
@@ -167,7 +167,7 @@ class Diavlos:
         self,
         session_type: Literal[SessionType.SCREEN, "screen"],
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = ...,
         mounts: Sequence[MountSpec] = ...,
@@ -204,7 +204,7 @@ class Diavlos:
 
         Args:
             session_type: The type of session to create: a `SessionType`, or the name a custom
-                backend registered with `register_session`.
+                backend registered with `register_session_type`.
             **kwargs: The arguments of the session class's `create()`. `host` defaults to the `host`
                 of this instance. An optional `user_data` value is stored in the registry alongside
                 the session.
@@ -229,7 +229,7 @@ class Diavlos:
         self,
         *,
         workspace: str,
-        needs: Iterable[Feature | str] = (),
+        required_features: Iterable[Feature | str] = (),
         image: str | None = None,
         host: str | EllipsisType | None = ...,
         mounts: Sequence[MountSpec] = (),
@@ -237,8 +237,8 @@ class Diavlos:
         forwards: Sequence[ForwardSpec] = (),
         reverse_forwards: Sequence[ReverseForwardSpec] = (),
         session_root_parent: str | None = None,
-        session_name: str | None = None,
-        types: Iterable[SessionType | str] | None = None,
+        name: str | None = None,
+        session_types: Iterable[SessionType | str] | None = None,
         user_data: object = None,
     ) -> Session:
         """Create a session without naming its type.
@@ -248,14 +248,15 @@ class Diavlos:
         session and nothing is left of the attempt, the next type is tried. After any other
         failure, the call stops. `Session.session_type` names the picked type.
 
-        Docker, and any custom type that isolates its sessions, takes part only if `needs` has
-        `Feature.ISOLATION`. The workspace is then a directory in the container, which doesn't hold
-        the files of the host.
+        Docker, and any custom type that isolates its sessions, takes part only if
+        `required_features` has `Feature.ISOLATION`. The workspace is then a directory in the
+        container, which doesn't hold the files of the host.
 
         Args:
             workspace: The directory the session starts in. It must exist, unless it is in one of
                 the `mounts` or the session is isolated.
-            needs: The features that the session must have, as `Feature` values or their names.
+            required_features: The features that the session must have, as `Feature` values or their
+                names.
             image: The image of the container, which Docker needs. Only with `Feature.ISOLATION`.
             host: The host string, such as `user@address`, or `None` for the local machine.
                 Defaults to the `host` of this instance.
@@ -265,10 +266,10 @@ class Diavlos:
             reverse_forwards: The ports of the caller's machine to make reachable from the session.
             session_root_parent: The absolute directory on the host that holds the session root,
                 or `None` for `/tmp`. A type that can't use it is passed over.
-            session_name: The name of the tmux or screen session, or of the container. Defaults to a
+            name: The name of the tmux or screen session, or of the container. Defaults to a
                 generated name. A type whose sessions have no name, such as dtach, ignores it.
-            types: The types that may be picked, as `SessionType` values or their names. This
-                doesn't change their order. Defaults to all types that take part.
+            session_types: The types that may be picked, as `SessionType` values or their names.
+                This doesn't change their order. Defaults to all types that take part.
             user_data: A value stored in the registry alongside the session.
 
         Returns:
@@ -280,32 +281,32 @@ class Diavlos:
             MountConfigurationError: If the mounts or their configuration are invalid.
             NoUsableToolError: If no type can start the session. Its `tools` holds the reason for
                 each type.
-            SessionNameError: If `session_name` is taken, or not valid for one of the types that
+            SessionNameError: If `name` is taken, or not valid for one of the types that
                 could be picked. No other type is tried.
             SessionHostError: If `host` isn't one this instance reaches.
             SessionSetupError: If the workspace can't be entered, or the creation fails in a way
                 that another tool can't repair. Its `cleanup_error` holds any rollback failure.
             TransportError: If the command that checks the host fails.
-            ValueError: If `workspace`, `session_name`, or `types` is empty, `needs` has an unknown
-                feature, `types` names a type that takes no part, `image` is given without
-                `Feature.ISOLATION`, or `session_root_parent` is invalid.
+            ValueError: If `workspace`, `name`, or `session_types` is empty, `required_features` has
+                an unknown feature, `session_types` names a type that takes no part, `image` is
+                given without `Feature.ISOLATION`, or `session_root_parent` is invalid.
         """
         session_host = self.host if isinstance(host, EllipsisType) else host
         self._check_host(session_host)
         request = automatic.make_request(
             workspace=workspace,
-            needs=needs,
+            required_features=required_features,
             image=image,
             mounts=mounts,
             mount_config=mount_config,
             forwards=forwards,
             reverse_forwards=reverse_forwards,
             session_root_parent=session_root_parent,
-            session_name=session_name,
+            name=name,
         )
         return await automatic.create(
             request,
-            types=types,
+            session_types=session_types,
             transport=self.transport,
             factory=self.factory,
             host=session_host,
@@ -344,17 +345,17 @@ class Diavlos:
             if runtime.session_type in statuses
         ]
 
-    def list_sessions(self, *, include_incomplete: bool = False) -> list[str]:
+    def list_handles(self, *, include_incomplete: bool = False) -> list[str]:
         """List session handle IDs.
 
         Args:
             include_incomplete: If `True`, also lists creating and cleanup-pending sessions, which
-                need `cleanup_session()`.
+                need `release_incomplete_session()`.
 
         Returns:
             A list of session handle IDs.
         """
-        return self.registry.list_sessions(include_incomplete=include_incomplete)
+        return self.registry.list_handles(include_incomplete=include_incomplete)
 
     async def get_session(self, handle_id: str) -> Session | None:
         """Retrieve an existing session by its handle ID.
@@ -373,9 +374,9 @@ class Diavlos:
         Raises:
             SessionHostError: If the session is on another host.
             SessionStateError: If the session is still being created or cleaned up; release it
-                with `cleanup_session()`.
+                with `release_incomplete_session()`.
             SessionSetupError: If the runtime can't be inspected; a backend that can't answer is
-                never treated as a vanished runtime.
+                never treated as one that is gone.
             TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
             MountConfigurationError: If the recorded mounts or their configuration are malformed.
             MountRecoveryError: If a mount of a rebuilt session can't be verified or restored;
@@ -384,13 +385,16 @@ class Diavlos:
                 malformed.
         """
         status = await self.session_status(handle_id)
-        if status in {SessionStatus.UNKNOWN, SessionStatus.UNUSABLE, SessionStatus.VANISHED}:
+        if status in {SessionStatus.UNKNOWN, SessionStatus.UNUSABLE, SessionStatus.ENDED}:
             return None
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         if record is None:
             return None  # Released while its runtime was inspected.
         if status is SessionStatus.INCOMPLETE:
-            msg = f"Session {handle_id!r} is {record['state']!r}; release it with cleanup_session()"
+            msg = (
+                f"Session {handle_id!r} is {record['state']!r}; release it with "
+                "release_incomplete_session()"
+            )
             raise SessionStateError(msg)
         try:
             return await self.factory.rebuild(
@@ -411,7 +415,7 @@ class Diavlos:
             handle_id: The unique handle identifier for the session.
 
         Returns:
-            The ended session, or `None` if its status isn't `SessionStatus.VANISHED`, or if its
+            The ended session, or `None` if its status isn't `SessionStatus.ENDED`, or if its
             jobs went with its runtime, as in a Docker session.
 
         Raises:
@@ -419,9 +423,9 @@ class Diavlos:
             SessionSetupError: If the runtime can't be inspected.
             TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
         """
-        if await self.session_status(handle_id) is not SessionStatus.VANISHED:
+        if await self.session_status(handle_id) is not SessionStatus.ENDED:
             return None
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         if record is None:
             return None  # Released while its runtime was inspected.
         return await self.factory.ended_session(record, self.transport)
@@ -441,11 +445,11 @@ class Diavlos:
         Raises:
             SessionHostError: If the session is on another host.
             SessionSetupError: If the runtime can't be inspected; a backend that can't answer is
-                never reported as a vanished runtime.
+                never reported as one that is gone.
             TransportError: If the command that inspects a tmux, screen, or dtach runtime fails.
         """
         try:
-            record = self.registry.get_session(handle_id)
+            record = self.registry.get_record(handle_id)
             if record is not None:
                 validate_handle_id(handle_id)
         except RegistryDataError as exc:
@@ -465,13 +469,13 @@ class Diavlos:
             return SessionStatus.UNUSABLE
         if runtime_status is RuntimeStatus.PRESENT:
             return SessionStatus.ACTIVE
-        return SessionStatus.VANISHED
+        return SessionStatus.ENDED
 
     async def reconcile(
         self,
         *,
-        cleanup_incomplete: bool = False,
-        max_workers: int | None = None,
+        include_incomplete: bool = False,
+        max_concurrency: int | None = None,
     ) -> ReconcileReport:
         """Sweep every record, releasing the resources of sessions that are gone.
 
@@ -486,27 +490,27 @@ class Diavlos:
         `SessionHostError`, and kept. So is a record that the registry can't read, with a
         `RegistryDataError`.
 
-        Incomplete records are left alone unless `cleanup_incomplete` is set. In the registry,
+        Incomplete records are left alone unless `include_incomplete` is set. In the registry,
         a creating record left by a crash looks the same as one for a creation in progress,
         and releasing the second would break that creation.
 
         Args:
-            cleanup_incomplete: If `True`, also releases records left creating or cleanup-pending.
+            include_incomplete: If `True`, also releases records left creating or cleanup-pending.
                 Safe only when no session is being created against this registry.
-            max_workers: The maximum number of runtimes to probe at once. Defaults to
-                `DEFAULT_RECONCILE_WORKERS`.
+            max_concurrency: The maximum number of runtimes to probe at once. Defaults to
+                `DEFAULT_RECONCILE_CONCURRENCY`.
 
         Returns:
             The report of what the sweep found and did.
 
         Raises:
-            ValueError: If `max_workers` isn't positive.
+            ValueError: If `max_concurrency` isn't positive.
         """
-        if max_workers is not None and max_workers < 1:
-            msg = "max_workers must be a positive integer"
+        if max_concurrency is not None and max_concurrency < 1:
+            msg = "max_concurrency must be a positive integer"
             raise ValueError(msg)
 
-        handle_ids = self.registry.list_sessions(include_incomplete=True)
+        handle_ids = self.registry.list_handles(include_incomplete=True)
         handle_ids += self.registry.unreadable
         if not handle_ids:
             return ReconcileReport([], [], [], {})
@@ -519,7 +523,7 @@ class Diavlos:
                 return exc
 
         statuses = await map_bounded(
-            max_workers or self.DEFAULT_RECONCILE_WORKERS, probe, handle_ids
+            max_concurrency or self.DEFAULT_RECONCILE_CONCURRENCY, probe, handle_ids
         )
 
         report = ReconcileReport([], [], [], {})
@@ -530,14 +534,14 @@ class Diavlos:
                 continue
             if status is SessionStatus.ACTIVE:
                 report.active.append(handle_id)
-            elif status is SessionStatus.INCOMPLETE and not cleanup_incomplete:
+            elif status is SessionStatus.INCOMPLETE and not include_incomplete:
                 report.incomplete.append(handle_id)
             elif status is not SessionStatus.UNKNOWN:
                 stale.append((handle_id, status))
 
         for handle_id, status in stale:
             try:
-                record = self.registry.get_session(handle_id)
+                record = self.registry.get_record(handle_id)
                 if record is None:
                     continue
                 logger.info("Session %r is %s; trying to release it", handle_id, status)
@@ -548,7 +552,9 @@ class Diavlos:
                 report.released.append(handle_id)
         return report
 
-    async def cleanup_session(self, handle_id: str, *, kill_children: bool = True) -> None:
+    async def release_incomplete_session(
+        self, handle_id: str, *, kill_children: bool = True
+    ) -> None:
         """Release the resources of an interrupted session and delete its record.
 
         Rolls back a session left in the creating state or resumes cleanup of one left
@@ -571,7 +577,7 @@ class Diavlos:
                 cleanup-pending so cleanup can be retried.
             ValueError: If `kill_children` is `False` for a Docker session.
         """
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         if record is None:
             return
         if record["state"] == SessionRecordState.ACTIVE:
@@ -607,7 +613,7 @@ class Diavlos:
             ValueError: If `kill_children` is `False` for a Docker session.
             SessionHostError: If the session is on another host.
         """
-        record = self.registry.get_session(handle_id)
+        record = self.registry.get_record(handle_id)
         if record is not None:
             self._check_record_host(record)
             await self.factory.cleanup(
@@ -640,7 +646,7 @@ class Diavlos:
             ValueError: If `session_root_parent` isn't a usable absolute path.
         """
         recorded = {
-            *self.registry.list_sessions(include_incomplete=True),
+            *self.registry.list_handles(include_incomplete=True),
             *self.registry.unreadable,
         }
         return await find_unrecorded(
@@ -683,7 +689,7 @@ class Diavlos:
             ValueError: If `session_root_parent` is invalid, or `kill_children` is `False` for a
                 Docker session.
         """
-        if self.registry.get_session(handle_id) is not None:
+        if self.registry.get_record(handle_id) is not None:
             msg = f"Session {handle_id!r} has a record; end it with terminate_session()"
             raise SessionStateError(msg)
         return await terminate_unrecorded(

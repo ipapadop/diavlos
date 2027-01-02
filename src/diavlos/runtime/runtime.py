@@ -121,7 +121,7 @@ class Runtime(ABC):
 
     Attributes:
         session_type: The name of the session type this runtime backs: a `SessionType`, or the name
-            a custom backend registers with `register_session`.
+            a custom backend registers with `register_session_type`.
         stages_mounts: `True` if the backend has a mount namespace of its own; `False` otherwise. If
             `True`, each mount is made in the session root, and `acquire` binds it at its target.
         acquire_grace: The number of seconds a cancelled creation still waits for `acquire()` to
@@ -973,6 +973,6 @@ class Runtime(ABC):
             handle_id: The owning session handle.
             resource: The runtime locator and the state it reached.
         """
-        if registry.get_session(handle_id) is None:
+        if registry.get_record(handle_id) is None:
             return
         registry.update_session_data(handle_id, {"runtime": resource.to_dict(cls.locator_key)})

@@ -135,7 +135,7 @@ async def test_docker_pull_refuses_links_out(
         container_id="container-id",
         image="alpine:3.20",
         docker_client=MagicMock(),
-        registry=registry_mock(**{"get_session.return_value": active_record("test-handle")}),
+        registry=registry_mock(**{"get_record.return_value": active_record("test-handle")}),
     )
 
     @asynccontextmanager
@@ -154,6 +154,6 @@ async def test_docker_pull_refuses_links_out(
 
     name = "report/link" if nested else "report"
     with pytest.raises(TransportError, match=f"'/data/report'.*: '{name}'$"):
-        await session.sync_remote_to_local("/data/report", tmp_path / "pulled")
+        await session.pull("/data/report", tmp_path / "pulled")
 
     assert not (tmp_path / "pulled").exists()

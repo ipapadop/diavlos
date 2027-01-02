@@ -70,7 +70,7 @@ async def test_create_docker_session(
     assert session.image == "python:3.9"
 
     mock_docker_client_class.assert_called_with(base_url="ssh://user@host")
-    record = registry.get_session(session.handle_id)
+    record = registry.get_record(session.handle_id)
     assert record["state"] == "active"
     assert record["data"]["host"] == "user@host"
     assert record["data"]["container_id"] == "cont-123"
@@ -90,7 +90,7 @@ async def test_get_session_success(mock_docker_client_class: MagicMock) -> None:
         mock_docker_client_class: Mock for the DockerClient class.
     """
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         "handle-1",
         {
             "host": "user@host",
@@ -125,7 +125,7 @@ async def test_get_session_not_found_in_registry(
         mock_registry_class: Mock for the SessionRegistry class.
     """
     mock_registry = mock_registry_class.return_value
-    mock_registry.get_session.return_value = None
+    mock_registry.get_record.return_value = None
 
     transport = LocalTransport()
     factory = SessionFactory()
@@ -146,7 +146,7 @@ async def test_get_session_container_missing(
         mock_registry_class: Mock for the SessionRegistry class.
     """
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         "handle-1",
         {
             "host": "user@host",
@@ -167,7 +167,7 @@ async def test_get_session_container_missing(
     session = await diavlos.get_session("handle-1")
 
     assert session is None
-    assert registry.get_session("handle-1") is not None
+    assert registry.get_record("handle-1") is not None
     assert await diavlos.get_ended_session("handle-1") is None  # Its jobs went with the container.
 
 
@@ -194,13 +194,13 @@ async def test_create_dtach_session(mock_run: MagicMock, mock_registry_class: Ma
     assert session.workspace == "/home/user/ws"
 
     assert mock_run.call_count == 4
-    assert registry.get_session(session.handle_id)["state"] == "active"
+    assert registry.get_record(session.handle_id)["state"] == "active"
 
 
 async def test_get_dtach_session() -> None:
     """Test retrieving an existing dtach session from the registry."""
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         "dtach-1",
         {
             "host": "user@host",
@@ -232,7 +232,7 @@ async def test_get_dtach_session() -> None:
 async def test_get_session_malformed_data() -> None:
     mock_registry = registry_mock()
     # Data missing 'type' or 'data'
-    mock_registry.get_session.return_value = {"broken": "data"}
+    mock_registry.get_record.return_value = {"broken": "data"}
 
     diavlos = Diavlos(LocalTransport(), SessionFactory(), mock_registry)
     assert await diavlos.get_session("any") is None
@@ -244,23 +244,23 @@ def _diavlos(
     **extra: Any,
 ) -> Diavlos:
     registry = SessionRegistry()
-    registry.set_session("h", tmux_data(**extra), SessionType.TMUX, state=state)
+    registry.set_record("h", tmux_data(**extra), SessionType.TMUX, state=state)
     return Diavlos(transport, SessionFactory(), registry)
 
 
 def test_list_hides_incomplete() -> None:
     diavlos = _diavlos(ScriptedTransport(), SessionRecordState.CREATING)
-    diavlos.registry.set_session("a", tmux_data("a"), SessionType.TMUX)
+    diavlos.registry.set_record("a", tmux_data("a"), SessionType.TMUX)
 
-    assert diavlos.list_sessions() == ["a"]
-    assert diavlos.list_sessions(include_incomplete=True) == ["h", "a"]
+    assert diavlos.list_handles() == ["a"]
+    assert diavlos.list_handles(include_incomplete=True) == ["h", "a"]
 
 
 @pytest.mark.parametrize("state", [SessionRecordState.CREATING, SessionRecordState.CLEANUP_PENDING])
 async def test_get_rejects_incomplete(state: SessionRecordState) -> None:
     diavlos = _diavlos(ScriptedTransport(), state)
 
-    with pytest.raises(SessionStateError, match="cleanup_session"):
+    with pytest.raises(SessionStateError, match="release_incomplete_session"):
         await diavlos.get_session("h")
 
 
@@ -274,15 +274,15 @@ async def test_get_present_runtime() -> None:
 async def test_get_keeps_vanished_runtime() -> None:
     """The files of its jobs are still on the host, and a job can still run."""
     transport = ScriptedTransport(tmux_present=False)
-    diavlos = _diavlos(transport, runtime={"session_name": "diavlos-h", "state": "owned"})
-    record = copy.deepcopy(diavlos.registry.get_session("h"))
+    diavlos = _diavlos(transport, runtime={"name": "diavlos-h", "state": "owned"})
+    record = copy.deepcopy(diavlos.registry.get_record("h"))
 
     assert await diavlos.get_session("h") is None
     ended = await diavlos.get_ended_session("h")
 
     assert ended is not None
     assert ended.handle_id == "h"
-    assert diavlos.registry.get_session("h") == record
+    assert diavlos.registry.get_record("h") == record
     assert not any("rm -" in command for command in transport.commands)
 
 
@@ -295,11 +295,11 @@ async def test_only_a_vanished_session_has_ended() -> None:
 
 async def test_terminate_releases_vanished_runtime() -> None:
     transport = ScriptedTransport(tmux_present=False)
-    diavlos = _diavlos(transport, runtime={"session_name": "diavlos-h", "state": "owned"})
+    diavlos = _diavlos(transport, runtime={"name": "diavlos-h", "state": "owned"})
 
     await diavlos.terminate_session("h")
 
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
     assert not any("kill-session" in command for command in transport.commands)
 
 
@@ -312,21 +312,21 @@ async def test_get_inspection_failure() -> None:
     with pytest.raises(TransportError, match="ssh down"):
         await diavlos.get_session("h")
 
-    assert diavlos.registry.get_session("h")["state"] == "active"
+    assert diavlos.registry.get_record("h")["state"] == "active"
 
 
 async def test_cleanup_missing_or_active() -> None:
     diavlos = _diavlos(ScriptedTransport())
 
-    await diavlos.cleanup_session("missing")
+    await diavlos.release_incomplete_session("missing")
     with pytest.raises(SessionStateError, match=r"Session\.terminate"):
-        await diavlos.cleanup_session("h")
+        await diavlos.release_incomplete_session("h")
 
 
 async def test_terminate_unbuildable_session() -> None:
     """A mount that cannot be restored blocks `get_session()`, but must not block release."""
     transport = ScriptedTransport()
-    diavlos = _diavlos(transport, runtime={"session_name": "diavlos-h", "state": "owned"})
+    diavlos = _diavlos(transport, runtime={"name": "diavlos-h", "state": "owned"})
     unrecoverable = MountRecoveryError("mount is stale")
 
     with (
@@ -336,7 +336,7 @@ async def test_terminate_unbuildable_session() -> None:
         await diavlos.get_session("h")
     await diavlos.terminate_session("h")
 
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
     lookup, jobs, kill = transport.commands
     assert "list-panes" in lookup
     assert "/tmp/diavlos-session-h/jobs/*" in jobs
@@ -345,7 +345,7 @@ async def test_terminate_unbuildable_session() -> None:
     )
 
 
-@pytest.mark.parametrize("retry", ["terminate_session", "cleanup_session"])
+@pytest.mark.parametrize("retry", ["terminate_session", "release_incomplete_session"])
 async def test_retry_can_give_up_processes(monkeypatch: pytest.MonkeyPatch, retry: str) -> None:
     """Without `pkill` on the host every other retry fails, and nothing else is released."""
     monkeypatch.setattr(
@@ -362,7 +362,7 @@ async def test_retry_can_give_up_processes(monkeypatch: pytest.MonkeyPatch, retr
     await getattr(diavlos, retry)("h", kill_children=False)
 
     assert "kill-session" in transport.commands[0]
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
 
 
 async def test_terminate_waits_for_session() -> None:
@@ -372,10 +372,10 @@ async def test_terminate_waits_for_session() -> None:
     async with diavlos.registry.resource_lock("h"):
         worker = asyncio.create_task(diavlos.terminate_session("h"))
         await asyncio.sleep(0.05)
-        assert diavlos.registry.get_session("h")["state"] == "active"
+        assert diavlos.registry.get_record("h")["state"] == "active"
     await asyncio.wait_for(worker, 5)
 
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
 
 
 async def test_terminate_missing_handle() -> None:
@@ -383,58 +383,58 @@ async def test_terminate_missing_handle() -> None:
 
 
 async def test_cleanup_creating_record() -> None:
-    """`cleanup_session` rolls back creating record without touching planned runtime."""
+    """`release_incomplete_session` rolls back creating record without touching planned runtime."""
     transport = ScriptedTransport()
     diavlos = _diavlos(
         transport,
         SessionRecordState.CREATING,
-        runtime={"session_name": "diavlos-h", "state": "planned"},
+        runtime={"name": "diavlos-h", "state": "planned"},
     )
 
-    await diavlos.cleanup_session("h")
+    await diavlos.release_incomplete_session("h")
 
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
     assert transport.commands == []
 
 
 async def test_cleanup_pending_record() -> None:
-    """`cleanup_session` resumes pending cleanup of owned runtime."""
+    """`release_incomplete_session` resumes pending cleanup of owned runtime."""
     transport = ScriptedTransport()
     diavlos = _diavlos(
         transport,
         SessionRecordState.CLEANUP_PENDING,
-        runtime={"session_name": "diavlos-h", "state": "owned"},
+        runtime={"name": "diavlos-h", "state": "owned"},
     )
 
-    await diavlos.cleanup_session("h")
+    await diavlos.release_incomplete_session("h")
 
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
     assert transport.commands == [
         TmuxRuntime.bounded(TmuxRuntime.targeted_command("diavlos-h", "kill-session", owner="h")),
     ]
 
 
 async def test_cleanup_failure_keeps_record() -> None:
-    """`cleanup_session` failure keeps record pending for retry."""
+    """`release_incomplete_session` failure keeps record pending for retry."""
     transport = ScriptedTransport()
     transport.kill_error = TransportError("kill failed")
     diavlos = _diavlos(
         transport,
         SessionRecordState.CLEANUP_PENDING,
-        runtime={"session_name": "diavlos-h", "state": "owned"},
+        runtime={"name": "diavlos-h", "state": "owned"},
     )
 
     with pytest.raises(SessionCleanupError):
-        await diavlos.cleanup_session("h")
-    assert diavlos.registry.get_session("h")["state"] == "cleanup_pending"
+        await diavlos.release_incomplete_session("h")
+    assert diavlos.registry.get_record("h")["state"] == "cleanup_pending"
 
     transport.kill_error = None
-    await diavlos.cleanup_session("h")
-    assert diavlos.registry.get_session("h") is None
+    await diavlos.release_incomplete_session("h")
+    assert diavlos.registry.get_record("h") is None
 
 
 async def test_cleanup_recorded_mounts() -> None:
-    """`cleanup_session` releases recorded mounts without reconciling."""
+    """`release_incomplete_session` releases recorded mounts without reconciling."""
     events: list[str] = []
 
     class RecordingMountManager:
@@ -446,7 +446,7 @@ async def test_cleanup_recorded_mounts() -> None:
             events.append("reconcile")
 
         async def release_all(self) -> None:
-            record = self.registry.get_session(self.handle_id)
+            record = self.registry.get_record(self.handle_id)
             mounts = [ResolvedMount.from_dict(raw) for raw in record["data"]["mounts"]]
             events.append(f"release:{[mount.host_path for mount in mounts]}")
 
@@ -454,16 +454,16 @@ async def test_cleanup_recorded_mounts() -> None:
     diavlos = _diavlos(
         ScriptedTransport(),
         SessionRecordState.CLEANUP_PENDING,
-        runtime={"session_name": "diavlos-h", "state": "released"},
+        runtime={"name": "diavlos-h", "state": "released"},
         mounts=[mount.to_dict()],
         mount_config=SSHFSConfig("caller").to_dict(),
     )
 
     with patch("diavlos.session.session.MountManager", RecordingMountManager):
-        await diavlos.cleanup_session("h")
+        await diavlos.release_incomplete_session("h")
 
     assert events == ["release:['/dst']"]
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
 
 
 MOUNT_TAG = "diavlos-" + "0" * 32
@@ -489,21 +489,21 @@ async def test_vanished_with_rejected_config() -> None:
     transport = MountedTransport(tmux_present=False)
     diavlos = _diavlos(
         transport,
-        runtime={"session_name": "diavlos-h", "state": "owned"},
+        runtime={"name": "diavlos-h", "state": "owned"},
         mounts=[mount.to_dict()],
         mount_config={**SSHFSConfig("caller").to_dict(), "identity_file": "/k ey"},
     )
 
     await diavlos.terminate_session("h")
 
-    assert diavlos.registry.get_session("h") is None
+    assert diavlos.registry.get_record("h") is None
     assert any("-u -- /dst" in command for command in transport.commands)
 
 
 async def test_cleanup_dtach_record() -> None:
     registry = SessionRegistry()
     released = {"state": "released"}
-    registry.set_session(
+    registry.set_record(
         "d",
         {
             "handle_id": "d",
@@ -518,20 +518,18 @@ async def test_cleanup_dtach_record() -> None:
     )
     transport = ScriptedTransport()
 
-    await Diavlos(transport, SessionFactory(), registry).cleanup_session("d")
+    await Diavlos(transport, SessionFactory(), registry).release_incomplete_session("d")
 
-    assert registry.get_session("d") is None
+    assert registry.get_record("d") is None
     assert transport.commands == [DtachRuntime._remove_root_command(session_root_path("d"))]
 
 
 def _registry(*handles: tuple[str, SessionRecordState]) -> SessionRegistry:
     registry = SessionRegistry()
     for handle_id, state in handles:
-        registry.set_session(
+        registry.set_record(
             handle_id,
-            tmux_data(
-                handle_id, runtime={"session_name": f"diavlos-{handle_id}", "state": "owned"}
-            ),
+            tmux_data(handle_id, runtime={"name": f"diavlos-{handle_id}", "state": "owned"}),
             SessionType.TMUX,
             state=state,
         )
@@ -550,7 +548,7 @@ async def test_session_status() -> None:
     diavlos = Diavlos(transport, SessionFactory(), registry)
 
     assert await diavlos.session_status("live") is SessionStatus.ACTIVE
-    assert await diavlos.session_status("dead") is SessionStatus.VANISHED
+    assert await diavlos.session_status("dead") is SessionStatus.ENDED
     assert await diavlos.session_status("half") is SessionStatus.INCOMPLETE
     assert await diavlos.session_status("odd") is SessionStatus.UNUSABLE
     assert await diavlos.session_status("never") is SessionStatus.UNKNOWN
@@ -560,8 +558,8 @@ async def test_session_status_changes_nothing() -> None:
     transport = PerSessionTransport(set())
     diavlos = Diavlos(transport, SessionFactory(), _registry(("dead", SessionRecordState.ACTIVE)))
 
-    assert await diavlos.session_status("dead") is SessionStatus.VANISHED
-    assert diavlos.list_sessions() == ["dead"]
+    assert await diavlos.session_status("dead") is SessionStatus.ENDED
+    assert diavlos.list_handles() == ["dead"]
     assert transport.commands == []
 
 
@@ -579,7 +577,7 @@ async def test_reconcile_releases_vanished() -> None:
     assert report.active == ["live"]
     assert report.released == ["dead"]
     assert report.failed == {}
-    assert diavlos.list_sessions() == ["live"]
+    assert diavlos.list_handles() == ["live"]
 
 
 async def test_reconcile_skips_incomplete() -> None:
@@ -591,7 +589,7 @@ async def test_reconcile_skips_incomplete() -> None:
 
     assert report.incomplete == ["half"]
     assert report.released == []
-    assert diavlos.list_sessions(include_incomplete=True) == ["half"]
+    assert diavlos.list_handles(include_incomplete=True) == ["half"]
     assert transport.commands == []
 
 
@@ -599,11 +597,11 @@ async def test_reconcile_incomplete_on_request() -> None:
     transport = PerSessionTransport({"half"})
     diavlos = Diavlos(transport, SessionFactory(), _registry(("half", SessionRecordState.CREATING)))
 
-    report = await diavlos.reconcile(cleanup_incomplete=True)
+    report = await diavlos.reconcile(include_incomplete=True)
 
     assert report.released == ["half"]
     assert report.incomplete == []
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
     assert transport.commands == [
         TmuxRuntime.bounded(
             TmuxRuntime.targeted_command("diavlos-half", "kill-session", owner="half")
@@ -625,7 +623,7 @@ async def test_reconcile_probe_failure() -> None:
 
     assert sorted(report.failed) == ["dead", "live"]
     assert isinstance(report.failed["live"], TransportError)
-    assert diavlos.list_sessions() == ["live", "dead"]
+    assert diavlos.list_handles() == ["live", "dead"]
 
 
 @pytest.mark.parametrize("error", [ValueError("no JSON"), KeyError("state")])
@@ -640,7 +638,7 @@ async def test_reconcile_keeps_unprobed(monkeypatch: pytest.MonkeyPatch, error: 
     assert report.released == []
     assert isinstance(report.failed["live"], SessionSetupError)
     assert report.failed["live"].__cause__ is error
-    assert diavlos.list_sessions() == ["live"]
+    assert diavlos.list_handles() == ["live"]
     assert transport.commands == []
 
 
@@ -654,7 +652,7 @@ async def test_reconcile_release_failure() -> None:
 
     assert report.released == []
     assert isinstance(report.failed["dead"], SessionCleanupError)
-    assert diavlos.registry.get_session("dead")["state"] == "cleanup_pending"
+    assert diavlos.registry.get_record("dead")["state"] == "cleanup_pending"
 
 
 async def test_reconcile_empty_registry() -> None:
@@ -668,8 +666,8 @@ async def test_reconcile_empty_registry() -> None:
 async def test_reconcile_rejects_bad_limit() -> None:
     diavlos = Diavlos(PerSessionTransport(set()), SessionFactory(), SessionRegistry())
 
-    with pytest.raises(ValueError, match="max_workers must be a positive integer"):
-        await diavlos.reconcile(max_workers=0)
+    with pytest.raises(ValueError, match="max_concurrency must be a positive integer"):
+        await diavlos.reconcile(max_concurrency=0)
 
 
 async def test_reconcile_unreadable_record() -> None:
@@ -677,7 +675,7 @@ async def test_reconcile_unreadable_record() -> None:
     transport = PerSessionTransport(set())
     registry = _registry(("live", SessionRecordState.ACTIVE))
     registry.data["sessions"]["odd"] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": "nope",
         "state": "active",
         "data": {"handle_id": "odd"},
@@ -689,18 +687,16 @@ async def test_reconcile_unreadable_record() -> None:
 
     assert isinstance(report.failed["odd"], ValueError)
     assert report.released == ["live"]
-    assert registry.get_session("odd") is not None
+    assert registry.get_record("odd") is not None
 
 
 def _inject_unsafe_record(registry: SessionRegistry, handle_id: str) -> None:
     """Plant a record the registry would refuse, as a tampered file edited in place would."""
     registry.data["sessions"][handle_id] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "type": "tmux",
         "state": "active",
-        "data": tmux_data(
-            handle_id, runtime={"session_name": f"diavlos-{handle_id}", "state": "owned"}
-        ),
+        "data": tmux_data(handle_id, runtime={"name": f"diavlos-{handle_id}", "state": "owned"}),
         "user_data": None,
     }
 
@@ -713,12 +709,12 @@ async def test_reconcile_unsafe_handle() -> None:
     _inject_unsafe_record(registry, handle_id)
     diavlos = Diavlos(transport, SessionFactory(), registry)
 
-    report = await diavlos.reconcile(cleanup_incomplete=True)
+    report = await diavlos.reconcile(include_incomplete=True)
 
     assert isinstance(report.failed[handle_id], RegistryDataError)
     assert report.released == []
     assert transport.commands == []
-    assert registry.get_session(handle_id) is not None
+    assert registry.get_record(handle_id) is not None
 
 
 async def test_get_unsafe_handle() -> None:
@@ -730,11 +726,11 @@ async def test_get_unsafe_handle() -> None:
     assert await diavlos.get_session("x/../y") is None
     assert await diavlos.session_status("x/../y") is SessionStatus.UNUSABLE
     assert transport.commands == []
-    assert registry.get_session("x/../y") is not None
+    assert registry.get_record("x/../y") is not None
 
 
 async def test_cleanup_unsafe_handle() -> None:
-    """`cleanup_session` refuses a record with an unsafe handle."""
+    """`release_incomplete_session` refuses a record with an unsafe handle."""
     transport = PerSessionTransport(set())
     registry = SessionRegistry()
     _inject_unsafe_record(registry, "x/../y")
@@ -742,14 +738,14 @@ async def test_cleanup_unsafe_handle() -> None:
     diavlos = Diavlos(transport, SessionFactory(), registry)
 
     with pytest.raises(RegistryDataError, match="handle"):
-        await diavlos.cleanup_session("x/../y")
+        await diavlos.release_incomplete_session("x/../y")
 
     assert transport.commands == []
-    assert registry.get_session("x/../y") is not None
+    assert registry.get_record("x/../y") is not None
 
 
 async def test_reconcile_incomplete_unsafe_handle() -> None:
-    """Left in `incomplete`, it would steer the caller to a cleanup_session() that refuses it."""
+    """`release_incomplete_session()` refuses it, so `incomplete` must not list it."""
     transport = PerSessionTransport(set())
     registry = SessionRegistry()
     _inject_unsafe_record(registry, "x/../y")
@@ -776,7 +772,7 @@ async def test_unsafe_key_is_refused() -> None:
 
     assert isinstance(report.failed["x/../y"], RegistryDataError)
     assert transport.commands == []
-    assert registry.get_session("x/../y") is not None
+    assert registry.get_record("x/../y") is not None
 
 
 def _records(caplog: pytest.LogCaptureFixture, name: str) -> list[tuple[int, str]]:
@@ -796,11 +792,11 @@ async def test_reconcile_log(
     )
 
     await Diavlos(PerSessionTransport({"live"}), SessionFactory(), registry).reconcile(
-        cleanup_incomplete=True
+        include_incomplete=True
     )
 
     assert _records(caplog, "diavlos.diavlos") == [
-        (logging.INFO, "Session 'dead' is vanished; trying to release it"),
+        (logging.INFO, "Session 'dead' is ended; trying to release it"),
         (logging.INFO, "Session 'half' is incomplete; trying to release it"),
     ]
 
@@ -837,18 +833,21 @@ async def test_unusable_record_log(caplog) -> None:
 def _remote_registry(state: SessionRecordState = SessionRecordState.ACTIVE) -> SessionRegistry:
     """Return a registry with one session on another host."""
     registry = _registry()
-    data = tmux_data("far", runtime={"session_name": "diavlos-far", "state": "owned"})
-    registry.set_session("far", {**data, "host": "user@far"}, SessionType.TMUX, state=state)
+    data = tmux_data("far", runtime={"name": "diavlos-far", "state": "owned"})
+    registry.set_record("far", {**data, "host": "user@far"}, SessionType.TMUX, state=state)
     return registry
 
 
 @pytest.mark.parametrize(
-    "operation", ["get_session", "session_status", "cleanup_session", "terminate_session"]
+    "operation",
+    ["get_session", "session_status", "release_incomplete_session", "terminate_session"],
 )
 async def test_other_host_is_refused(operation: str) -> None:
     """Asked through the wrong host, a running session would look vanished."""
     state = (
-        SessionRecordState.CREATING if operation == "cleanup_session" else SessionRecordState.ACTIVE
+        SessionRecordState.CREATING
+        if operation == "release_incomplete_session"
+        else SessionRecordState.ACTIVE
     )
     registry = _remote_registry(state)
     transport = PerSessionTransport(set())
@@ -857,22 +856,22 @@ async def test_other_host_is_refused(operation: str) -> None:
     with pytest.raises(SessionHostError, match=r"'user@far'.*'user@near'"):
         await getattr(diavlos, operation)("far")
 
-    assert registry.get_session("far")["state"] == state
+    assert registry.get_record("far")["state"] == state
     assert (transport.probes, transport.commands) == (0, [])
 
 
 @pytest.mark.parametrize("state", [SessionRecordState.ACTIVE, SessionRecordState.CREATING])
 async def test_reconcile_keeps_other_host(state: SessionRecordState) -> None:
     registry = _remote_registry(state)
-    data = tmux_data("dead", runtime={"session_name": "diavlos-dead", "state": "owned"})
-    registry.set_session("dead", data, SessionType.TMUX)
+    data = tmux_data("dead", runtime={"name": "diavlos-dead", "state": "owned"})
+    registry.set_record("dead", data, SessionType.TMUX)
     diavlos = Diavlos(PerSessionTransport(set()), SessionFactory(), registry)
 
-    report = await diavlos.reconcile(cleanup_incomplete=True)
+    report = await diavlos.reconcile(include_incomplete=True)
 
     assert report.released == ["dead"]
     assert isinstance(report.failed["far"], SessionHostError)
-    assert registry.list_sessions(include_incomplete=True) == ["far"]
+    assert registry.list_handles(include_incomplete=True) == ["far"]
 
 
 async def test_create_refuses_other_host() -> None:
@@ -881,12 +880,10 @@ async def test_create_refuses_other_host() -> None:
     diavlos = Diavlos(transport, SessionFactory())
 
     with pytest.raises(SessionHostError, match="'user@far'"):
-        await diavlos.create_session(
-            SessionType.TMUX, session_name="s", workspace="/w", host="user@far"
-        )
+        await diavlos.create_session(SessionType.TMUX, name="s", workspace="/w", host="user@far")
 
     assert transport.commands == []
-    assert diavlos.list_sessions(include_incomplete=True) == []
+    assert diavlos.list_handles(include_incomplete=True) == []
 
 
 async def test_ssh_transport_sets_host(
@@ -906,11 +903,11 @@ async def test_ssh_transport_records_host(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(transport, "run", AsyncMock(return_value="tmux 3.4\n1"))
     diavlos = Diavlos(transport, SessionFactory())
 
-    session = await diavlos.create_session(SessionType.TMUX, session_name="s", workspace="/w")
+    session = await diavlos.create_session(SessionType.TMUX, name="s", workspace="/w")
 
-    assert diavlos.registry.get_session(session.handle_id)["data"]["host"] == "user@far"
+    assert diavlos.registry.get_record(session.handle_id)["data"]["host"] == "user@far"
     with pytest.raises(SessionHostError, match="local machine"):
-        await diavlos.create_session(SessionType.TMUX, session_name="s", workspace="/w", host=None)
+        await diavlos.create_session(SessionType.TMUX, name="s", workspace="/w", host=None)
 
 
 @pytest.mark.parametrize("session_class", [DockerSession, TmuxSession, ScreenSession, DtachSession])

@@ -31,7 +31,7 @@ async def test_published_port_locally(
         isolated_registry,
         image=docker_image,
         name=f"diavlos-integration-{token}",
-        forwards=[ForwardSpec(remote_port=80)],
+        forwards=[ForwardSpec(session_port=80)],
     )
     assert isinstance(session, DockerSession)
 
@@ -43,9 +43,9 @@ async def test_published_port_locally(
         server = (
             f"while true; do printf 'HTTP/1.0 200 OK\r\n\r\nserved-{token}' | nc -l -p 80; done"
         )
-        (await session.exec_cmd(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
+        (await session.run(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
         await waiting.wait_until(
-            lambda: f"served-{token}" in support.fetch(forward.local_port),
+            lambda: f"served-{token}" in support.fetch(forward.caller_port),
             description="the published port answering",
             timeout=15.0,
         )
@@ -53,7 +53,7 @@ async def test_published_port_locally(
         with contextlib.suppress(Exception):
             await session.terminate()
 
-    assert not support.reachable(forward.local_port)
+    assert not support.reachable(forward.caller_port)
 
 
 @pytest.mark.ssh
@@ -82,21 +82,21 @@ async def test_forward_added_to_remote(
         server = (
             f"while true; do printf 'HTTP/1.0 200 OK\r\n\r\nserved-{token}' | nc -l -p 80; done"
         )
-        (await session.exec_cmd(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
+        (await session.run(f"nohup sh -c {shlex.quote(server)} >/dev/null 2>&1 &")).check()
         if docker_in_virtual_machine:
             with pytest.raises(ForwardSetupError, match="virtual machine"):
-                await session.add_forwards([ForwardSpec(remote_port=80)])
+                await session.add_forwards([ForwardSpec(session_port=80)])
             return
-        forward = (await session.add_forwards([ForwardSpec(remote_port=80)]))[0]
+        forward = (await session.add_forwards([ForwardSpec(session_port=80)]))[0]
         await waiting.wait_until(
-            lambda: f"served-{token}" in support.fetch(forward.local_port),
+            lambda: f"served-{token}" in support.fetch(forward.caller_port),
             description="the added forward answering",
             timeout=15.0,
         )
-        await session.remove_forward(forward.local_port)
-        assert not support.reachable(forward.local_port)
+        await session.remove_forward(forward.caller_port)
+        assert not support.reachable(forward.caller_port)
     finally:
         with contextlib.suppress(Exception):
             await session.terminate()
 
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []

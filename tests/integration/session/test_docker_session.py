@@ -64,13 +64,13 @@ async def test_docker_lifecycle(
         )
         assert isinstance(created, DockerSession)
         session = created
-        assert await session.run_cmd(["sh", "-c", "printf diavlos-docker"]) == "diavlos-docker"
-        assert (await session.get_context())["home"] == (
-            await session.run_cmd(["sh", "-c", "cd && pwd"])
-        ).strip()
-        assert session.handle_id in isolated_registry.list_sessions()
+        assert (await session.run("printf diavlos-docker")).stdout == "diavlos-docker"
+        assert (await session.manifest_variables())["home"] == (
+            await session.run("cd && pwd")
+        ).stdout.strip()
+        assert session.handle_id in isolated_registry.list_handles()
 
-        stored = isolated_registry.get_session(session.handle_id)
+        stored = isolated_registry.get_record(session.handle_id)
         assert stored is not None
         assert stored["type"] == SessionType.DOCKER.value
         assert stored["data"]["host"] == host
@@ -87,7 +87,7 @@ async def test_docker_lifecycle(
         assert rebuilt.host == host
 
         await rebuilt.terminate()
-        assert rebuilt.handle_id not in isolated_registry.list_sessions()
+        assert rebuilt.handle_id not in isolated_registry.list_handles()
         with pytest.raises(docker.errors.NotFound):
             client.containers.get(rebuilt.container_id)
     finally:
@@ -102,7 +102,7 @@ async def test_docker_lifecycle(
 
 
 @pytest.mark.local
-async def test_exec_cmd(
+async def test_run(
     docker_client: docker.DockerClient,
     docker_image: str,
     local_transport: LocalTransport,
@@ -119,23 +119,21 @@ async def test_exec_cmd(
     assert isinstance(session, DockerSession)
 
     try:
-        result = await session.exec_cmd("printf out; printf err >&2; exit 3")
+        result = await session.run("printf out; printf err >&2; exit 3")
         assert (result.exit_code, result.stdout, result.stderr) == (3, "out", "err")
 
         # A shell runs the command, so a pipeline is a pipeline here too.
-        assert (await session.exec_cmd("printf 'a\\nb\\n' | wc -l")).stdout.strip() == "2"
+        assert (await session.run("printf 'a\\nb\\n' | wc -l")).stdout.strip() == "2"
 
-        scoped = await session.exec_cmd(
-            'pwd; echo "$A"; exit 3', cwd="/etc", env={"A": "it's $HOME"}
-        )
+        scoped = await session.run('pwd; echo "$A"; exit 3', cwd="/etc", env={"A": "it's $HOME"})
         assert (scoped.exit_code, scoped.stdout) == (3, "/etc\nit's $HOME\n")
-        assert (await session.exec_cmd('pwd; echo "${A-unset}"')).stdout == "/\nunset\n"
-        missing = await session.exec_cmd("echo ran", cwd="/missing")
+        assert (await session.run('pwd; echo "${A-unset}"')).stdout == "/\nunset\n"
+        missing = await session.run("echo ran", cwd="/missing")
         assert not missing.ok
         assert "ran" not in missing.stdout.split()
 
         with pytest.raises(SessionTimeoutError) as raised:
-            await session.exec_cmd("echo out; echo err >&2; sleep 30", timeout=1)
+            await session.run("echo out; echo err >&2; sleep 30", timeout=1)
         assert (raised.value.stdout, raised.value.stderr) == ("out\n", "err\n")
 
         assert isinstance(await session.capture_output(lines=5), str)
@@ -171,9 +169,7 @@ async def test_options_apply_to_commands(
                 extra={"hostname": "diavlos-options", "mem_limit": "32m"},
             ),
         )
-        result = await session.exec_cmd(
-            'echo "$GREETING"; pwd; id -u; hostname; ls /dev/diavlos-null'
-        )
+        result = await session.run('echo "$GREETING"; pwd; id -u; hostname; ls /dev/diavlos-null')
         assert result.stdout.splitlines() == [
             "hello world",
             "/var/tmp",
@@ -190,8 +186,8 @@ async def test_options_apply_to_commands(
 
         source, copy = tmp_path / "source", tmp_path / "copy"
         source.write_text("content")
-        await session.sync_local_to_remote(source, "/var/tmp/file")
-        await session.sync_remote_to_local("/var/tmp/file", copy)
+        await session.push(source, "/var/tmp/file")
+        await session.pull("/var/tmp/file", copy)
         assert copy.read_text() == "content"
     finally:
         if session is not None:
@@ -229,10 +225,10 @@ async def test_copy_directory(
         stop_timeout=0,
     )
     try:
-        await session.sync_local_to_remote(source, "/var/new")
-        await session.sync_local_to_remote(source, "/var/tmp")
+        await session.push(source, "/var/new")
+        await session.push(source, "/var/tmp")
 
-        found = await session.exec_cmd("cat /var/new/sub/file /var/tmp/project/sub/file")
+        found = await session.run("cat /var/new/sub/file /var/tmp/project/sub/file")
         assert found.stdout == "contentcontent"
     finally:
         await session.terminate()
@@ -265,7 +261,7 @@ async def test_pull_stays_in_the_container(
         stop_timeout=0,
     )
     try:
-        made = await session.exec_cmd(
+        made = await session.run(
             "mkdir -p /data/good /data/bad/sub && echo content >/data/good/file && "
             "ln -s file /data/good/link && ln -s /etc/hostname /data/report && "
             "ln -s /etc/hostname /data/bad/sub/link && mkdir /data/relative && "
@@ -273,14 +269,14 @@ async def test_pull_stays_in_the_container(
         )
         assert made.ok
 
-        await session.sync_remote_to_local("/data/good", tmp_path / "good")
+        await session.pull("/data/good", tmp_path / "good")
         assert (tmp_path / "good" / "link").read_text() == "content\n"
 
         # Some versions of `docker cp` refuse the relative link themselves.
         refused = {"report": "lead out", "bad": "lead out", "relative": "lead out|invalid symlink"}
         for name, message in refused.items():
             with pytest.raises(TransportError, match=message):
-                await session.sync_remote_to_local(f"/data/{name}", tmp_path / name)
+                await session.pull(f"/data/{name}", tmp_path / name)
             assert not (tmp_path / name).exists()
     finally:
         await session.terminate()
@@ -312,7 +308,7 @@ async def test_refused_container_cleanup(
         )
 
     assert docker_client.containers.list(all=True, filters={"name": name}) == []
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.local
@@ -366,10 +362,10 @@ async def test_commands_over_ssh_keep_few_sessions_open(
         ssh_transport, isolated_registry, image=docker_image, host=ssh_transport.host
     )
     try:
-        await session.exec_cmd("true", timeout=20)
+        await session.run("true", timeout=20)
         monkeypatch.setattr(paramiko.Transport, "open_session", count)
         for _ in range(3):
-            await session.exec_cmd("true", timeout=20)
+            await session.run("true", timeout=20)
     finally:
         await session.terminate()
 

@@ -121,7 +121,7 @@ class MountManager:
             MountConfigurationError: If the recorded mounts are malformed, or one names a host path
                 this manager wouldn't have resolved.
         """
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         if record is None:
             return []
         mounts = parse_mounts(record["data"].get("mounts"))
@@ -468,7 +468,7 @@ class MountManager:
 
     def _recorded(self, field: str) -> object:
         """Return one field of the session's data, or `None` if it isn't recorded."""
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         return None if record is None else record["data"].get(field)
 
     def _recorded_config(self) -> SSHFSConfig | None:
@@ -1209,7 +1209,7 @@ class MountManager:
             MountConfigurationError: If the session has no record, or its root is malformed or not
                 one of this session.
         """
-        record = self.registry.get_session(self.handle_id)
+        record = self.registry.get_record(self.handle_id)
         data: dict[str, object] = {} if record is None else record["data"]
         return recorded_session_root(data, self.handle_id, MountConfigurationError)
 

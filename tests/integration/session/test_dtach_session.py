@@ -141,10 +141,10 @@ async def test_every_attach_shows_the_screen(
     """A second terminal of the same size shows what the program had drawn."""
     transport: Transport = request.getfixturevalue(transport_fixture)
     session = await _create(request, transport, isolated_registry, "/tmp")
-    await session.run_cmd(program)
+    await session.send_command(program)
     interactive = AsyncMock()
     monkeypatch.setattr(transport, "interactive", interactive)
-    await session.interactive_shell()
+    await session.attach()
     command = interactive.call_args.args[0]
 
     for _ in range(2):
@@ -171,9 +171,9 @@ async def test_dtach_lifecycle(
     assert (
         await transport.run(f'find {quoted_root} -prune -type d -user "$(id -u)" -perm 700')
     ).strip() == session_root
-    assert created.handle_id in isolated_registry.list_sessions()
+    assert created.handle_id in isolated_registry.list_handles()
 
-    await created.run_cmd(f"printf {token} > {result_path}")
+    await created.send_command(f"printf {token} > {result_path}")
 
     async def wrote_result() -> bool:
         return await transport.run(f"test -f {shlex.quote(result_path)} && printf yes") == "yes"
@@ -181,7 +181,7 @@ async def test_dtach_lifecycle(
     await waiting.wait_until(wrote_result, description="dtach command output")
     assert await transport.run(f"cat {shlex.quote(result_path)}") == token
 
-    stored = isolated_registry.get_session(created.handle_id)
+    stored = isolated_registry.get_record(created.handle_id)
     assert stored is not None
     assert stored["data"]["host"] == host
     rebuilt = await SessionFactory().rebuild(
@@ -198,7 +198,7 @@ async def test_dtach_lifecycle(
         return status is RuntimeStatus.ABSENT
 
     await waiting.wait_until(gone, description="dtach process termination")
-    assert rebuilt.handle_id not in isolated_registry.list_sessions()
+    assert rebuilt.handle_id not in isolated_registry.list_handles()
     with pytest.raises(TransportError):
         await transport.run(f"test -e {shlex.quote(session_root)}")
 
@@ -207,9 +207,9 @@ async def test_dtach_lifecycle(
 @pytest.mark.parametrize(
     ("call", "arguments", "error"),
     [
-        ("exec_cmd", {"timeout": 1}, SessionTimeoutError),
-        ("exec_cmd", {}, SessionExecutionError),
-        ("run_cmd", {}, SessionExecutionError),
+        ("run", {"timeout": 1}, SessionTimeoutError),
+        ("run", {}, SessionExecutionError),
+        ("send_command", {}, SessionExecutionError),
         ("start_job", {}, SessionExecutionError),
     ],
 )
@@ -241,7 +241,7 @@ async def test_ended_session_takes_nothing(
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
-async def test_exec_cmd(
+async def test_run(
     request: pytest.FixtureRequest,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
@@ -252,26 +252,26 @@ async def test_exec_cmd(
 
     # `exit` in a sourced command would end the session's shell, as typing it would, so a
     # subshell is how a test asks for a specific non-zero status.
-    result = await session.exec_cmd("printf out; printf err >&2; (exit 3)")
+    result = await session.run("printf out; printf err >&2; (exit 3)")
     assert (result.exit_code, result.stdout, result.stderr) == (3, "out", "err")
 
-    await session.exec_cmd(f"cd {shlex.quote(workspace)}")
-    assert (await session.exec_cmd("pwd")).stdout.strip() == workspace
+    await session.run(f"cd {shlex.quote(workspace)}")
+    assert (await session.run("pwd")).stdout.strip() == workspace
 
     # A directory or environment of its own is the command's alone, and so is its `exit`.
-    scoped = await session.exec_cmd('pwd; echo "$A"; exit 3', cwd="/", env={"A": "it's $HOME"})
+    scoped = await session.run('pwd; echo "$A"; exit 3', cwd="/", env={"A": "it's $HOME"})
     assert (scoped.exit_code, scoped.stdout) == (3, "/\nit's $HOME\n")
-    assert (await session.exec_cmd('pwd; echo "${A-unset}"')).stdout == f"{workspace}\nunset\n"
-    missing = await session.exec_cmd("echo ran", cwd=f"{workspace}/missing")
+    assert (await session.run('pwd; echo "${A-unset}"')).stdout == f"{workspace}\nunset\n"
+    missing = await session.run("echo ran", cwd=f"{workspace}/missing")
     assert (missing.ok, missing.stdout) == (False, "")
 
     # A command that asks for input gets none, so it can't take the next command as its answer.
-    prompt = await session.exec_cmd('read answer; echo "[$answer]"', timeout=10)
+    prompt = await session.run('read answer; echo "[$answer]"', timeout=10)
     assert prompt.stdout == "[]\n"
-    assert (await session.exec_cmd("echo next", timeout=10)).stdout == "next\n"
+    assert (await session.run("echo next", timeout=10)).stdout == "next\n"
 
     with pytest.raises(SessionTimeoutError):
-        await session.exec_cmd("sleep 30", timeout=0.5)
+        await session.run("sleep 30", timeout=0.5)
 
     await session.terminate()
     with pytest.raises(TransportError):
@@ -287,11 +287,11 @@ async def test_enter_workspace(
 
     session = await _create(request, transport, isolated_registry, workspace, enter_workspace=True)
 
-    assert (await session.exec_cmd("pwd", timeout=10)).stdout == f"{workspace}\n"
+    assert (await session.run("pwd", timeout=10)).stdout == f"{workspace}\n"
     # Only the dtach process matches, not a shell that ran `cd` in front of it.
     await _dtach_pid(transport, session.socket_path)
     await session.terminate()
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
@@ -306,7 +306,7 @@ async def test_enter_missing_workspace(
 
     assert caught.value.failed_step == "runtime"
     assert caught.value.cleanup_error is None
-    assert isolated_registry.list_sessions(include_incomplete=True) == []
+    assert isolated_registry.list_handles(include_incomplete=True) == []
     assert caught.value.handle_id is not None
     root = session_root_path(caught.value.handle_id)
     with pytest.raises(TransportError):
@@ -333,7 +333,7 @@ async def test_capture_output(
     ):
         assert stat.S_IMODE(Path(path).stat().st_mode) == mode, path
 
-    await session.run_cmd(f"printf 'captured-{token}\\n'")
+    await session.send_command(f"printf 'captured-{token}\\n'")
 
     async def captured() -> bool:
         return f"captured-{token}" in await session.capture_output()
@@ -368,11 +368,11 @@ async def test_old_record_spares_new_session(
     await waiting.wait_until(older_gone, description="older dtach process exit")
     await older.terminate()
 
-    assert isolated_registry.get_session(older.handle_id) is None
+    assert isolated_registry.get_record(older.handle_id) is None
     assert not Path(session_root_path(older.handle_id)).exists()
     assert await newer.runtime_status() is RuntimeStatus.PRESENT
     assert sorted(path.name for path in newer_directory.iterdir()) == ["fifo", "log", "socket"]
-    assert (await newer.exec_cmd("printf alive")).stdout == "alive"
+    assert (await newer.run("printf alive")).stdout == "alive"
 
     await newer.terminate()
     assert not newer_directory.exists()
@@ -409,7 +409,7 @@ async def test_release_ignoring_sigterm(
     await session.terminate()
 
     assert not await _is_running(transport, pid)
-    assert session.handle_id not in isolated_registry.list_sessions(include_incomplete=True)
+    assert session.handle_id not in isolated_registry.list_handles(include_incomplete=True)
     with pytest.raises(TransportError):
         await transport.run(f"test -e {shlex.quote(str(session_root_path(session.handle_id)))}")
 
@@ -435,15 +435,17 @@ async def test_failed_kill_keeps_record(
     assert await _is_running(transport, pid)
     assert Path(session.socket_path).is_socket()
     assert Path(session.fifo_path).is_fifo()
-    record = isolated_registry.get_session(session.handle_id)
+    record = isolated_registry.get_record(session.handle_id)
     assert record is not None
     assert record["state"] == SessionRecordState.CLEANUP_PENDING
 
     monkeypatch.undo()
-    await Diavlos(transport, SessionFactory(), isolated_registry).cleanup_session(session.handle_id)
+    await Diavlos(transport, SessionFactory(), isolated_registry).release_incomplete_session(
+        session.handle_id
+    )
 
     assert not await _is_running(transport, pid)
-    assert isolated_registry.get_session(session.handle_id) is None
+    assert isolated_registry.get_record(session.handle_id) is None
     assert not Path(session_root_path(session.handle_id)).exists()
 
 
@@ -480,7 +482,7 @@ async def test_the_end_of_the_shell_ends_the_session(
     job = await session.start_job("sleep 60")
     await waiting.wait_for_status(job, JobStatus.RUNNING)
 
-    await session.run_cmd(command)
+    await session.send_command(command)
 
     async def ended() -> bool:
         return await session.runtime_status() is RuntimeStatus.ABSENT
@@ -512,7 +514,7 @@ async def test_no_signal_without_the_subshell(
         "while not pathlib.Path('release').exists(): time.sleep(0.05)"
     )
     command = f"cd {shlex.quote(str(workspace))} && python3 -c {shlex.quote(program)}; echo $?"
-    running = asyncio.create_task(session.exec_cmd(command))
+    running = asyncio.create_task(session.run(command))
     try:
         await waiting.wait_until(started.exists, description="the start of the program", timeout=20)
 

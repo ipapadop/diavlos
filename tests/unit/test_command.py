@@ -49,7 +49,7 @@ def test_tmux_quotes_values() -> None:
 
     The tag is set in the command list that creates the session, which runs uninterrupted.
     """
-    cmd = TmuxNewSessionCommand(session_name="my session; rm -rf /", workspace="/ws dir", owner="h")
+    cmd = TmuxNewSessionCommand(name="my session; rm -rf /", workspace="/ws dir", owner="h")
 
     assert cmd.render() == (
         "cd -- '/ws dir' && diavlos_tmux_pane=$(tmux new-session -d -P -F '#{pane_id}' "

@@ -16,7 +16,7 @@ from diavlos.transport import Transport
 
 from .named_session import NamedSession, NamedSessionData
 from .session import Session
-from .session_factory import register_session
+from .session_factory import register_session_type
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class TmuxSessionData(NamedSessionData, total=True):
     """Registry data for a tmux session."""
 
 
-@register_session(SessionType.TMUX)
+@register_session_type(SessionType.TMUX)
 class TmuxSession(NamedSession):
     """A Diavlos session backed by a tmux session.
 
@@ -41,7 +41,7 @@ class TmuxSession(NamedSession):
         transport: The transport object for shell and file operations.
         handle_id: The unique handle identifier for the session.
         host: The host string, such as `user@address`, or `None` for local.
-        session_name: The name of the tmux session.
+        name: The name of the tmux session.
         workspace: The path to the workspace directory on the remote host.
         registry: The session registry instance for persistence.
     """
@@ -56,7 +56,7 @@ class TmuxSession(NamedSession):
         transport: Transport,
         registry: SessionRegistry,
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = None,
         mounts: Sequence[MountSpec] = (),
@@ -70,7 +70,7 @@ class TmuxSession(NamedSession):
         Args:
             transport: The transport instance to use for session initialization.
             registry: The session registry instance for storing metadata.
-            session_name: The name the tmux session uses.
+            name: The name the tmux session uses.
             workspace: The working directory the tmux session starts in.
             host: The host string, such as `user@address`, or `None` for local.
             mounts: The caller directories the session mounts on the destination host.
@@ -97,7 +97,7 @@ class TmuxSession(NamedSession):
         runtime = TmuxRuntime(
             transport,
             registry,
-            session_name=session_name,
+            name=name,
             workspace=workspace,
             host=host,
             session_root_parent=session_root_parent,
@@ -113,7 +113,7 @@ class TmuxSession(NamedSession):
             transport,
             handle_id=handle_id,
             host=runtime.host,
-            session_name=runtime.session_name,
+            name=runtime.name,
             workspace=runtime.workspace,
             registry=registry,
         )
@@ -134,7 +134,7 @@ class TmuxSession(NamedSession):
         """
         TmuxRuntime.validate_parent_length(request.session_root_parent)
         return {
-            "session_name": cls._automatic_name(request),
+            "name": cls._automatic_name(request),
             "workspace": request.workspace,
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),
@@ -158,7 +158,7 @@ class TmuxSession(NamedSession):
         runtime = cast("type[TmuxRuntime]", self.runtime_class)
         return await self.transport.run(
             runtime.targeted_command(
-                self.session_name,
+                self.name,
                 "capture-pane",
                 "-p",
                 "-S",
@@ -168,14 +168,12 @@ class TmuxSession(NamedSession):
             )
         )
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         """Attach the terminal to the tmux session."""
         logger.debug("Attaching to session %r", self.handle_id)
         runtime = cast("type[TmuxRuntime]", self.runtime_class)
         await self.transport.interactive(
-            runtime.targeted_command(
-                self.session_name, "attach", owner=self.handle_id, replace_shell=True
-            )
+            runtime.targeted_command(self.name, "attach", owner=self.handle_id, replace_shell=True)
         )
 
     async def _send_interrupt(self) -> None:
@@ -221,5 +219,5 @@ class TmuxSession(NamedSession):
         """
         runtime = cast("type[TmuxRuntime]", self.runtime_class)
         return runtime.targeted_command(
-            self.session_name, "send-keys", *args, owner=self.handle_id, pane=True, leave_mode=True
+            self.name, "send-keys", *args, owner=self.handle_id, pane=True, leave_mode=True
         )

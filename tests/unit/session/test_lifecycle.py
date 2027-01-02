@@ -40,7 +40,7 @@ from tests.unit.fakes import make_lifecycle
 TMUX_DATA = {
     "handle_id": "handle",
     "host": None,
-    "session_name": "work",
+    "name": "work",
     "workspace": "/w",
     "session_root": {"path": "/tmp/diavlos-session-handle", "state": "planned"},
 }
@@ -73,11 +73,11 @@ class RecordingRegistry(SessionRegistry):
         super().update_session_data(handle_id, updates)
         self.events.append(f"data:{','.join(updates)}")
 
-    def delete_session(self, handle_id: str) -> None:
+    def delete_record(self, handle_id: str) -> None:
         if self.fail_delete:
             msg = "registry delete failed"
             raise OSError(msg)
-        super().delete_session(handle_id)
+        super().delete_record(handle_id)
         self.events.append("registry:delete")
 
 
@@ -104,12 +104,12 @@ def seed_record(
     mounts: Sequence[ResolvedMount] = (),
 ) -> None:
     """Persist one complete record in the requested lifecycle state."""
-    registry.set_session(
+    registry.set_record(
         "handle",
         {
             "handle_id": "handle",
             "host": None,
-            "session_name": "work",
+            "name": "work",
             "workspace": "/workspace",
             "mounts": [mount.to_dict() for mount in mounts],
             "session_root": {"path": "/tmp/diavlos-session-handle", "state": "planned"},
@@ -134,8 +134,8 @@ def test_begin_creation_record() -> None:
 
     lifecycle.begin_creation("handle", SessionType.TMUX, session_data)
 
-    assert registry.get_session("handle") == {
-        "schema_version": 1,
+    assert registry.get_record("handle") == {
+        "schema_version": 2,
         "type": "tmux",
         "state": "creating",
         "data": session_data,
@@ -148,15 +148,15 @@ def test_activate_order() -> None:
     events: list[str] = []
     registry = RecordingRegistry(events)
     lifecycle = make_lifecycle(registry)
-    lifecycle.begin_creation("handle", SessionType.TMUX, {**TMUX_DATA, "session_name": "new"})
+    lifecycle.begin_creation("handle", SessionType.TMUX, {**TMUX_DATA, "name": "new"})
 
-    lifecycle.activate("handle", {"session_name": "work"})
+    lifecycle.activate("handle", {"name": "work"})
 
-    record = registry.get_session("handle")
+    record = registry.get_record("handle")
     assert record is not None
-    assert events == ["data:session_name", "state:active"]
+    assert events == ["data:name", "state:active"]
     assert record["state"] == "active"
-    assert record["data"]["session_name"] == "work"
+    assert record["data"]["name"] == "work"
 
 
 def test_activate_write_failure() -> None:
@@ -170,8 +170,8 @@ def test_activate_write_failure() -> None:
         lifecycle.activate("handle", {"bogus": "work"})
 
     assert events == []
-    assert registry.get_session("handle") == {
-        "schema_version": 1,
+    assert registry.get_record("handle") == {
+        "schema_version": 2,
         "type": "tmux",
         "state": "creating",
         "data": TMUX_DATA,
@@ -190,14 +190,14 @@ def test_activate_rejects_noncreating(
     events: list[str] = []
     registry = RecordingRegistry(events)
     seed_record(registry, state=state)
-    original = copy.deepcopy(registry.get_session("handle"))
+    original = copy.deepcopy(registry.get_record("handle"))
     lifecycle = make_lifecycle(registry)
 
     with pytest.raises(SessionStateError, match=state.value):
-        lifecycle.activate("handle", {"session_name": "replacement"})
+        lifecycle.activate("handle", {"name": "replacement"})
 
     assert events == []
-    assert registry.get_session("handle") == original
+    assert registry.get_record("handle") == original
 
 
 async def test_terminate_registry_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -222,7 +222,7 @@ async def test_terminate_registry_failure(monkeypatch: pytest.MonkeyPatch) -> No
         CleanupFailure("registry", "registry", "handle", caught.value.failures[0].error)
     ]
     assert isinstance(caught.value.failures[0].error, OSError)
-    assert registry.get_session("handle")["state"] == "active"
+    assert registry.get_record("handle")["state"] == "active"
 
 
 async def test_terminate_retry() -> None:
@@ -235,7 +235,7 @@ async def test_terminate_retry() -> None:
     await lifecycle.terminate("handle", release_runtime=_releasing(events))
 
     assert events == ["runtime:release", "registry:delete"]
-    assert registry.get_session("handle") is None
+    assert registry.get_record("handle") is None
 
 
 async def test_cleanup_with_empty_mount_list() -> None:
@@ -277,7 +277,7 @@ async def test_terminate_rejects_creating() -> None:
         await lifecycle.terminate("handle", release_runtime=_releasing(events))
 
     assert events == []
-    assert registry.get_session("handle")["state"] == "creating"
+    assert registry.get_record("handle")["state"] == "creating"
 
 
 async def test_rollback_records_pending_first() -> None:
@@ -339,7 +339,7 @@ async def test_cleanup_after_runtime_failure() -> None:
         CleanupFailure("runtime", "runtime", "handle", runtime_error),
         mount_failure,
     ]
-    assert registry.get_session("handle")["state"] == "cleanup_pending"
+    assert registry.get_record("handle")["state"] == "cleanup_pending"
 
 
 async def test_cleanup_runtime_failures() -> None:
@@ -363,7 +363,7 @@ async def test_cleanup_runtime_failures() -> None:
         await lifecycle.terminate("handle", release_runtime=fail_runtime_resources)
 
     assert caught.value.failures == runtime_failures
-    assert registry.get_session("handle")["state"] == "cleanup_pending"
+    assert registry.get_record("handle")["state"] == "cleanup_pending"
 
 
 async def test_cleanup_deletion_failure() -> None:
@@ -381,7 +381,7 @@ async def test_cleanup_deletion_failure() -> None:
         "registry", "registry", "handle", caught.value.failures[0].error
     )
     assert isinstance(caught.value.failures[0].error, OSError)
-    assert registry.get_session("handle")["state"] == "cleanup_pending"
+    assert registry.get_record("handle")["state"] == "cleanup_pending"
 
 
 async def test_cleanup_wraps_mount_failure() -> None:
@@ -450,7 +450,7 @@ async def test_cleanup_after_forward_failure() -> None:
 
     assert caught.value.failures == [failure]
     assert events == ["state:cleanup_pending", "forward:release", "mount:release"]
-    assert registry.get_session("handle")["state"] == "cleanup_pending"
+    assert registry.get_record("handle")["state"] == "cleanup_pending"
 
 
 async def test_cleanup_wraps_forward_failure() -> None:
@@ -476,13 +476,13 @@ async def test_cleanup_retry_resumes() -> None:
     seed_record(registry, state=SessionRecordState.ACTIVE)
     forwards = [
         ResolvedForward(
-            ForwardSpec(remote_port=80),
+            ForwardSpec(session_port=80),
             9001,
             f"/run/diavlos-ssh-{os.getuid()}/fwd-handle-9001",
             ResourceState.OWNED,
         ),
         ResolvedForward(
-            ForwardSpec(remote_port=80),
+            ForwardSpec(session_port=80),
             9002,
             f"/run/diavlos-ssh-{os.getuid()}/fwd-handle-9002",
             ResourceState.OWNED,
@@ -515,7 +515,7 @@ async def test_cleanup_retry_resumes() -> None:
         f"/run/diavlos-ssh-{os.getuid()}/fwd-handle-9002",
         f"/run/diavlos-ssh-{os.getuid()}/fwd-handle-9002",
     ]
-    assert registry.get_session("handle") is None
+    assert registry.get_record("handle") is None
 
 
 LIFECYCLE_LOGGER = "diavlos.session.lifecycle"
@@ -568,10 +568,10 @@ async def test_incomplete_rollback_log(
         await create_session(DtachRuntime(transport, registry, workspace="/w"))
 
     handle_id = caught.value.handle_id
-    assert registry.list_sessions(include_incomplete=True) == [handle_id]
+    assert registry.list_handles(include_incomplete=True) == [handle_id]
     message = (
         f"Rollback of session {handle_id!r} is incomplete; its record is kept for "
-        f"cleanup_session(). Not released: runtime {handle_id!r} (TransportError)"
+        f"release_incomplete_session(). Not released: runtime {handle_id!r} (TransportError)"
     )
     warnings = [entry for entry in caplog.record_tuples if entry[1] >= logging.WARNING]
     assert warnings == [
@@ -608,12 +608,12 @@ async def test_failed_step(monkeypatch: pytest.MonkeyPatch, target: str, step: s
     monkeypatch.setattr(ReverseForwardManager, "resolve", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(DtachRuntime, "connect_reverse_forwards", AsyncMock(return_value=[]))
     if "ForwardManager.start" in target:
-        forward = ResolvedForward(ForwardSpec(remote_port=80), local_port=8080)
+        forward = ResolvedForward(ForwardSpec(session_port=80), caller_port=8080)
         monkeypatch.setattr(DtachRuntime, "bind_forwards", lambda *_args: [forward])
     transport = MagicMock(spec=Transport)
     transport.run.return_value = ""
     runtime = DtachRuntime(transport, SessionRegistry(), workspace="/w", session_root_parent="/srv")
-    reverse = [ReverseForwardSpec(local_port=80)] if "Reverse" in target else []
+    reverse = [ReverseForwardSpec(caller_port=80)] if "Reverse" in target else []
 
     with pytest.raises(SessionSetupError) as caught:
         await create_session(runtime, reverse_forwards=reverse)
@@ -666,7 +666,7 @@ async def test_cancelled_creation_waits(
     # The caller never learns the handle, so what the creation made is released as after a failure.
     assert len(acquired) == 1
     assert released == acquired
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 async def test_cancellation_lets_rollback_end(
@@ -698,7 +698,7 @@ async def test_cancellation_lets_rollback_end(
     with pytest.raises(asyncio.CancelledError):
         await creating
     assert len(released) == 1
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 async def test_abandoned_start_keeps_record(
@@ -724,7 +724,7 @@ async def test_abandoned_start_keeps_record(
     with pytest.raises(asyncio.CancelledError):
         await creating
     release_own.assert_not_called()
-    [handle_id] = registry.list_sessions(include_incomplete=True)
+    [handle_id] = registry.list_handles(include_incomplete=True)
     assert handle_id in caplog.text
 
 
@@ -741,12 +741,12 @@ async def test_release_on_silent_host(tmp_path: Path, monkeypatch: pytest.Monkey
     transport = SSHTransport("host", multiplex=False, cleanup_timeout=0.3)
     registry = SessionRegistry()
     root = SessionRoot(transport, registry, "h")
-    registry.set_session(
+    registry.set_record(
         "h",
         {
             "handle_id": "h",
             "host": "host",
-            "session_name": "s",
+            "name": "s",
             "workspace": "/w",
             "session_root": {"path": str(root.path), "state": "owned"},
         },
@@ -758,10 +758,10 @@ async def test_release_on_silent_host(tmp_path: Path, monkeypatch: pytest.Monkey
     async with asyncio.timeout(10):
         with pytest.raises(SessionCleanupError):
             await lifecycle.terminate("h", None)
-    record = registry.get_session("h")
+    record = registry.get_record("h")
     assert record is not None
     assert record["state"] == SessionRecordState.CLEANUP_PENDING
 
     stuck.unlink()
     await lifecycle.terminate("h", None)
-    assert registry.get_session("h") is None
+    assert registry.get_record("h") is None

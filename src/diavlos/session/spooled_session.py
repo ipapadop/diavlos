@@ -150,7 +150,7 @@ class _ShellJobHost(_SessionRootJobHost):
 class SpooledSession(Session):
     """A session whose shell takes a line of text and reports nothing back.
 
-    `exec_cmd()` collects the exit code and output through the spool in `spool.py`; a
+    `run()` collects the exit code and output through the spool in `spool.py`; a
     backend supplies only how one line reaches its shell.
     """
 
@@ -191,7 +191,24 @@ class SpooledSession(Session):
         root = recorded_session_root(data, handle_id)
         return await find_job_sessions(transport, handle_id, root)
 
-    async def exec_cmd(
+    async def send_command(self, command: str) -> str:
+        """Type a command into the session's shell, without waiting for it to finish.
+
+        Args:
+            command: The command string to send.
+
+        Returns:
+            A confirmation that the command was sent.
+
+        Raises:
+            SessionExecutionError: If the session ends before it takes the command.
+            TransportError: If the command can't be sent.
+        """
+        logger.debug("Sending a command to session %r", self.handle_id)
+        await self._deliver(command)
+        return f"Command sent to {self.session_type} session {self.handle_id!r}"
+
+    async def run(
         self,
         command: str,
         *,
@@ -249,7 +266,7 @@ class SpooledSession(Session):
     async def interrupt(self, *, timeout: float = Session.DEFAULT_INTERRUPT_TIMEOUT) -> None:
         """Stop the command that keeps the shell busy; see `Session.interrupt()`.
 
-        A terminal also drops the lines that wait for the shell. Their `exec_cmd()` calls then
+        A terminal also drops the lines that wait for the shell. Their `run()` calls then
         raise `SessionExecutionError`, and their jobs are cancelled. A command that another task or
         process starts at the same moment can be dropped too, and its call then waits in vain.
 
@@ -279,7 +296,7 @@ class SpooledSession(Session):
             # reported by then never will. The shell itself marks it, so that a lost connection
             # can't leave the waits for it without an end.
             drop = drop_command(self.session_root, unreported)
-            (await self.exec_cmd(drop, timeout=timeout)).check()
+            (await self.run(drop, timeout=timeout)).check()
         except SessionTimeoutError:
             msg = f"The session's shell is still busy {timeout} seconds after the interrupt"
             raise SessionTimeoutError(msg) from None
@@ -312,7 +329,7 @@ class SpooledSession(Session):
     def _line_command(self, line: str) -> str | None:  # noqa: ARG002
         """Render the host command that hands one line to the shell, if that never blocks.
 
-        `exec_cmd()` then sends the line in the call that writes the command, and doesn't call
+        `run()` then sends the line in the call that writes the command, and doesn't call
         `_send_command_line()` or `_send_line()`.
 
         Args:
@@ -324,7 +341,7 @@ class SpooledSession(Session):
         return None
 
     async def _send_command_line(self, line: str) -> None:
-        """Hand the shell the line that runs one `exec_cmd()` command.
+        """Hand the shell the line that runs one `run()` command.
 
         Args:
             line: The shell line to send.

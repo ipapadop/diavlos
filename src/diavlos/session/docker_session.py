@@ -74,12 +74,12 @@ from diavlos.transport.releasing import releasing
 
 from .docker_data import DockerSessionData
 from .session import Session
-from .session_factory import register_session
+from .session_factory import register_session_type
 
 logger = logging.getLogger(__name__)
 
 SHELL_LAUNCHER = "if command -v bash >/dev/null 2>&1; then exec bash; fi; exec sh"
-"""Script `interactive_shell()` runs with `/bin/sh -c`: bash if the image has it, else sh."""
+"""Script `attach()` runs with `/bin/sh -c`: bash if the image has it, else sh."""
 
 _FIRST_EXIT_POLL_SECONDS = 0.05
 _LONGEST_EXIT_POLL_SECONDS = 1.0
@@ -103,7 +103,7 @@ class _ContainerJobHost(JobHost):
 
     async def run(self, command: str) -> str:
         """Run a command in the container; see `JobHost.run()`."""
-        return (await self._session.exec_cmd(command)).check().stdout
+        return (await self._session.run(command)).check().stdout
 
     async def launch(self, paths: JobPaths) -> None:
         """Start a job as a detached exec, which leads its process group."""
@@ -128,7 +128,7 @@ class _ContainerJobHost(JobHost):
         return not (await self.run(f"find {shlex.quote(paths.script)} -mmin +1")).strip()
 
 
-@register_session(SessionType.DOCKER)
+@register_session_type(SessionType.DOCKER)
 class DockerSession(Session):
     """A Diavlos session backed by a Docker container.
 
@@ -228,7 +228,7 @@ class DockerSession(Session):
                 registry=registry,
                 late_mount_root=data.get("late_mount_root"),
             )
-            await session._reconcile_resources()
+            await session._restore_resources()
         except BaseException:
             await call_in_thread(partial(close_client, client))
             raise
@@ -275,9 +275,9 @@ class DockerSession(Session):
                 the default, takes no late mounts.
             stop_timeout: The number of whole seconds, zero or more, the container has to exit on
                 `SIGTERM` before Docker kills it when the session is released. It is recorded, so
-                `cleanup_session()` and `reconcile()` in a later process use it too. A shell that is
-                the container's main process ignores `SIGTERM`, so releasing such a container waits
-                this long.
+                `release_incomplete_session()` and `reconcile()` in a later process use it too. A
+                shell that is the container's main process ignores `SIGTERM`, so releasing such a
+                container waits this long.
             options: The options that configure the container, such as its environment, user, or
                 limits. `None` lets the image decide.
             session_root_parent: The absolute directory on the Docker host that holds the
@@ -366,11 +366,11 @@ class DockerSession(Session):
             msg = "needs an image"
             raise ValueError(msg)
         validate_forward_targets(request.forwards)
-        if request.session_name is not None:
-            DockerRuntime.validate_name(request.session_name)
+        if request.name is not None:
+            DockerRuntime.validate_name(request.name)
         return {
             "image": request.image,
-            "name": request.session_name,
+            "name": request.name,
             "options": ContainerOptions(working_dir=request.workspace),
             "session_root_parent": request.session_root_parent,
             **request.resource_options(),
@@ -409,39 +409,7 @@ class DockerSession(Session):
             client=self.docker_client,
         )
 
-    async def run_cmd(self, command: str | list[str]) -> str:
-        """Run a command in the container through the Docker SDK.
-
-        Args:
-            command: The command string or list of command arguments. A string is split into
-                arguments and isn't run through a shell.
-
-        Returns:
-            The standard output and standard error of the command, combined.
-
-        Raises:
-            SessionExecutionError: If the command returns a non-zero exit code, or if the Docker
-                daemon can't run it.
-        """
-        logger.debug("Running a command in session %r", self.handle_id)
-        failure = f"Could not run a command in container {self.container_id!r}"
-
-        def run() -> tuple[int | None, bytes]:
-            with daemon_errors(SessionExecutionError, failure):
-                container = self.docker_client.containers.get(self.container_id)
-                # Without stream=True, exec_run always returns the output as bytes.
-                exit_code, output = container.exec_run(command)
-            return exit_code, cast("bytes", output)
-
-        exit_code, output = await call_in_thread(run)
-        output_str = output.decode(errors="replace")
-
-        if exit_code != 0:
-            msg = f"Command failed with exit code {exit_code}: {output_str}"
-            raise SessionExecutionError(msg, exit_code=exit_code)
-        return output_str
-
-    async def exec_cmd(
+    async def run(
         self,
         command: str,
         *,
@@ -507,7 +475,7 @@ class DockerSession(Session):
         """Return the tail of the container's logs.
 
         These are the logs of the container's main process, which is what an attached
-        terminal shows; a command run through `exec_cmd()` reports its own output.
+        terminal shows; a command run through `run()` reports its own output.
 
         Args:
             lines: The maximum number of trailing lines to return.
@@ -529,7 +497,7 @@ class DockerSession(Session):
 
         return (await call_in_thread(read)).decode(errors="replace")
 
-    async def reconcile_mounts(self) -> None:
+    async def restore_mounts(self) -> None:
         """Verify every mount bound into the container, and restore any late mount.
 
         Docker binds the staged host paths into the container's mount namespace when the
@@ -560,7 +528,7 @@ class DockerSession(Session):
                     )
                     raise MountRecoveryError(msg)
             if len(bound) < len(mounts):
-                await super().reconcile_mounts()
+                await super().restore_mounts()
 
     async def _forward_retarget(self) -> Callable[[ResolvedForward], ResolvedForward] | None:
         """Return how to point a forward at the container as it is now.
@@ -591,7 +559,7 @@ class DockerSession(Session):
         """
         # The name for a host of a virtual machine is the same for every network.
         if not any(
-            forward.tunnelled and forward.remote_host != DOCKER_HOST_NAME
+            forward.tunnelled and forward.session_host != DOCKER_HOST_NAME
             for forward in self.reverse_forwards
         ):
             return None
@@ -708,12 +676,12 @@ class DockerSession(Session):
                 "keeping the recorded one: %s",
                 self.handle_id,
                 self.container_id,
-                forward.local_port,
+                forward.caller_port,
                 exc,
             )
             return forward
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         """Open an interactive shell in the container: bash if it has one, else sh."""
         logger.debug("Attaching to session %r", self.handle_id)
         await self.transport.interactive(
@@ -774,9 +742,7 @@ class DockerSession(Session):
         """Close the Docker client, which holds an SSH connection for a remote host."""
         close_client(self.docker_client)
 
-    async def sync_local_to_remote(
-        self, local_path: str | os.PathLike[str], remote_path: str
-    ) -> None:
+    async def push(self, local_path: str | os.PathLike[str], remote_path: str) -> None:
         """Copy a local file or directory into the container.
 
         The copy is staged in a private directory on the Docker host.
@@ -798,9 +764,7 @@ class DockerSession(Session):
 
             await self._run_docker_cp(host_temp, str(staged), f"{self.container_id}:{remote_path}")
 
-    async def sync_remote_to_local(
-        self, remote_path: str, local_path: str | os.PathLike[str]
-    ) -> None:
+    async def pull(self, remote_path: str, local_path: str | os.PathLike[str]) -> None:
         """Copy a file or directory from the container to the local machine.
 
         The copy is staged in a private directory on the Docker host.
@@ -974,7 +938,7 @@ class DockerSession(Session):
                 type(exc).__name__,
             )
         # A copy that outlived the session can have re-created the root with its parents.
-        if self.registry.get_session(self.handle_id) is None:
+        if self.registry.get_record(self.handle_id) is None:
             try:
                 await self._owned_root().release()
             except Exception as exc:
@@ -1019,13 +983,13 @@ class DockerSession(Session):
         """
         return _ContainerJobHost(self)
 
-    def _context_vars(self) -> dict[str, str]:
+    def _manifest_variables(self) -> dict[str, str]:
         """Return the Docker-specific variables substituted into manifest paths.
 
         Returns:
             The mapping of variable names to values.
         """
-        return super()._context_vars() | {"container_id": self.container_id}
+        return super()._manifest_variables() | {"container_id": self.container_id}
 
     async def _resolve_home(self) -> str:
         """Read the home directory of the container's user, not of the Docker host's.
@@ -1037,7 +1001,7 @@ class DockerSession(Session):
         Raises:
             SessionExecutionError: If the Docker daemon can't run the lookup.
         """
-        result = await self.exec_cmd(self._HOME_COMMAND)
+        result = await self.run(self._HOME_COMMAND)
         return result.stdout.strip() if result.ok else ""
 
 

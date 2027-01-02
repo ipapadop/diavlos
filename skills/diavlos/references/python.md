@@ -3,7 +3,9 @@
 # Use Diavlos from Python
 
 `diavlos` is an asyncio library, so each call that reaches a host is a coroutine. This program runs a
-job in a session of the first type that works on the host, and always cleans up:
+job in a session of the first type that works on the host, and always cleans up. This page needs a
+version after 0.2.0. In version 0.2.0, `run()` is `exec_cmd()`, `required_features` is `needs`, and
+`name` is `session_name`.
 
 ```python
 import asyncio
@@ -19,7 +21,7 @@ async def main() -> int:
     diavlos = Diavlos(LocalTransport(), SessionFactory(), registry)
     session = await diavlos.create_auto_session(workspace="/srv/project")
     try:
-        version = await session.exec_cmd("git rev-parse HEAD", timeout=30)
+        version = await session.run("git rev-parse HEAD", timeout=30)
         version.check()  # Raises SessionExecutionError if the command failed.
         job = await session.start_job("make test")
         result = await job.wait(timeout=600, max_output_bytes=2000)
@@ -36,16 +38,16 @@ except DiavlosError as error:
 ```
 
 - **End each session in a `finally` block**, unless its work must go on. A session does not end with
-  your program. In a version after 0.2.0, `async with terminating(session):` from `diavlos` does the
+  your program. `async with terminating(session):` from `diavlos` does the
   same.
 - **A command that fails is a result, not an exception.** Use `result.ok`, `result.exit_code`,
   `result.stdout`, and `result.stderr`, or `result.check()` to raise an error. All package errors
   derive from `DiavlosError`.
-- **Limit long output.** `exec_cmd()` and `job.wait()` return everything by default. With
+- **Limit long output.** `run()` and `job.wait()` return everything by default. With
   `max_output_bytes=N`, they return the end of each stream, `result.truncated` tells whether one was
-  cut, and `result.stdout_size` is the full size. This limit needs version 0.2.0. A job keeps the rest,
-  `exec_cmd()` does not.
-- **Set a timeout.** After a `SessionTimeoutError` of `exec_cmd()`, the command still runs, and
+  cut, and `result.stdout_size` is the full size. A job keeps the rest,
+  `run()` does not.
+- **Set a timeout.** After a `SessionTimeoutError` of `run()`, the command still runs, and
   `error.stdout` holds its output so far. `await session.interrupt()` stops it. After one of
   `job.wait()`, the job still runs, and you can wait again. Read what it wrote until then with
   `async for part in job.stream(follow=False)`. Each part has a `stream`, `"stdout"` or `"stderr"`,
@@ -67,15 +69,17 @@ except DiavlosError as error:
 ```python
 from diavlos import Feature
 
-session = await diavlos.create_auto_session(workspace="/srv/project", needs={Feature.INTERRUPT})
+session = await diavlos.create_auto_session(
+    workspace="/srv/project", required_features={Feature.INTERRUPT}
+)
 print(session.session_type)
 ```
 
-`needs={Feature.ISOLATION}, image="debian"` gives a container. If no type works, the call raises
-`NoUsableToolError`, whose `tools` holds the reason for each type. `session_name=NAME` names the tmux
-or screen session, and raises `SessionNameError` if the name is taken. `types=("tmux", "screen")`
-limits the types that can be picked. They need a version after 0.2.0. To name one type, use
-`create_session(SessionType.TMUX, session_name=NAME, workspace=DIR)`.
+`required_features={Feature.ISOLATION}, image="debian"` gives a container. If no type works, the
+call raises `NoUsableToolError`, whose `reasons` holds the reason for each type. `name=NAME` names
+the tmux or screen session, and raises `SessionNameError` if the name is taken.
+`session_types=("tmux", "screen")` limits the types that can be picked. To name one type, use
+`create_session(SessionType.TMUX, name=NAME, workspace=DIR)`.
 
 More: [sessions](https://github.com/ipapadop/diavlos/blob/main/docs/sessions.md),
 [persistence](https://github.com/ipapadop/diavlos/blob/main/docs/registry.md#persistence),

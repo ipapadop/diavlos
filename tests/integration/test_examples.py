@@ -43,7 +43,7 @@ async def test_interactive_example(
         """Stand in for the interactive shell, which needs a terminal."""
         shells.append(session.handle_id)
 
-    monkeypatch.setattr(DockerSession, "interactive_shell", record_shell)
+    monkeypatch.setattr(DockerSession, "attach", record_shell)
     await run_example(monkeypatch, example_interactive, "--type", "docker", "--image", docker_image)
 
     out = capsys.readouterr().out
@@ -120,7 +120,7 @@ async def test_registry_example(
             example_registry.SessionFactory(),
             example_registry.FileSessionRegistry(registry),
         )
-        for handle_id in diavlos.list_sessions(include_incomplete=True):
+        for handle_id in diavlos.list_handles(include_incomplete=True):
             await diavlos.terminate_session(handle_id)
 
     support.add_finalizer(request, cleanup)
@@ -134,7 +134,7 @@ async def test_registry_example(
     assert f"Session {started[1]}: {{'task': 'count to five'}}" in out
     assert f"Job {started[2]} ended with exit code 0:\nstep 1\n" in out
     assert (
-        example_registry.FileSessionRegistry(registry).list_sessions(include_incomplete=True) == []
+        example_registry.FileSessionRegistry(registry).list_handles(include_incomplete=True) == []
     )
 
 

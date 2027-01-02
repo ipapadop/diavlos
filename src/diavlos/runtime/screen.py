@@ -40,7 +40,7 @@ STUFF_CHUNK = 720
 
 Screen has a buffer of 768 bytes for the command, and types nothing if it doesn't fit. Screen types
 one `stuff` at once, so a line that fits can't mix with a line from another process. The lines of
-`exec_cmd()` and of jobs fit, also with the longest handle.
+`run()` and of jobs fit, also with the longest handle.
 """
 
 _NOT_FOUND = 3
@@ -116,7 +116,7 @@ def _read_shell_command(screen_dir: str) -> str:
     )
 
 
-def _select_session_command(screen_dir: str, session_name: str) -> str:
+def _select_session_command(screen_dir: str, name: str) -> str:
     """Render setting `SCREENDIR`, and `screen_session` to what selects the session.
 
     The socket is `<process ID of screen>.<name>`, and screen takes the start of it. A user can
@@ -124,14 +124,14 @@ def _select_session_command(screen_dir: str, session_name: str) -> str:
 
     Args:
         screen_dir: The private SCREENDIR of the session.
-        session_name: The recorded name, for a session that hasn't recorded its process ID.
+        name: The recorded name, for a session that hasn't recorded its process ID.
 
     Returns:
         The shell command, which also sets what `_read_shell_command` sets.
     """
     return (
         f"export SCREENDIR={shlex.quote(screen_dir)}; {_read_shell_command(screen_dir)}; "
-        f"screen_session={shlex.quote(session_name)}; "
+        f"screen_session={shlex.quote(name)}; "
         '[ -z "$screen_pid" ] || screen_session=$screen_pid.'
     )
 
@@ -146,7 +146,7 @@ class ScreenStartCommand(Command):
 
     Attributes:
         screen_dir: The private SCREENDIR.
-        session_name: The screen session name.
+        name: The screen session name.
         workspace: The working directory the shell starts in.
         shell: The shell to run.
         executable: The screen program.
@@ -154,7 +154,7 @@ class ScreenStartCommand(Command):
     """
 
     screen_dir: str
-    session_name: str
+    name: str
     workspace: str
     shell: str = "/bin/bash"
     executable: str = "screen"
@@ -170,7 +170,7 @@ class ScreenStartCommand(Command):
             f'echo "$$ ${{WINDOW:-0}} $PPID" > {_shell_file(self.screen_dir)}; '
             f"exec {shlex.quote(self.shell)}"
         )
-        arguments = ["-S", self.session_name, "-dm", self.shell, "-c", record]
+        arguments = ["-S", self.name, "-dm", self.shell, "-c", record]
         start = (
             f"SCREENDIR={shlex.quote(self.screen_dir)} {shlex.quote(self.executable)} "
             f"{shlex.join(arguments)}"
@@ -220,7 +220,7 @@ class ScreenRuntime(NamedRuntime):
         transport: Transport,
         registry: SessionRegistry,
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = None,
         shell: str = "/bin/bash",
@@ -230,7 +230,7 @@ class ScreenRuntime(NamedRuntime):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_name: The name the screen session uses.
+            name: The name the screen session uses.
             workspace: The working directory the screen session starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
             shell: The shell the screen session runs.
@@ -238,30 +238,25 @@ class ScreenRuntime(NamedRuntime):
         Raises:
             SessionNameError: If the name isn't safe for screen.
         """
-        super().__init__(
-            transport, registry, session_name=session_name, workspace=workspace, host=host
-        )
-        self.validate_session_name(session_name)
+        super().__init__(transport, registry, name=name, workspace=workspace, host=host)
+        self.validate_session_name(name)
         self.shell = shell
 
     @classmethod
-    def validate_session_name(cls, session_name: str) -> None:
+    def validate_session_name(cls, name: str) -> None:
         """Reject a name that is empty, too long, or unsafe in a screen command or socket listing.
 
         Args:
-            session_name: The screen session name.
+            name: The screen session name.
 
         Raises:
             SessionNameError: If the name isn't valid.
         """
-        if not session_name or cls._invalid_session_name.search(session_name):
-            msg = f"Invalid screen session name {session_name!r}"
+        if not name or cls._invalid_session_name.search(name):
+            msg = f"Invalid screen session name {name!r}"
             raise SessionNameError(msg)
-        if len(os.fsencode(session_name)) > MAX_SESSION_NAME_BYTES:
-            msg = (
-                f"Screen session name {session_name!r} is longer than "
-                f"{MAX_SESSION_NAME_BYTES} bytes"
-            )
+        if len(os.fsencode(name)) > MAX_SESSION_NAME_BYTES:
+            msg = f"Screen session name {name!r} is longer than {MAX_SESSION_NAME_BYTES} bytes"
             raise SessionNameError(msg)
 
     @classmethod
@@ -356,7 +351,7 @@ class ScreenRuntime(NamedRuntime):
         await self.transport.run(private_directory_command(self.session_directory(handle_id)))
         start = ScreenStartCommand(
             screen_dir,
-            self.session_name,
+            self.name,
             self.workspace,
             shell=self.shell,
             executable=self.executable,
@@ -367,14 +362,14 @@ class ScreenRuntime(NamedRuntime):
         # from a host that doesn't answer.
         seconds = seconds_for_each(self.transport, most=self._runtime_timeout_seconds)
         polls = min(self._start_polls, int(seconds / self._start_poll_seconds))
-        wait = self._wait_present_command(connection, self.session_name, polls)
+        wait = self._wait_present_command(connection, self.name, polls)
         output = await self.transport.run(f"{start.render()} && {{ {wait}; }}")
         if self._present_sentinel not in output.splitlines():
-            msg = f"The screen session {self.session_name!r} did not start"
+            msg = f"The screen session {self.name!r} did not start"
             raise SessionSetupError(msg)
         windows = self._windows_command(screen_dir)
         await self._see_terminal(windows, handle_id)
-        return self.session_name
+        return self.name
 
     @classmethod
     async def connect(cls, data: dict[str, Any], transport: Transport) -> ScreenConnection:
@@ -457,12 +452,12 @@ class ScreenRuntime(NamedRuntime):
         )
 
     @classmethod
-    def window_command(cls, screen_dir: str, session_name: str, *commands: Sequence[str]) -> str:
+    def window_command(cls, screen_dir: str, name: str, *commands: Sequence[str]) -> str:
         """Render screen commands for the window of the session's shell.
 
         Args:
             screen_dir: The private SCREENDIR of the session.
-            session_name: The recorded name of the screen session.
+            name: The recorded name of the screen session.
             *commands: The commands, such as `("stuff", "text")`.
 
         Returns:
@@ -473,21 +468,21 @@ class ScreenRuntime(NamedRuntime):
             f'{session} -S "$screen_session" -p "$screen_window" -X {shlex.join(command)}'
             for command in commands
         ]
-        return f"{_select_session_command(screen_dir, session_name)}; {' && '.join(calls)}"
+        return f"{_select_session_command(screen_dir, name)}; {' && '.join(calls)}"
 
     @classmethod
-    def attach_command(cls, screen_dir: str, session_name: str) -> str:
+    def attach_command(cls, screen_dir: str, name: str) -> str:
         """Render attaching a terminal to the session, which other terminals can share.
 
         Args:
             screen_dir: The private SCREENDIR of the session.
-            session_name: The recorded name of the screen session.
+            name: The recorded name of the screen session.
 
         Returns:
             The shell command, in which screen takes the place of the shell.
         """
         return (
-            f"{_select_session_command(screen_dir, session_name)}; "
+            f"{_select_session_command(screen_dir, name)}; "
             f'exec {shlex.quote(cls.executable)} -S "$screen_session" -x'
         )
 

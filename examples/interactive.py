@@ -36,9 +36,7 @@ async def create_session(diavlos: Diavlos, args: argparse.Namespace) -> Session:
         case SessionType.DOCKER:
             return await diavlos.create_session(stype, image=args.image)
         case SessionType.TMUX | SessionType.SCREEN:
-            return await diavlos.create_session(
-                stype, session_name=args.session, workspace=args.workspace
-            )
+            return await diavlos.create_session(stype, name=args.session, workspace=args.workspace)
         case SessionType.DTACH:
             return await diavlos.create_session(stype, workspace=args.workspace)
 
@@ -77,11 +75,11 @@ async def main() -> None:
             print(f"Session ready. Handle: {session.handle_id}")
 
             print("\n--- Step 2: Running a command ---")
-            result = await session.exec_cmd("ls -la", timeout=30)
+            result = await session.run("ls -la", timeout=30)
             print(result.check().stdout)
 
             print("\n--- Step 3: Opening the interactive shell ---")
-            await session.interactive_shell()
+            await session.attach()
 
             print(f"\n--- Step 4: Finding session {session.handle_id} again ---")
             # A new entry point needs only the registry. registry.py saves it to a file.

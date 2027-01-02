@@ -68,12 +68,12 @@ status, time of creation, and label of each session. `diavlos-cli inspect HANDLE
 | Status | Meaning | What to do |
 |---|---|---|
 | `active` | The session runs | Continue to use its handle |
-| `vanished` | Its runtime is gone | Read its jobs with `jobs` and `logs`, and `cancel` those that still run. Then `diavlos-cli terminate HANDLE` releases what is left and deletes their output |
+| `ended` | Its runtime is gone. Version 0.2.0 prints `vanished` | Read its jobs with `jobs` and `logs`, and `cancel` those that still run. Then `diavlos-cli terminate HANDLE` releases what is left and deletes their output |
 | `incomplete` | It is being created, or its creation or release was interrupted | If no process still works on it, run `diavlos-cli terminate HANDLE` |
 | `unusable` | Its record cannot be read, for example because another version of Diavlos wrote it. The session can still run | Report it to the user with the `error`. Other sessions are not affected |
 | `unreachable` | Its host did not answer; `error` gives the reason | Keep it, and try again later |
 
-**Caution:** `diavlos-cli reconcile` releases every vanished session in the registry file, not only
+**Caution:** `diavlos-cli reconcile` releases every ended session in the registry file, not only
 yours. To keep your sessions apart, set `DIAVLOS_REGISTRY` to a file of your own, and use the same
 value in every call. Use a registry file from one machine only.
 

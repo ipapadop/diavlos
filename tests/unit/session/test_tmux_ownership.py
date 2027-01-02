@@ -177,17 +177,17 @@ def _record(registry: SessionRegistry, handle_id: str) -> dict[str, Any]:
     data: dict[str, Any] = {
         "handle_id": handle_id,
         "host": None,
-        "session_name": "work",
+        "name": "work",
         "workspace": "/w",
-        "runtime": {"session_name": "work", "state": "owned"},
+        "runtime": {"name": "work", "state": "owned"},
         "session_root": {"path": str(session_root_path(handle_id)), "state": "planned"},
     }
-    registry.set_session(handle_id, data, SessionType.TMUX)
+    registry.set_record(handle_id, data, SessionType.TMUX)
     return data
 
 
 async def _rebuilt(host: FakeTmuxHost, registry: SessionRegistry, handle_id: str) -> TmuxSession:
-    record = registry.get_session(handle_id)
+    record = registry.get_record(handle_id)
     assert record is not None
     session = await SessionFactory().rebuild(record["type"], record["data"], host, registry)
     assert isinstance(session, TmuxSession)
@@ -204,11 +204,11 @@ async def test_same_name_is_never_touched(host: FakeTmuxHost, other_tag: str) ->
 
     assert await session.runtime_status() is RuntimeStatus.ABSENT
     diavlos = Diavlos(host, SessionFactory(), registry)
-    assert await diavlos.session_status("mine") is SessionStatus.VANISHED
+    assert await diavlos.session_status("mine") is SessionStatus.ENDED
     with pytest.raises(SessionExecutionError, match="ended"):
-        await session.run_cmd("true")
+        await session.send_command("true")
     with pytest.raises(SessionExecutionError, match="ended"):
-        await session.exec_cmd("true", timeout=1)
+        await session.run("true", timeout=1)
     with pytest.raises(SessionExecutionError, match="ended"):
         await session.start_job("true")
     with pytest.raises(SessionExecutionError, match="ended"):
@@ -216,12 +216,12 @@ async def test_same_name_is_never_touched(host: FakeTmuxHost, other_tag: str) ->
     with pytest.raises(TransportError):
         await session.capture_output()
     with pytest.raises(TransportError):
-        await session.interactive_shell()
+        await session.attach()
     await session.terminate()
 
     assert host.acted == []
     assert "work" in host.state["sessions"]
-    assert registry.get_session("mine") is None
+    assert registry.get_record("mine") is None
 
 
 async def test_release_only_the_record(host: FakeTmuxHost) -> None:
@@ -231,11 +231,11 @@ async def test_release_only_the_record(host: FakeTmuxHost) -> None:
     diavlos = Diavlos(host, SessionFactory(), registry)
 
     assert await diavlos.get_session("mine") is None
-    assert registry.get_session("mine") is not None
+    assert registry.get_record("mine") is not None
 
     await diavlos.reconcile()
 
-    assert registry.get_session("mine") is None
+    assert registry.get_record("mine") is None
     assert host.acted == []
     assert "work" in host.state["sessions"]
 
@@ -288,7 +288,7 @@ async def test_several_sessions_with_the_tag(host: FakeTmuxHost) -> None:
         await session.terminate()
 
     assert host.acted == []
-    assert registry.get_session("mine") is not None
+    assert registry.get_record("mine") is not None
 
 
 async def test_missing_record_needs_tag(host: FakeTmuxHost) -> None:
@@ -297,7 +297,7 @@ async def test_missing_record_needs_tag(host: FakeTmuxHost) -> None:
         host,
         handle_id="mine",
         host=None,
-        session_name="work",
+        name="work",
         workspace="/w",
         registry=SessionRegistry(),
     )
@@ -314,17 +314,17 @@ async def test_old_tmux_is_refused(make_host: Callable[[str], FakeTmuxHost], ver
     registry = SessionRegistry()
 
     with pytest.raises(SessionSetupError, match=r"tmux 2\.1 or later"):
-        await TmuxSession.create(host, registry, session_name="work", workspace="/")
+        await TmuxSession.create(host, registry, name="work", workspace="/")
 
     assert host.state["sessions"] == {}
-    assert registry.list_sessions(include_incomplete=True) == []
+    assert registry.list_handles(include_incomplete=True) == []
 
 
 @pytest.mark.parametrize("version", ["tmux 2.1", "tmux 3.3a", "tmux next-3.7", "tmux master"])
 async def test_new_tmux_is_accepted(make_host: Callable[[str], FakeTmuxHost], version: str) -> None:
     host = make_host(version)
 
-    session = await TmuxSession.create(host, SessionRegistry(), session_name="work", workspace="/")
+    session = await TmuxSession.create(host, SessionRegistry(), name="work", workspace="/")
 
     assert host.state["sessions"]["work"]["tag"] == session.handle_id
     assert await session.runtime_status() is RuntimeStatus.PRESENT

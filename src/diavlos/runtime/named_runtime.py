@@ -15,14 +15,14 @@ from .runtime import Runtime
 class NamedRuntime(Runtime):
     """Runtime that the caller names, such as a tmux or screen session."""
 
-    locator_key: ClassVar[str] = "session_name"
+    locator_key: ClassVar[str] = "name"
 
     def __init__(
         self,
         transport: Transport,
         registry: SessionRegistry,
         *,
-        session_name: str,
+        name: str,
         workspace: str,
         host: str | None = None,
         session_root_parent: str | None = None,
@@ -32,7 +32,7 @@ class NamedRuntime(Runtime):
         Args:
             transport: The transport reaching the destination host.
             registry: The registry holding the session record.
-            session_name: The name the runtime uses.
+            name: The name the runtime uses.
             workspace: The working directory the runtime starts in.
             host: The host string, such as `user@address`, or `None` for the local machine.
             session_root_parent: The directory that holds the session root, or `None` for
@@ -42,17 +42,17 @@ class NamedRuntime(Runtime):
             ValueError: If `session_root_parent` isn't a usable absolute path.
         """
         super().__init__(transport, registry, session_root_parent=session_root_parent)
-        self.session_name = session_name
+        self.name = name
         self.workspace = workspace
         self.host = host
 
     @classmethod
     @abstractmethod
-    def validate_session_name(cls, session_name: str) -> None:
+    def validate_session_name(cls, name: str) -> None:
         """Reject a name that the multiplexer wouldn't keep or resolve as it is.
 
         Args:
-            session_name: The name.
+            name: The name.
 
         Raises:
             SessionNameError: If the name isn't valid.
@@ -65,7 +65,7 @@ class NamedRuntime(Runtime):
         Returns:
             The session name.
         """
-        return self.session_name
+        return self.name
 
     def plan(self, handle_id: str) -> dict[str, Any]:
         """Return the provisional record for a new session.
@@ -79,11 +79,9 @@ class NamedRuntime(Runtime):
         return {
             "handle_id": handle_id,
             "host": self.host,
-            "session_name": self.session_name,
+            "name": self.name,
             "workspace": self.workspace,
-            "runtime": OwnedResource(self.session_name, ResourceState.PLANNED).to_dict(
-                self.locator_key
-            ),
+            "runtime": OwnedResource(self.name, ResourceState.PLANNED).to_dict(self.locator_key),
         }
 
     @classmethod

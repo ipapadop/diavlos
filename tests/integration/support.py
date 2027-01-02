@@ -84,26 +84,26 @@ async def check_interrupt(
     # With a directory of its own, the command runs in a subshell.
     for scope in ({}, {"cwd": "/tmp"}) if stops_lists else ({"cwd": "/tmp"},):
         with pytest.raises(SessionTimeoutError) as raised:
-            await session.exec_cmd(
+            await session.run(
                 f"echo out; echo err >&2; sleep 60; echo x > {after}", timeout=1, **scope
             )
         assert (raised.value.stdout, raised.value.stderr) == ("out\n", "err\n")
 
         await session.interrupt()
 
-        free = await session.exec_cmd(f"test ! -e {after} && echo free", timeout=10)
+        free = await session.run(f"test ! -e {after} && echo free", timeout=10)
         assert free.stdout == "free\n"
 
     nested = f"f() {{ sleep 60; echo x > {after}; }}\nwhile :; do f; echo x > {after}; done"
     for command in (nested, f"{nested}\necho x > {after}") if unwinds else ():
         with pytest.raises(SessionTimeoutError):
-            await session.exec_cmd(command, timeout=1)
+            await session.run(command, timeout=1)
         await session.interrupt()
         # Two lines, because the first must not be skipped along with the interrupted command.
-        free = await session.exec_cmd(f"test ! -e {after} &&\necho free\necho on", timeout=10)
+        free = await session.run(f"test ! -e {after} &&\necho free\necho on", timeout=10)
         assert free.stdout == "free\non\n"
 
-    waiting = asyncio.create_task(session.exec_cmd(f"touch {begun}; sleep 60"))
+    waiting = asyncio.create_task(session.run(f"touch {begun}; sleep 60"))
     begun_check = f"test -e {begun} && echo yes || :"
 
     async def has_begun() -> bool:
@@ -114,11 +114,11 @@ async def check_interrupt(
     await check_interrupted(waiting)
 
     await session.interrupt()  # An idle shell survives it.
-    await session.exec_cmd(f"touch {finish}", timeout=10)
+    await session.run(f"touch {finish}", timeout=10)
     assert (await job.wait(timeout=20)).stdout == "survived\n"
 
     with suppress(SessionTimeoutError):
-        await session.exec_cmd("trap '' INT; sleep 5", timeout=0.5)
+        await session.run("trap '' INT; sleep 5", timeout=0.5)
     with pytest.raises(SessionTimeoutError, match="still busy"):
         await session.interrupt(timeout=1)
 
@@ -141,17 +141,17 @@ async def make_directory(
 def tmux_names(request: pytest.FixtureRequest, transport: Transport) -> tuple[str, str]:
     """Return a new session name and workspace, which are removed after the test."""
     token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
+    name = f"diavlos-{token}"
     workspace = f"/tmp/diavlos-integration-{token}"
 
     async def cleanup() -> None:
         with suppress(Exception):
-            await transport.run(f"tmux kill-session -t ={session_name}")
+            await transport.run(f"tmux kill-session -t ={name}")
         with suppress(Exception):
             await transport.run(f"rm -rf -- {workspace}")
 
     add_finalizer(request, cleanup)
-    return session_name, workspace
+    return name, workspace
 
 
 def free_port() -> int:

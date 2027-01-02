@@ -13,7 +13,7 @@ from tests.unit.fakes import tmux_data
 
 def tmux_registry(handle_id: str = "h") -> SessionRegistry:
     registry = SessionRegistry()
-    registry.set_session(handle_id, tmux_data(handle_id, host="user@host"), SessionType.TMUX)
+    registry.set_record(handle_id, tmux_data(handle_id, host="user@host"), SessionType.TMUX)
     return registry
 
 

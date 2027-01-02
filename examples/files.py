@@ -62,25 +62,25 @@ async def copy_files(session: Session, caller: Path, workspace: str) -> None:
         workspace: The absolute path of the directory on the session host.
     """
     print("\n--- Step 2: Copying one file into the session ---")
-    await session.sync_local_to_remote(caller / "numbers.txt", f"{workspace}/numbers.txt")
+    await session.push(caller / "numbers.txt", f"{workspace}/numbers.txt")
 
     print("\n--- Step 3: Copying the files of a manifest ---")
-    await session.sync_from_manifest(caller / "manifest.json")
-    result = (await session.exec_cmd("ls -R", timeout=30)).check()
+    await session.push_manifest(caller / "manifest.json")
+    result = (await session.run("ls -R", timeout=30)).check()
     print(result.stdout.strip())
 
     print("\n--- Step 4: Reading the failures of a manifest ---")
     try:
-        await session.sync_from_manifest(caller / "broken.json")
+        await session.push_manifest(caller / "broken.json")
     except BatchSyncError as e:
         # The other files of the manifest were copied.
-        for failure in e.errors:
+        for failure in e.failures:
             print(f"Could not copy {Path(failure.mapping.src).name}")
 
     print("\n--- Step 5: Copying a result back ---")
-    (await session.exec_cmd("sh scripts/report.sh", timeout=30)).check()
+    (await session.run("sh scripts/report.sh", timeout=30)).check()
     report = caller / "report.txt"
-    await session.sync_remote_to_local(f"{workspace}/report.txt", report)
+    await session.pull(f"{workspace}/report.txt", report)
     print(f"Sorted numbers: {report.read_text(encoding='utf-8').split()}")
 
 
@@ -93,7 +93,7 @@ async def main() -> None:
         try:
             print("--- Step 1: Creating a local tmux session ---")
             session = await diavlos.create_session(
-                SessionType.TMUX, session_name="diavlos-files", workspace=workspace
+                SessionType.TMUX, name="diavlos-files", workspace=workspace
             )
             async with terminating(session):
                 await copy_files(session, Path(caller), workspace)

@@ -3,8 +3,8 @@
 
 This example uses a local tmux session and shows these calls:
 
-- `exec_cmd()` waits for a command and returns its exit code and output.
-- `run_cmd()` types a command into the shell of the session and doesn't wait for it.
+- `run()` waits for a command and returns its exit code and output.
+- `send_command()` types a command into the shell of the session and doesn't wait for it.
 - `capture_output()` returns the text that an attached terminal shows.
 
 `docs/sessions.md` describes how these calls differ on each session type.
@@ -35,8 +35,8 @@ async def run_commands(session: Session, workspace: str) -> None:
         workspace: The absolute path of a directory on the session host.
     """
     print("\n--- Step 2: Typing a command and reading the terminal ---")
-    # run_cmd() doesn't wait, so read the terminal until the result is there.
-    print(await session.run_cmd("echo $((6 * 7))"))
+    # send_command() doesn't wait, so read the terminal until the result is there.
+    print(await session.send_command("echo $((6 * 7))"))
     for _ in range(100):
         output = await session.capture_output()
         if "42" in output.splitlines():
@@ -46,18 +46,18 @@ async def run_commands(session: Session, workspace: str) -> None:
 
     print("\n--- Step 3: Reading the result of a command ---")
     # A non-zero exit code is a result, not an error.
-    result = await session.exec_cmd("echo to-stdout; echo to-stderr >&2; (exit 3)", timeout=30)
+    result = await session.run("echo to-stdout; echo to-stderr >&2; (exit 3)", timeout=30)
     print(f"Exit code {result.exit_code}, ok={result.ok}")
     print(f"stdout: {result.stdout.strip()}, stderr: {result.stderr.strip()}")
 
     print("\n--- Step 4: Raising an error for a failed command ---")
     try:
-        (await session.exec_cmd("ls no-such-file", timeout=30)).check()
+        (await session.run("ls no-such-file", timeout=30)).check()
     except SessionExecutionError as e:
         print(f"check() raised: {e}")
 
     print("\n--- Step 5: Setting a directory and variables for one command ---")
-    result = await session.exec_cmd(
+    result = await session.run(
         'echo "$GREETING from $PWD"', cwd="/", env={"GREETING": "hello"}, timeout=30
     )
     print(result.stdout.strip())
@@ -65,13 +65,13 @@ async def run_commands(session: Session, workspace: str) -> None:
     print("\n--- Step 6: Keeping state between commands ---")
     # A tmux or dtach session has one shell, so a variable stays set. In a Docker session, each
     # command gets a shell of its own.
-    await session.exec_cmd("color=blue", timeout=30)
-    result = await session.exec_cmd('echo "$color in $PWD"', timeout=30)
+    await session.run("color=blue", timeout=30)
+    result = await session.run('echo "$color in $PWD"', timeout=30)
     print(f"{result.stdout.strip()} (workspace: {workspace})")
 
     print("\n--- Step 7: Limiting the wait for a command ---")
     try:
-        await session.exec_cmd("sleep 3", timeout=1)
+        await session.run("sleep 3", timeout=1)
     except SessionTimeoutError:
         # Only the wait ended. The command still runs, and the next one waits for it. To get the
         # result of a long command later, start a job. See jobs.py.
@@ -86,7 +86,7 @@ async def main() -> None:
         try:
             print("--- Step 1: Creating a local tmux session ---")
             session = await diavlos.create_session(
-                SessionType.TMUX, session_name="diavlos-commands", workspace=workspace
+                SessionType.TMUX, name="diavlos-commands", workspace=workspace
             )
             async with terminating(session):
                 await run_commands(session, workspace)

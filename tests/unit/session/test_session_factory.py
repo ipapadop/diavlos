@@ -12,7 +12,7 @@ from diavlos.exceptions import TransportError
 from diavlos.registry import SessionRegistry
 from diavlos.registry.schema import registered_schemas, stages_mounts
 from diavlos.runtime import DockerRuntime, DtachRuntime, TmuxRuntime
-from diavlos.session import DockerSessionData, SessionFactory, register_session
+from diavlos.session import DockerSessionData, SessionFactory, register_session_type
 from diavlos.session_type import session_type_name
 from diavlos.transport import LocalTransport, Transport
 
@@ -39,16 +39,13 @@ class MockDockerSession(Session):
     async def create(cls, transport, registry, **kwargs: Any) -> Session:
         return cls(transport, handle_id="handle", host=None, registry=registry)
 
-    async def run_cmd(self, cmd) -> str:
-        return ""
-
-    async def exec_cmd(self, command, *, timeout=None) -> CommandResult:
+    async def run(self, command, *, timeout=None) -> CommandResult:
         return CommandResult(command, 0, "", "")
 
     async def capture_output(self, *, lines=200) -> str:
         return ""
 
-    async def interactive_shell(self) -> None:
+    async def attach(self) -> None:
         pass
 
     async def terminate(self) -> None:
@@ -74,7 +71,7 @@ async def test_factory_create_stores_user_data() -> None:
         SessionType.TMUX,
         transport,
         registry,
-        session_name="s",
+        name="s",
         workspace="/w",
         user_data={"owner": "me"},
     )
@@ -243,11 +240,11 @@ class CustomSession(MockDockerSession):
 
 
 async def test_register_session() -> None:
-    assert register_session("custom")(CustomSession) is CustomSession
+    assert register_session_type("custom")(CustomSession) is CustomSession
 
     registry = SessionRegistry()
-    registry.set_session("h", {"handle_id": "h", "host": None}, "custom")
-    assert registry.get_session("h")["type"] == "custom"
+    registry.set_record("h", {"handle_id": "h", "host": None}, "custom")
+    assert registry.get_record("h")["type"] == "custom"
     session = await SessionFactory().rebuild("custom", {}, LocalTransport(), registry)
     assert isinstance(session, CustomSession)
     assert not stages_mounts("custom")
@@ -256,7 +253,7 @@ async def test_register_session() -> None:
 @pytest.mark.parametrize("name", ["", "Custom", "my backend", "-x", "x" * 33, "a/b", 3])
 def test_register_rejects_bad_name(name: object) -> None:
     with pytest.raises(ValueError, match="session type"):
-        register_session(name)(CustomSession)
+        register_session_type(name)(CustomSession)
 
 
 def test_register_requires_a_runtime_class() -> None:
@@ -279,7 +276,7 @@ async def test_unregistered_type_is_refused() -> None:
     with pytest.raises(ValueError, match="No session class registered for type: custom"):
         await SessionFactory().rebuild("custom", {}, LocalTransport(), SessionRegistry())
     with pytest.raises(RegistryDataError, match="unknown type 'custom'"):
-        SessionRegistry().set_session("h", {"handle_id": "h", "host": None}, "custom")
+        SessionRegistry().set_record("h", {"handle_id": "h", "host": None}, "custom")
 
 
 def test_runtime_capabilities() -> None:
@@ -300,12 +297,12 @@ def test_enum_type_is_stored_by_value() -> None:
 
     assert session_type_name(Backend.CUSTOM) == "custom"
     assert type(session_type_name(Backend.CUSTOM)) is str
-    register_session(Backend.CUSTOM)(CustomSession)
+    register_session_type(Backend.CUSTOM)(CustomSession)
     registry = SessionRegistry()
 
-    registry.set_session("h", {"handle_id": "h", "host": None}, Backend.CUSTOM)
+    registry.set_record("h", {"handle_id": "h", "host": None}, Backend.CUSTOM)
 
-    assert type(registry.get_session("h")["type"]) is str
+    assert type(registry.get_record("h")["type"]) is str
     assert json.loads(json.dumps(registry.data))["sessions"]["h"]["type"] == "custom"
 
 

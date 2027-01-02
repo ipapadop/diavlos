@@ -10,9 +10,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- `session_name` and `types` for `Diavlos.create_auto_session()`. They set the name of the tmux or
+- `name` and `session_types` for `Diavlos.create_auto_session()`. They set the name of the tmux or
   screen session or of the container, and limit the types that Diavlos can pick. Custom backends
-  find the name in `AutomaticRequest.session_name`. See [Choose the name and the
+  find the name in `AutomaticRequest.name`. See [Choose the name and the
   types](docs/sessions.md#choose-the-name-and-the-types).
 - `SessionNameError`, a `SessionSetupError` for a session name that is taken or not valid.
 - `terminating()`, which ends a session at the end of an `async with` block, also after an error or a
@@ -20,11 +20,54 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
-- `interactive_shell()` of a screen session attaches also if another terminal is attached, as it does in
-  a tmux session. Before, it failed. See [Opening an interactive
-  shell](docs/sessions.md#opening-an-interactive-shell).
+- **Breaking:** Many names of the library are clearer, and match the command line. No old name still works:
+
+  | Before | Now |
+  |---|---|
+  | `Session.exec_cmd()` | `Session.run()` |
+  | `Session.run_cmd()` | `Session.send_command()`, not in a Docker session |
+  | `Session.interactive_shell()` | `Session.attach()` |
+  | `Session.sync_local_to_remote()`, `sync_remote_to_local()` | `Session.push()`, `pull()` |
+  | `Session.sync_from_manifest()` | `Session.push_manifest()` |
+  | `Session.get_context()` | `Session.manifest_variables()` |
+  | `Session.reconcile_mounts()`, `reconcile_forwards()`, `reconcile_reverse_forwards()` | `Session.restore_mounts()`, `restore_forwards()`, `restore_reverse_forwards()` |
+  | `Session.DEFAULT_SYNC_WORKERS`, `Diavlos.DEFAULT_RECONCILE_WORKERS` | `Session.DEFAULT_PUSH_CONCURRENCY`, `Diavlos.DEFAULT_RECONCILE_CONCURRENCY` |
+  | `Diavlos.cleanup_session()` | `Diavlos.release_incomplete_session()` |
+  | `Diavlos.list_sessions()` | `Diavlos.list_handles()` |
+  | `SessionRegistry.get_session()`, `set_session()`, `delete_session()`, `list_sessions()` | `SessionRegistry.get_record()`, `set_record()`, `delete_record()`, `list_handles()` |
+  | `register_session()` | `register_session_type()` |
+  | `SessionStatus.VANISHED`, `"vanished"` | `SessionStatus.ENDED`, `"ended"` |
+  | `BatchSyncError.errors` | `BatchSyncError.failures` |
+  | `NoUsableToolError.tools` | `NoUsableToolError.reasons` |
+  | `session_name` of tmux and screen sessions, as an argument and an attribute | `name` |
+  | `needs` of `create_auto_session()` and `AutomaticRequest` | `required_features` |
+  | `cleanup_incomplete` of `reconcile()` | `include_incomplete` |
+  | `max_workers` | `max_concurrency` |
+  | `context` of `resolve_manifest()` | `variables` |
+  | `session_type_val` of `SessionFactory` | `session_type` |
+  | `ForwardSpec(remote_port, local_port)` | `ForwardSpec(session_port, caller_port)` |
+  | `ReverseForwardSpec(local_port, remote_port, local_host)` | `ReverseForwardSpec(caller_port, session_port, target_host)` |
+  | `ResolvedForward.local_port` | `ResolvedForward.caller_port` |
+  | `ResolvedReverseForward.local_port`, `remote_port`, `remote_host` | `ResolvedReverseForward.caller_port`, `session_port`, `session_host` |
+
+- **Breaking:** Records have a new shape, with `schema_version` 2. Diavlos does not read a record of an
+  earlier version, and shows its session as `unusable`. End your sessions with the earlier version
+  before you upgrade.
+- **Breaking:** `diavlos-cli` prints the status `ended` in place of `vanished`. The option
+  `--max-workers` of `push-manifest` is now `--max-concurrency`, and `--mount-root` of `create docker`
+  is `--late-mount-root`.
+- `diavlos-cli forward` and `reverse-forward` exit with 2 if a port or an address is not valid, as for
+  other arguments. Before, they exited with 1.
+- `attach()` of a screen session attaches also if another terminal is attached, as it does in a tmux
+  session. Before, it failed. See [Opening an interactive shell](docs/sessions.md#opening-an-interactive-shell).
 - A screen session no longer inherits `COLORTERM`, so that programs do not send 24-bit colors, which
   GNU Screen 4 does not support. See [screen](docs/sessions.md#screen).
+
+### Removed
+
+- **Breaking:** `run_cmd()` of a Docker session. Use `run()`, which passes the command to a shell and
+  returns a `CommandResult`. Call `check()` on it to raise an error for a nonzero exit code. Join a list
+  of arguments with `shlex.join()`.
 
 ### Fixed
 
@@ -42,9 +85,9 @@ All notable changes to this project are documented in this file. The format is b
 - A tmux session could not start in a directory whose name is not valid UTF-8 if the `timeout` of the
   session host comes from uutils coreutils, as on Ubuntu 26.04. `create_auto_session()` refused such a
   directory too.
-- `interactive_shell()` of a dtach session showed an empty screen if a terminal of the same size had
-  been attached before. The program in the session now draws its screen on each attach. See
-  [dtach](docs/sessions.md#dtach).
+- `attach()` of a dtach session, `interactive_shell()` until now, showed an empty screen if a terminal
+  of the same size had been attached before. The program in the session now draws its screen on each
+  attach. See [dtach](docs/sessions.md#dtach).
 - A tmux session whose name is not valid UTF-8 kept running without a tag after its creation failed,
   because tmux changes such a name. Diavlos now refuses the name with `SessionNameError`.
 

@@ -68,7 +68,7 @@ class RecordingProvider(MountProvider):
 
 def _registry(mounts: list[dict[str, object]]) -> SessionRegistry:
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         "handle",
         tmux_data(
             "handle",
@@ -160,7 +160,7 @@ def test_resolved_mounts_round_trip() -> None:
 
 def _docker_registry(mounts: list[dict[str, object]]) -> SessionRegistry:
     registry = SessionRegistry()
-    registry.set_session(
+    registry.set_record(
         "handle",
         {
             "handle_id": "handle",
