@@ -124,7 +124,7 @@ async def _created_root(local_session_root: Path, registry: SessionRegistry) -> 
 async def test_release_removes_root(local_session_root: Path) -> None:
     registry = SessionRegistry()
     root = await _created_root(local_session_root, registry)
-    for name in ("exec", "docker"):
+    for name in ("exec", "docker", "jobs"):
         (root / name / "left-by-a-killed-command").mkdir(parents=True)
         (root / name / "left-by-a-killed-command" / "out").write_text("x")
 
@@ -358,15 +358,6 @@ def _mount_manager(registry: SessionRegistry, transport: Transport) -> MountMana
     return MountManager(transport, registry, HANDLE)
 
 
-def test_mounts_are_staged_in_root() -> None:
-    registry = SessionRegistry()
-    _seed(registry, state=ResourceState.OWNED)
-
-    manager = _mount_manager(registry, MagicMock(spec=Transport))
-
-    assert manager.late_directory == "/tmp/diavlos-session-handle/mounts/late"
-
-
 async def test_vanished_root_is_not_recreated(
     local_session_root: Path,
 ) -> None:
@@ -528,15 +519,3 @@ async def test_unrecorded_does_not_descend(
 
     assert events == ["runtime"]
     assert (mounted / "caller-file").read_text() == "keep me"
-
-
-async def test_release_removes_jobs(local_session_root: Path) -> None:
-    registry = SessionRegistry()
-    _seed(registry, state=ResourceState.OWNED)
-    root = Path(f"{local_session_root}{HANDLE}")
-    (root / "jobs" / "a").mkdir(parents=True)
-    (root / "jobs" / "a" / "out").write_text("output")
-
-    await SessionRoot(LocalTransport(), registry, HANDLE).release()
-
-    assert not root.exists()

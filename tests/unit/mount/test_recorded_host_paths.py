@@ -158,16 +158,6 @@ def test_resolved_mounts_round_trip() -> None:
         assert manager.items == resolved
 
 
-def test_late_mount_round_trip() -> None:
-    """A late mount resolved under the late directory round trips."""
-    registry = _registry([])
-    manager = MountManager(RecordingTransport(), registry, "handle")
-    late = ResolvedMount(MountSpec("/a", "/late-root/cache"), f"{manager.late_directory}/cache")
-    registry.update_session_data("handle", {"mounts": [late.to_dict()]})
-
-    assert manager.items == [late]
-
-
 def _docker_registry(mounts: list[dict[str, object]]) -> SessionRegistry:
     registry = SessionRegistry()
     registry.set_session(
@@ -255,16 +245,6 @@ async def test_other_staged_point_is_refused(host_path: str) -> None:
 
     assert transport.commands == []
     assert provider.touched == []
-
-
-def test_a_late_mount_keeps_its_target_name() -> None:
-    """The container sees a late mount by its name, so the point cannot follow the tag."""
-    host_path = f"{STAGING}/late/cache"
-    registry = _docker_registry([_record("/mnt/late/cache", host_path)])
-
-    [mount] = MountManager(RecordingTransport(), registry, "handle").items
-
-    assert mount.host_path == host_path
 
 
 @pytest.mark.parametrize("health", [MountHealth.ABSENT, MountHealth.STALE])

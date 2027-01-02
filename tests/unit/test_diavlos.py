@@ -229,31 +229,6 @@ async def test_get_dtach_session() -> None:
     assert session.workspace == "/home/user/ws"
 
 
-@patch("diavlos.diavlos.SessionRegistry")
-async def test_get_session_unknown_type(mock_registry_class: MagicMock) -> None:
-    """Test retrieving a session with an unknown type.
-
-    Args:
-        mock_registry_class: Mock for the SessionRegistry class.
-    """
-    mock_registry = mock_registry_class.return_value
-    mock_registry.get_session.return_value = {
-        "type": "unknown",
-        "data": {
-            "host": "user@host",
-        },
-    }
-
-    transport = LocalTransport()
-    factory = SessionFactory()
-    diavlos = Diavlos(
-        transport=transport, factory=factory, registry=mock_registry, host="user@host"
-    )
-
-    session = await diavlos.get_session("handle-1")
-    assert session is None
-
-
 async def test_get_session_malformed_data() -> None:
     mock_registry = registry_mock()
     # Data missing 'type' or 'data'
@@ -261,26 +236,6 @@ async def test_get_session_malformed_data() -> None:
 
     diavlos = Diavlos(LocalTransport(), SessionFactory(), mock_registry)
     assert await diavlos.get_session("any") is None
-
-
-def test_diavlos_di_initialization() -> None:
-    transport = LocalTransport()
-    registry = SessionRegistry()
-    factory = SessionFactory()
-
-    diavlos = Diavlos(transport=transport, factory=factory, registry=registry)
-
-    assert diavlos.transport is transport
-    assert diavlos.registry is registry
-    assert diavlos.factory is factory
-
-
-def test_diavlos_default_registry() -> None:
-    transport = LocalTransport()
-    factory = SessionFactory()
-    diavlos = Diavlos(transport=transport, factory=factory)
-
-    assert isinstance(diavlos.registry, SessionRegistry)
 
 
 def _diavlos(

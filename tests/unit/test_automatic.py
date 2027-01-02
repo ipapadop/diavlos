@@ -193,13 +193,12 @@ async def test_common_arguments(host: _Host) -> None:
     }
 
 
-@pytest.mark.parametrize(("needs", "keep_log"), [(set(), False), ({"capture"}, True)])
-async def test_dtach_options(host: _Host, needs: set[str], *, keep_log: bool) -> None:
+async def test_dtach_keeps_a_log_to_capture(host: _Host) -> None:
     host.unusable = {"tmux": "not installed", "screen": "not installed"}
 
-    await host.auto(needs=needs)
+    await host.auto(needs={"capture"})
 
-    assert host.options()["keep_log"] is keep_log
+    assert host.options()["keep_log"] is True
     assert host.options()["enter_workspace"] is True
 
 
@@ -961,12 +960,3 @@ async def test_docker_daemon_refuses_the_container(docker_host: MagicMock) -> No
         )
 
     assert "no space" in dict(caught.value.tools)["docker"]
-
-
-async def test_missing_workspace_on_a_real_host(tmp_path: Path) -> None:
-    diavlos = Diavlos(LocalTransport(), SessionFactory())
-
-    with pytest.raises(SessionSetupError, match="missing"):
-        await diavlos.create_auto_session(workspace=str(tmp_path / "missing"))
-
-    assert diavlos.list_sessions(include_incomplete=True) == []

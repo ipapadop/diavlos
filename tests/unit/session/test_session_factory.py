@@ -55,14 +55,6 @@ class MockDockerSession(Session):
         pass
 
 
-def test_factory_registration() -> None:
-    factory = SessionFactory()
-    # Manually register for testing
-    SessionFactory.register(SessionType.DOCKER, MockDockerSession)
-    assert SessionType.DOCKER in factory._session_classes
-    assert factory._session_classes[SessionType.DOCKER] == MockDockerSession
-
-
 async def test_factory_rebuild() -> None:
     factory = SessionFactory()
     # Manually register for testing
@@ -155,25 +147,6 @@ def test_register_accepts_typing_optional() -> None:
     SessionRegistry.validate_session("h", SessionType.DOCKER, {"handle_id": "h", "host": None})
 
 
-async def test_unregistered_create_terminates() -> None:
-    """Factory create terminates session that did not register."""
-    session = MagicMock(handle_id="unregistered")
-
-    class UnregisteredSession(MockDockerSession):
-        @classmethod
-        async def create(cls, transport, registry, **kwargs: Any) -> Session:
-            return session
-
-    SessionFactory.register(SessionType.DOCKER, UnregisteredSession)
-
-    with pytest.raises(KeyError):
-        await SessionFactory().create(
-            SessionType.DOCKER, MagicMock(spec=Transport), SessionRegistry()
-        )
-
-    session.terminate.assert_called_once_with()
-
-
 async def test_failed_termination_log(caplog) -> None:
     """The caller sees why creation failed; only the log says that the session is left."""
     session = MagicMock(handle_id="unregistered")
@@ -191,6 +164,7 @@ async def test_failed_termination_log(caplog) -> None:
             SessionType.DOCKER, MagicMock(spec=Transport), SessionRegistry()
         )
 
+    session.terminate.assert_called_once_with()
     assert caplog.record_tuples == [
         (
             "diavlos.session.session_factory",

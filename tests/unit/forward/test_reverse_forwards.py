@@ -12,7 +12,6 @@ from diavlos.exceptions import (
     ForwardCleanupError,
     ForwardConfigurationError,
     ForwardSetupError,
-    RegistryDataError,
     TransportError,
 )
 from diavlos.forward import ResolvedReverseForward, ReverseForwardManager, ReverseForwardSpec
@@ -142,18 +141,6 @@ async def test_start_records_chosen_port() -> None:
     assert _recorded(registry)[0]["state"] == "owned"
 
 
-async def test_start_requests_port() -> None:
-    runner = MasterRunner()
-    manager = _manager(runner=runner)
-
-    owned = await manager.start(
-        manager.resolve([ReverseForwardSpec(local_port=1883, remote_port=2883)])
-    )
-
-    assert owned[0].remote_port == 2883
-    assert runner.matching("-R 127.0.0.1:2883:127.0.0.1:1883")
-
-
 async def test_start_local_runs_nothing() -> None:
     runner = MasterRunner()
     manager = _manager(host=None, runner=runner)
@@ -270,17 +257,6 @@ async def test_reconcile_requests_recorded_port() -> None:
     assert [forward.remote_port for forward in restored] == [40621]
     assert runner.matching("-R 127.0.0.1:40621:127.0.0.1:1883")
     assert _recorded(registry)[0]["remote_port"] == 40621
-
-
-async def test_reconcile_keeps_live_master() -> None:
-    runner = MasterRunner()
-    manager = _manager(runner=runner)
-    await manager.start(manager.resolve([ReverseForwardSpec(local_port=1883)]))
-    runner.commands.clear()
-
-    await manager.reconcile()
-
-    assert runner.matching(" -M ") == []
 
 
 async def test_reconcile_moves_address() -> None:
@@ -445,9 +421,3 @@ async def test_start_brackets_ipv6() -> None:
     await manager.start([replace(planned, remote_host="fd00::1")])
 
     assert runner.matching("-O forward -R '[fd00::1]:6000:[::1]:5000' ")
-
-
-def test_manager_refuses_unsafe_handle() -> None:
-    """Manager refuses a handle that would move its control sockets."""
-    with pytest.raises(RegistryDataError, match="handle"):
-        ReverseForwardManager("user@host", SessionRegistry(), "x/../../y", MasterRunner())

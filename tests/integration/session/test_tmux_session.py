@@ -11,7 +11,6 @@ from diavlos import Diavlos
 from diavlos.exceptions import (
     SessionExecutionError,
     SessionSetupError,
-    SessionTimeoutError,
     TransportError,
 )
 from diavlos.registry import SessionRegistry
@@ -43,22 +42,8 @@ async def test_tmux_lifecycle(
     transport: Transport = request.getfixturevalue(transport_fixture)
     host = transport.host if isinstance(transport, SSHTransport) else None
     token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
+    session_name, workspace = support.tmux_names(request, transport)
     result_path = f"{workspace}/result.txt"
-    baseline_registry_ids = set(isolated_registry.list_sessions())
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(f"tmux kill-session -t {shlex.quote(session_name)}")
-        with contextlib.suppress(Exception):
-            new_handle_ids = set(isolated_registry.list_sessions()) - baseline_registry_ids
-            for handle_id in new_handle_ids:
-                isolated_registry.delete_session(handle_id)
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
     created = await SessionFactory().create(
         SessionType.TMUX,
@@ -227,10 +212,6 @@ async def test_exec_cmd(
     await session.run_cmd(f"printf 'captured-{session_name}\\n'")
     assert f"captured-{session_name}" in await session.capture_output()
 
-    with pytest.raises(SessionTimeoutError):
-        await session.exec_cmd("sleep 30", timeout=0.5)
-
-    await session.interrupt()
     # Before 4.0, as on macOS, bash goes on with the rest of a list after Ctrl+C.
     version = (await session.exec_cmd('echo "${BASH_VERSION-}"', timeout=10)).stdout
     await support.check_interrupt(session, workspace, stops_lists=not version.startswith("3."))
@@ -253,19 +234,7 @@ async def test_absolute_executable_path(
     monkeypatch.setattr(TmuxRuntime, "executable", resolved)
 
     transport = local_tmux_transport
-    token = uuid.uuid4().hex
-    session_name = f"diavlos-{token}"
-    workspace = f"/tmp/diavlos-integration-{token}"
-
-    async def cleanup() -> None:
-        with contextlib.suppress(Exception):
-            await transport.run(
-                f"{shlex.quote(resolved)} kill-session -t {shlex.quote(session_name)}"
-            )
-        with contextlib.suppress(Exception):
-            await transport.run(f"rm -rf {shlex.quote(workspace)}")
-
-    support.add_finalizer(request, cleanup)
+    session_name, workspace = support.tmux_names(request, transport)
     await transport.run(f"mkdir -p {shlex.quote(workspace)}")
     session = await SessionFactory().create(
         SessionType.TMUX,

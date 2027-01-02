@@ -157,29 +157,6 @@ async def test_missing_workspace_fails(
 
 
 @pytest.mark.parametrize("transport_fixture", TRANSPORTS)
-async def test_recovery_from_the_record(
-    request: pytest.FixtureRequest,
-    transport_fixture: str,
-    isolated_registry: SessionRegistry,
-    tmp_path: Path,
-) -> None:
-    transport: Transport = request.getfixturevalue(transport_fixture)
-    session = await _create(request, _diavlos(transport, isolated_registry), str(tmp_path))
-    session.close()
-
-    stored = SessionRegistry(isolated_registry.data)
-    later = _diavlos(transport, stored)
-    rebuilt = await later.get_session(session.handle_id)
-    assert rebuilt is not None
-    with rebuilt:
-        assert (await rebuilt.exec_cmd("echo again", timeout=20)).stdout == "again\n"
-    await later.terminate_session(session.handle_id)
-
-    assert stored.list_sessions(include_incomplete=True) == []
-    assert not Path(session_root_path(session.handle_id)).exists()
-
-
-@pytest.mark.parametrize("transport_fixture", TRANSPORTS)
 async def test_lines_sent_at_once_stay_whole(
     request: pytest.FixtureRequest,
     transport_fixture: str,

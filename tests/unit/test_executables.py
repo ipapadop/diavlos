@@ -260,24 +260,6 @@ async def test_sshfs_capability_check(
     assert "command -v /opt/bin/fusermount3" in rendered
 
 
-async def test_sshfs_unmount_prefers_first(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        SSHFSProvider, "unmount_executables", ("/opt/bin/fusermount3", "/opt/bin/fusermount")
-    )
-    transport = MagicMock(spec=Transport)
-    transport.run.return_value = ""
-    provider = SSHFSProvider(transport, SSHFSConfig("caller"))
-
-    await provider.unmount("/dst", "diavlos-" + "0" * 32)
-
-    rendered = _rendered(transport)
-    assert "command -v /opt/bin/fusermount3" in rendered
-    assert "/opt/bin/fusermount3 -u -- /dst" in rendered
-    assert "/opt/bin/fusermount -u -- /dst" in rendered
-
-
 async def test_sshfs_unmount_single_program(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -308,6 +290,7 @@ async def test_sshfs_unmount_falls_through(
     programs = ("first", "second", "third")
     looked_for = [rendered.index(f"command -v {name}") for name in programs]
     assert looked_for == sorted(looked_for)
+    assert all(f"{name} -u -- /dst" in rendered for name in programs)
     assert "then third -u -- /dst; else /sbin/umount -- /dst; fi" in rendered
 
 

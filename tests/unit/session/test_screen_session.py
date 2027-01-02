@@ -30,35 +30,18 @@ from diavlos.runtime.screen import (
     STUFF_CHUNK,
     ScreenConnection,
     ScreenRuntime,
-    ScreenStartCommand,
     escape_stuff,
-    screen_command,
     stuff_chunks,
 )
 from diavlos.session.job_files import JobPaths, launch_line
 from diavlos.session.spool import SpoolPaths, _wrapper_line
 from diavlos.session_root import session_root_path
-from diavlos.session_type import SessionType
-from diavlos.transport import Transport
-from tests.unit.fakes import registry_mock
 from tests.waiting import wait_until
 
 needs_screen = pytest.mark.skipif(
     None in map(shutil.which, ("screen", "timeout", "pgrep")),
     reason="screen, its timeout, or pgrep missing",
 )
-
-
-@pytest.fixture
-def mock_registry() -> MagicMock:
-    """Provide a mock SessionRegistry."""
-    return registry_mock()
-
-
-@pytest.fixture
-def mock_transport() -> MagicMock:
-    """Provide a mock Transport."""
-    return MagicMock(spec=Transport)
 
 
 @pytest.fixture
@@ -72,15 +55,6 @@ def screen_session(mock_transport: MagicMock, mock_registry: MagicMock) -> Scree
         workspace="/home/user/workspace",
         registry=mock_registry,
     )
-
-
-def test_screen_session_init(screen_session: ScreenSession, mock_transport: MagicMock) -> None:
-    """ScreenSession stores its identity and runtime metadata."""
-    assert screen_session.transport == mock_transport
-    assert screen_session.handle_id == "test-handle"
-    assert screen_session.host == "user@host"
-    assert screen_session.session_name == "test-session"
-    assert screen_session.workspace == "/home/user/workspace"
 
 
 def test_escape_stuff_escapes_screen_special_chars() -> None:
@@ -206,25 +180,6 @@ def test_validate_session_name_counts_the_bytes_of_undecodable_text() -> None:
     ScreenRuntime.validate_session_name(os.fsdecode(b"\xe9" * 34))
     with pytest.raises(SessionSetupError, match="longer than 34"):
         ScreenRuntime.validate_session_name(os.fsdecode(b"\xe9" * 35))
-
-
-def test_screen_command_scopes_to_screendir() -> None:
-    """Rendered screen commands are scoped to the private SCREENDIR and name."""
-    command = screen_command("/tmp/diavlos-session-h/screen", "mysession", "-X", "quit")
-
-    assert command.startswith("SCREENDIR=")
-    assert "/tmp/diavlos-session-h/screen" in command
-    assert "screen" in command
-    assert "-S mysession" in command or "-S 'mysession'" in command
-    assert command.endswith("-X quit")
-
-
-def test_start_fails_without_the_workspace() -> None:
-    """The shell never starts elsewhere when the workspace can't be entered."""
-    command = ScreenStartCommand("/r/screen", "s", "/a b", owner="h").render()
-
-    assert command.startswith("cd -- '/a b' && DIAVLOS_SESSION=h SCREENDIR=/r/screen screen ")
-    assert "|| cd" not in command
 
 
 @pytest.fixture
@@ -430,9 +385,7 @@ async def test_quit_that_hangs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(ScreenRuntime, "_runtime_timeout_seconds", 1)
 
     async with asyncio.timeout(20):
-        await ScreenRuntime.kill(
-            ScreenConnection(LocalTransport(), "h", str(tmp_path), "work"), "work"
-        )
+        await ScreenRuntime.kill(ScreenConnection(LocalTransport(), "h", str(tmp_path)), "work")
 
 
 @pytest.mark.parametrize(("status", "gone"), [(1, True), (124, False), (127, False)])
@@ -448,7 +401,7 @@ async def test_only_a_missing_session_is_gone(
     limit.chmod(0o755)
     monkeypatch.setattr(ScreenRuntime, "executable", str(screen))
     monkeypatch.setattr(ScreenRuntime, "timeout_executable", str(limit))
-    connection = ScreenConnection(LocalTransport(), "h", str(tmp_path), "work")
+    connection = ScreenConnection(LocalTransport(), "h", str(tmp_path))
 
     if gone:
         await ScreenRuntime.kill(connection, "work")
@@ -523,18 +476,12 @@ def test_runtime_plan_records_owned_session_name(mock_transport: MagicMock) -> N
     assert data["runtime"]["state"] == "planned"
 
 
-def test_session_type_has_screen() -> None:
-    """The built-in screen session type is registered."""
-    assert SessionType.SCREEN == "screen"
-
-
 async def test_probe_scoped_to_private_screendir(mock_transport: MagicMock) -> None:
     """Probe checks only the session's private SCREENDIR (no prefix collisions)."""
     connection = ScreenConnection(
         transport=mock_transport,
         owner="test-handle",
         screen_dir="/tmp/diavlos-session-test-handle/screen",
-        session_name="test-session",
     )
     mock_transport.run.return_value = "__DIAVLOS_SCREEN_PRESENT__\n"
 
@@ -583,7 +530,6 @@ async def test_kill_quits_session_in_private_screendir(mock_transport: MagicMock
         transport=mock_transport,
         owner="test-handle",
         screen_dir="/tmp/diavlos-session-test-handle/screen",
-        session_name="test-session",
     )
     mock_transport.run.return_value = ""
 

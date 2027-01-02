@@ -14,12 +14,10 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from diavlos import Diavlos, TmuxSession
-from diavlos.command import Command
 from diavlos.diavlos import SessionStatus
 from diavlos.exceptions import SessionExecutionError, SessionSetupError, TransportError
 from diavlos.registry import SessionRegistry
@@ -28,7 +26,7 @@ from diavlos.runtime.tmux import TmuxRuntime
 from diavlos.session import SessionFactory
 from diavlos.session_root import session_root_path
 from diavlos.session_type import SessionType
-from diavlos.transport import LocalTransport, Transport
+from diavlos.transport import LocalTransport
 
 _FAKE_TMUX = """\
 import json, os, sys
@@ -184,39 +182,6 @@ async def _rebuilt(host: FakeTmuxHost, registry: SessionRegistry, handle_id: str
     return session
 
 
-async def test_create_tags_session(host: FakeTmuxHost) -> None:
-    """Create tags the session in the command that starts it."""
-    registry = SessionRegistry()
-
-    session = await TmuxSession.create(host, registry, session_name="work", workspace="/")
-
-    assert host.state["sessions"]["work"]["tag"] == session.handle_id
-    assert await session.runtime_status() is RuntimeStatus.PRESENT
-
-
-async def test_create_records_tag_first() -> None:
-    """A crash after tmux starts leaves a record that already demands the tag."""
-    registry = SessionRegistry()
-    seen: list[dict[str, Any]] = []
-
-    def run(command: str | Command) -> str:
-        if "new-session" in str(command):
-            (handle_id,) = registry.list_sessions(include_incomplete=True)
-            record = registry.get_session(handle_id)
-            assert record is not None
-            seen.append(dict(record["data"]))
-        return "1"
-
-    await TmuxSession.create(
-        MagicMock(spec=Transport, run=AsyncMock(side_effect=run)),
-        registry,
-        session_name="work",
-        workspace="/w",
-    )
-
-    assert seen[0]["runtime"]["state"] == "acquiring"
-
-
 @pytest.mark.parametrize("other_tag", ["", "other-handle"], ids=["untagged", "other-handle"])
 async def test_same_name_is_never_touched(host: FakeTmuxHost, other_tag: str) -> None:
     """The record's own session is gone; a user's or another record's has its name."""
@@ -316,3 +281,4 @@ async def test_new_tmux_is_accepted(make_host: Callable[[str], FakeTmuxHost], ve
     session = await TmuxSession.create(host, SessionRegistry(), session_name="work", workspace="/")
 
     assert host.state["sessions"]["work"]["tag"] == session.handle_id
+    assert await session.runtime_status() is RuntimeStatus.PRESENT

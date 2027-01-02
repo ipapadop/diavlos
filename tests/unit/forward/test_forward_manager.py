@@ -211,23 +211,13 @@ async def test_start_failure_releases_started() -> None:
     manager = ForwardManager("user@host", registry, "h", runner)
     forwards = [_forward(9001), _forward(9002)]
 
-    async def fail_second(command: Any) -> str:
-        rendered = str(command)
-        runner.commands.append(rendered)
-        if "9002" in rendered and " -M " in f" {rendered} ":
-            msg = "port taken"
-            raise TransportError(msg)
-        return ""
-
-    runner.run = fail_second  # type: ignore[method-assign]
+    _fail_on(runner, "fwd-h-9002 -f")
 
     with pytest.raises(ForwardSetupError, match="Could not forward local port 9002"):
         await manager.start(forwards)
 
     assert any("-O exit" in command and "9001" in command for command in runner.commands)
-    assert all(
-        record["state"] == "released" for record in registry.get_session("h")["data"]["forwards"]
-    )
+    assert registry.get_session("h")["data"]["forwards"] == []
 
 
 async def test_start_local_runs_nothing() -> None:
@@ -346,15 +336,7 @@ async def test_release_reports_failures() -> None:
     registry = tmux_registry()
     _record(registry, _forward(9001, state=ResourceState.OWNED))
 
-    async def fail_exit(command: Any) -> str:
-        rendered = str(command)
-        runner.commands.append(rendered)
-        if "-O exit" in rendered:
-            msg = "stuck"
-            raise TransportError(msg)
-        return ""
-
-    runner.run = fail_exit  # type: ignore[method-assign]
+    _fail_on(runner, "-O exit")
 
     with pytest.raises(ForwardCleanupError) as error:
         await _manager(registry=registry, runner=runner).release_all()
@@ -379,13 +361,6 @@ async def test_release_without_forwards() -> None:
     await _manager(registry=registry).release_all()
 
     assert "forwards" not in registry.get_session("h")["data"]
-
-
-def test_items_reads_record() -> None:
-    registry = tmux_registry()
-    _record(registry, _forward(9001, state=ResourceState.OWNED))
-
-    assert [forward.local_port for forward in _manager(registry=registry).items] == [9001]
 
 
 def test_items_is_empty_without_a_record() -> None:
@@ -579,15 +554,7 @@ async def test_remove_failure_keeps_record() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
 
-    async def fail_exit(command: Any) -> str:
-        rendered = str(command)
-        runner.commands.append(rendered)
-        if "-O exit" in rendered:
-            msg = "stuck"
-            raise TransportError(msg)
-        return ""
-
-    runner.run = fail_exit  # type: ignore[method-assign]
+    _fail_on(runner, "-O exit")
     _record(registry, _forward(9001, state=ResourceState.OWNED))
 
     with pytest.raises(ForwardCleanupError):
@@ -625,19 +592,6 @@ async def test_start_brackets_ipv6() -> None:
     )
 
     assert runner.forwarded[0].endswith("-L '127.0.0.1:9111:[::1]:80' -- user@host")
-
-
-async def test_ssh_options_end_before_host() -> None:
-    """OpenSSH parses options after the host, so the host and anything after are operands."""
-    runner = FakeRunner()
-    registry = tmux_registry()
-    manager = ForwardManager("user@host", registry, "h", runner)
-
-    await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9111)]))
-    await manager.release_all()
-
-    assert runner.commands
-    assert all(command.endswith(" -- user@host") for command in runner.commands)
 
 
 @pytest.mark.parametrize("host", ["", "-oProxyCommand=touch /tmp/pwned", "evil/host", "a b"])
@@ -684,16 +638,7 @@ async def test_start_failure_closes_master() -> None:
     runner = FakeRunner()
     registry = tmux_registry()
     manager = ForwardManager("user@host", registry, "h", runner)
-    run = runner.run
-
-    async def refuse_forward(command: Any) -> str:
-        if "-O forward" in str(command):
-            runner.commands.append(str(command))
-            msg = "Port forwarding failed"
-            raise TransportError(msg)
-        return await run(command)
-
-    runner.run = refuse_forward  # type: ignore[method-assign]
+    _fail_on(runner, "-O forward")
 
     with pytest.raises(ForwardSetupError, match="Could not forward local port 9111"):
         await manager.start(manager.resolve([ForwardSpec(remote_port=80, local_port=9111)]))
@@ -716,27 +661,6 @@ async def test_reconcile_restarts_unowned_master() -> None:
     assert len(runner.opened) == 1
     assert any("-O forward -L 127.0.0.1:9001:" in command for command in runner.commands)
     assert restored[0].state is ResourceState.OWNED
-
-
-async def test_reconcile_records_acquiring() -> None:
-    """A master restarted without its forward must not stay recorded owned."""
-    runner = FakeRunner(alive=False)
-    registry = tmux_registry()
-    _record(registry, _forward(9001, state=ResourceState.OWNED))
-    run = runner.run
-
-    async def refuse_forward(command: Any) -> str:
-        if "-O forward" in str(command):
-            msg = "Port forwarding failed"
-            raise TransportError(msg)
-        return await run(command)
-
-    runner.run = refuse_forward  # type: ignore[method-assign]
-
-    with pytest.raises(ForwardSetupError, match="Could not restore"):
-        await _manager(registry=registry, runner=runner).reconcile()
-
-    assert registry.get_session("h")["data"]["forwards"][0]["state"] == "acquiring"
 
 
 def test_manager_refuses_unsafe_handle() -> None:

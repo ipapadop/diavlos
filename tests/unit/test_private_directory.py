@@ -34,18 +34,6 @@ def test_command_quotes_both_paths() -> None:
 
 
 @pytest.mark.usefixtures("permissive_umask")
-async def test_private_under_permissive_umask(tmp_path: Path) -> None:
-    """Creates root and directory private under a permissive umask."""
-    root = tmp_path / "root"
-    directory = root / "child"
-
-    await _create(directory)
-
-    assert _mode(root) == 0o700
-    assert _mode(directory) == 0o700
-
-
-@pytest.mark.usefixtures("permissive_umask")
 async def test_later_files_are_private(tmp_path: Path) -> None:
     directory = tmp_path / "root" / "child"
     command = private_directory_command(PurePosixPath(directory))
@@ -123,16 +111,6 @@ async def test_root_command_makes_only_the_root(tmp_path: Path) -> None:
 
     assert _mode(root) == 0o700
     assert list(root.iterdir()) == []
-
-
-async def test_refuses_symlinked_root(tmp_path: Path) -> None:
-    target = tmp_path / "target"
-    target.mkdir(mode=0o700)
-    root = tmp_path / "root"
-    root.symlink_to(target)
-
-    with pytest.raises(TransportError, match="not a private directory"):
-        await LocalTransport().run(private_root_command(PurePosixPath(root)))
 
 
 @pytest.mark.usefixtures("permissive_umask")

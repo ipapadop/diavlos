@@ -352,7 +352,7 @@ async def test_prepare_keeps_caller_directory(tmp_path: Path) -> None:
     assert transport.created == []
 
 
-@pytest.mark.parametrize("unsafe_state", ["nonempty", "symlink"])
+@pytest.mark.parametrize("unsafe_state", ["nonempty", "symlink", "not_directory"])
 async def test_prepare_inspects_before_mutation(
     tmp_path: Path,
     unsafe_state: str,
@@ -372,18 +372,6 @@ async def test_prepare_inspects_before_mutation(
         ResourceState.PLANNED,
         ResourceState.PLANNED,
     ]
-
-
-@pytest.mark.parametrize("directory_state", ["symlink", "not_directory", "nonempty"])
-async def test_prepare_rejects_unsafe_target_state(tmp_path: Path, directory_state: str) -> None:
-    """Preparation must not mount over a symlink, file, or non-empty directory."""
-    provider = RecordingProvider()
-    manager, _, _ = make_manager(tmp_path, provider, [directory_state])
-
-    with pytest.raises(MountSetupError):
-        await manager.prepare([MountSpec("/source", "/target")], staged=False)
-
-    assert provider.mounted == []
 
 
 @pytest.mark.parametrize("health", [MountHealth.HEALTHY, MountHealth.STALE, MountHealth.FOREIGN])
@@ -1232,14 +1220,6 @@ async def test_items_sees_other_manager(tmp_path: Path) -> None:
     await manager.add([MountSpec("/source", "/target")], SSHFS_CONFIG)
 
     assert [mount.spec.target_path for mount in other.items] == ["/target"]
-
-
-async def test_add_records_the_first_configuration(tmp_path: Path) -> None:
-    manager, _, registry = make_manager(tmp_path, RecordingProvider(), ["absent"])
-
-    await manager.add([MountSpec("/source", "/target")], SSHFS_CONFIG)
-
-    assert registry.get_session("handle")["data"]["mount_config"] == SSHFS_CONFIG.to_dict()
 
 
 async def test_add_requires_configuration(tmp_path: Path) -> None:

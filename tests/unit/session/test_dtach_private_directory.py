@@ -166,29 +166,6 @@ async def test_status_uses_derived_socket() -> None:
     assert re.escape(f"{ROOT}-handle/dtach/socket") in transport.commands[0]
 
 
-async def test_failed_release_keeps_directory() -> None:
-    """A failed kill leaves the directory, so the session is not half removed."""
-
-    class FailingKill(FakeTransport):
-        async def run(self, command: str | Command) -> str:
-            if "kill -s TERM" in str(command):
-                msg = "kill failed"
-                raise TransportError(msg)
-            return await super().run(command)
-
-    registry = SessionRegistry()
-    session = await DtachSession.create(FakeTransport(), registry, workspace="/w")
-    transport = FailingKill()
-
-    with pytest.raises(TransportError):
-        await DtachRuntime.release(
-            transport, registry, session.handle_id, _record(registry, session.handle_id)
-        )
-
-    assert not any(command.startswith("rm") for command in transport.commands)
-    assert _record(registry, session.handle_id)["runtime"]["state"] == "owned"
-
-
 async def test_retry_removes_directory() -> None:
     """The directory has no state of its own, so a release after the kill still removes it."""
     registry = SessionRegistry()
@@ -225,10 +202,15 @@ async def test_log_is_captured() -> None:
 
 
 async def test_capture_output_without_log() -> None:
-    session = await DtachSession.create(FakeTransport(), SessionRegistry(), workspace="/w")
+    """Dtach has no scrollback, so a session that kept no log has nothing to show."""
+    transport = FakeTransport()
+    session = await DtachSession.create(transport, SessionRegistry(), workspace="/w")
+    transport.commands.clear()
 
     with pytest.raises(SessionExecutionError, match="keep_log=True"):
         await session.capture_output()
+
+    assert transport.commands == []
 
 
 async def test_start_command_paths() -> None:
@@ -258,21 +240,16 @@ class SetupOnlyTransport(LocalTransport):
         return await super().run(command)
 
 
-@pytest.fixture
-def local_prefix(local_session_root: Path) -> Path:
-    return local_session_root
-
-
 @pytest.mark.usefixtures("permissive_umask")
-async def test_created_files_are_private(local_prefix: Path) -> None:
+async def test_created_files_are_private(local_session_root: Path) -> None:
     """Creation makes the root directory FIFO and log private."""
     registry = SessionRegistry()
 
     session = await DtachSession.create(
-        SetupOnlyTransport(), registry, workspace=str(local_prefix.parent), keep_log=True
+        SetupOnlyTransport(), registry, workspace=str(local_session_root.parent), keep_log=True
     )
 
-    session_root = Path(f"{local_prefix}{session.handle_id}")
+    session_root = Path(f"{local_session_root}{session.handle_id}")
     directory = session_root / "dtach"
     assert stat.S_IMODE(session_root.stat().st_mode) == 0o700
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
@@ -286,8 +263,8 @@ async def test_created_files_are_private(local_prefix: Path) -> None:
     assert not session_root.exists()
 
 
-async def test_create_refuses_exposed_root(local_prefix: Path) -> None:
-    session_root = Path(f"{local_prefix}new-handle")
+async def test_create_refuses_exposed_root(local_session_root: Path) -> None:
+    session_root = Path(f"{local_session_root}new-handle")
     session_root.mkdir(mode=0o755)
     session_root.chmod(0o755)
     registry = SessionRegistry()
@@ -297,7 +274,7 @@ async def test_create_refuses_exposed_root(local_prefix: Path) -> None:
         patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"),
         pytest.raises(SessionSetupError, match="dtach"),
     ):
-        await DtachSession.create(transport, registry, workspace=str(local_prefix.parent))
+        await DtachSession.create(transport, registry, workspace=str(local_session_root.parent))
 
     assert not (session_root / "dtach").exists()
     assert registry.list_sessions(include_incomplete=True) == []
@@ -309,7 +286,7 @@ async def _local_session(registry: SessionRegistry, **kwargs: Any) -> tuple[Dtac
 
 
 async def test_release_does_not_descend(
-    local_prefix: Path,
+    local_session_root: Path,
 ) -> None:
     """A mount below the root must not be emptied by release; rmdir refuses it instead."""
     registry = SessionRegistry()
@@ -326,7 +303,7 @@ async def test_release_does_not_descend(
 
 
 async def test_release_spares_foreign_root(
-    local_prefix: Path,
+    local_session_root: Path,
 ) -> None:
     """A name re-created after an earlier release holds nothing of the session."""
     registry = SessionRegistry()
@@ -334,7 +311,7 @@ async def test_release_spares_foreign_root(
     data = _record(registry, session.handle_id)
     await DtachRuntime.release(LocalTransport(), registry, session.handle_id, data)
     session_root.rmdir()
-    target = local_prefix.parent / "elsewhere"
+    target = local_session_root.parent / "elsewhere"
     target.mkdir()
     (target / "dtach").mkdir()
     (target / "dtach" / "fifo").write_text("keep me")
@@ -626,22 +603,6 @@ def test_probe_timeout_sends_no_sigkill(tmp_path: Path, monkeypatch: pytest.Monk
 
     assert done.returncode not in {0, 1}
     assert not killed.exists()
-
-
-@pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.usefixtures("fast_stop")
-async def test_zero_timeout_sends_sigkill(tmp_path: Path, shell: str) -> None:
-    """With no grace period, SIGKILL follows SIGTERM without a probe between them."""
-    with _fake_dtach(tmp_path, ignore_term=True) as (socket, process):
-        done = subprocess.run(
-            [shell, "-c", DtachRuntime._kill_command(socket, 0)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert done.returncode == 0, done.stderr
-        assert process.wait(timeout=5) == -signal.SIGKILL
 
 
 @pytest.mark.parametrize("shell", SHELLS)

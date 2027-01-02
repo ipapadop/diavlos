@@ -99,10 +99,6 @@ async def test_docker_lifecycle(
         if rebuilt is not None:
             with contextlib.suppress(Exception):
                 rebuilt.docker_client.close()
-        with contextlib.suppress(Exception):
-            for handle_id in isolated_registry.list_sessions():
-                with contextlib.suppress(Exception):
-                    isolated_registry.delete_session(handle_id)
 
 
 @pytest.mark.local

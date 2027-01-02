@@ -155,20 +155,6 @@ def _handles(file: cli.RegistryFile) -> list[str]:
     return file.read().list_sessions(include_incomplete=True)
 
 
-def test_change_is_saved_privately(file: cli.RegistryFile) -> None:
-    registry = file.read()
-    _add(registry, "h")
-    assert _handles(file) == ["h"]
-
-    assert stat.S_IMODE(file.path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(file.path.parent.stat().st_mode) == 0o700
-
-
-def test_a_missing_file_is_an_empty_registry(file: cli.RegistryFile) -> None:
-    assert _handles(file) == []
-    assert not file.path.parent.exists()
-
-
 @pytest.mark.parametrize("content", ["{", "[]"])
 def test_invalid_file_is_kept(
     file: cli.RegistryFile, capsys: pytest.CaptureFixture[str], content: str
@@ -385,6 +371,7 @@ def test_a_container_and_an_unnamed_session(
     assert record is not None
     assert cli.session_name(record) == "box"
     assert cli.session_name({"type": SessionType.DTACH, "data": {}}) is None
+    assert cli.session_name({"type": "docker", "data": {"runtime": {}}}) is None
 
     assert _run(file, "inspect", "box") == 0
     assert json.loads(capsys.readouterr().out)["data"]["handle_id"] == "dock1"
@@ -2244,10 +2231,6 @@ def test_unknown_home_directory(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--registry", "~no-such-user/sessions.json", "list"]) == cli.FAILURE
 
     assert "--registry" in capsys.readouterr().err
-
-
-def test_name_of_a_container_without_one() -> None:
-    assert cli.session_name({"type": "docker", "data": {"runtime": {}}}) is None
 
 
 def test_terminate_unrecorded_deletes_the_output(

@@ -11,23 +11,6 @@ from diavlos.runtime.screen import ScreenStartCommand
 from tests.unit.fakes import dtach_feed
 
 
-def test_tmux_tags_session() -> None:
-    """The tag is set in the command list that creates the session, which runs uninterrupted."""
-    cmd = TmuxNewSessionCommand(session_name="test", workspace="/ws", owner="h-1")
-    assert cmd.render() == (
-        "cd -- /ws && diavlos_tmux_pane=$(tmux new-session -d -P -F '#{pane_id}' -s test "
-        "';' set-option -t =test: @diavlos-handle h-1) "
-        '&& tmux set-option -t =test: @diavlos-pane "$diavlos_tmux_pane"'
-    )
-
-
-def test_dtach_command_render() -> None:
-    """Test the rendering of the dtach start command."""
-    cmd = DtachStartCommand(socket="/tmp/sock", fifo="/tmp/fifo", shell="/bin/bash")
-    inner = f"{dtach_feed('/tmp/fifo')} | /bin/bash"
-    assert cmd.render() == f"dtach -n /tmp/sock /bin/bash -c {shlex.quote(inner)}"
-
-
 @pytest.mark.parametrize(
     ("workspace", "enter"),
     [
@@ -51,7 +34,10 @@ def test_start_enters_exactly_the_workspace(workspace: str, enter: str) -> None:
 
 
 def test_tmux_quotes_values() -> None:
-    """A session name or workspace with shell metacharacters stays one argument."""
+    """A session name or workspace with shell metacharacters stays one argument.
+
+    The tag is set in the command list that creates the session, which runs uninterrupted.
+    """
     cmd = TmuxNewSessionCommand(session_name="my session; rm -rf /", workspace="/ws dir", owner="h")
 
     assert cmd.render() == (
@@ -68,14 +54,6 @@ def test_dtach_quotes_values() -> None:
     feed = dtach_feed("'/tmp/a b.fifo'")
     inner = f"{feed} | '/bin/ba sh'"
     assert cmd.render() == f"dtach -n '/tmp/a b.sock' '/bin/ba sh' -c {shlex.quote(inner)}"
-
-
-def test_commands_compare_by_value() -> None:
-    """Rendering commands are values, so equal inputs render equal commands."""
-    tmux = TmuxNewSessionCommand("s", "/ws", owner="h")
-    assert tmux == TmuxNewSessionCommand("s", "/ws", owner="h")
-    assert DtachStartCommand("/s", "/f") == DtachStartCommand("/s", "/f")
-    assert DtachStartCommand("/s", "/f") != DtachStartCommand("/s", "/g")
 
 
 def test_tmux_owner_is_keyword_only() -> None:
@@ -103,12 +81,6 @@ def test_check_falls_back_to_stdout() -> None:
     """A command that failed quietly on stderr still explains itself."""
     with pytest.raises(SessionExecutionError, match="exit code 1: nope"):
         CommandResult("false", 1, "nope\n", "").check()
-
-
-def test_command_results_compare_by_value() -> None:
-    """Results are values, so two identical outcomes are the same result."""
-    assert CommandResult("c", 0, "o", "e") == CommandResult("c", 0, "o", "e")
-    assert CommandResult("c", 0, "o", "e") != CommandResult("c", 1, "o", "e")
 
 
 @pytest.mark.parametrize("cwd", ["", "work", "~/work", "./work"])

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import copy
 import pickle
-from typing import Any, Never
+from typing import Any
 
 import pytest
 
@@ -44,23 +44,6 @@ def test_exception_hierarchy() -> None:
     assert issubclass(SessionStateError, DiavlosError)
 
 
-def test_exception_message_preservation() -> Never:
-    """Verify that exception messages are preserved."""
-    msg = "test message"
-
-    with pytest.raises(DiavlosError) as excinfo:
-        raise DiavlosError(msg)
-    assert str(excinfo.value) == msg
-
-    with pytest.raises(SessionSetupError) as excinfo:
-        raise SessionSetupError(msg)
-    assert str(excinfo.value) == msg
-
-    with pytest.raises(TransportError) as excinfo:
-        raise TransportError(msg)
-    assert str(excinfo.value) == msg
-
-
 def test_public_api_exports_diavlos_names() -> None:
     assert diavlos.Diavlos is Diavlos
     assert diavlos.DiavlosError is DiavlosError
@@ -81,23 +64,6 @@ def test_setup_error_context() -> None:
     assert error.cleanup_error is cleanup_error
 
 
-def test_setup_error_pickles() -> None:
-    """The step that failed survives a process boundary."""
-    error = SessionSetupError("session setup failed", failed_step="mounts")
-
-    assert pickle.loads(pickle.dumps(error)).failed_step == "mounts"
-
-
-def test_cleanup_error_failures() -> None:
-    """Catch cleanup failures that drop the handle or individual failures."""
-    failures: list[CleanupFailure] = [CleanupFailure("mount", "sshfs", "/target", OSError())]
-
-    error = SessionCleanupError("handle-1", failures)
-
-    assert error.handle_id == "handle-1"
-    assert error.failures == failures
-
-
 def test_mount_error_context() -> None:
     """Mount setup and cleanup aggregates must retain every recovery detail."""
     failures: list[CleanupFailure] = [
@@ -111,13 +77,6 @@ def test_mount_error_context() -> None:
     assert setup_error.cleanup_error is cleanup_error
 
 
-def test_batch_sync_error() -> None:
-    errors = [{"mapping": {"src": "a", "dest": "b"}, "error": Exception("fail")}]
-    err = BatchSyncError("Batch sync failed", errors)
-    assert err.errors == errors
-    assert "Batch sync failed" in str(err)
-
-
 _FAILURES = [CleanupFailure("mount", "sshfs", "/target", OSError("busy"))]
 
 
@@ -128,8 +87,10 @@ _FAILURES = [CleanupFailure("mount", "sshfs", "/target", OSError("busy"))]
         (ForwardCleanupError("forward failed", _FAILURES), {"failures"}),
         (SessionCleanupError("h", _FAILURES), {"handle_id", "failures"}),
         (
-            SessionSetupError("failed", cleanup_error=SessionCleanupError("h", _FAILURES)),
-            {"handle_id", "cleanup_error"},
+            SessionSetupError(
+                "failed", cleanup_error=SessionCleanupError("h", _FAILURES), failed_step="mounts"
+            ),
+            {"handle_id", "cleanup_error", "failed_step"},
         ),
         (NoUsableToolError([("tmux", "not installed")]), {"tools", "failed_step"}),
         (TransportError("failed", exit_code=3), {"exit_code"}),

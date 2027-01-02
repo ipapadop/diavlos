@@ -28,15 +28,9 @@ def test_parse_keeps_tunnel_target() -> None:
     assert forwards[0].to_dict() == record
 
 
-@pytest.mark.parametrize("raw", [{}, "forwards", False, 0, [None], [False], [[]], ["forward"]])
+@pytest.mark.parametrize(
+    "raw", [{}, "forwards", False, 0, [None], [False], [[]], [{}], ["forward"]]
+)
 def test_parse_rejects_malformed(raw: object) -> None:
-    with pytest.raises(ForwardConfigurationError):
-        parse_forwards(raw)
-
-
-def test_parse_rejects_malformed_member() -> None:
-    """`parse_forwards` rejects a malformed member after a valid one."""
-    raw = [{"spec": {"remote_port": 80}, "local_port": 8080}, {}]
-
     with pytest.raises(ForwardConfigurationError):
         parse_forwards(raw)

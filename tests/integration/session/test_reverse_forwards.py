@@ -100,9 +100,7 @@ async def test_add_remove_while_running(
         session_name=session_name,
         workspace="/tmp",
     )
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        remote_port = int(probe.getsockname()[1])
+    remote_port = support.free_port()
 
     added = await session.add_reverse_forwards(
         [ReverseForwardSpec(local_port=local_port, remote_port=remote_port)]

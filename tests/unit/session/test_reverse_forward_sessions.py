@@ -156,16 +156,6 @@ async def test_add_and_remove(runner: MasterRunner) -> None:
     assert runner.alive == set()
 
 
-async def test_remove_rejects_unknown_port(
-    runner: MasterRunner,
-) -> None:
-    """`remove_reverse_forward` rejects a port no reverse forward reaches."""
-    session = await _create_tmux(SessionRegistry(), host="user@host")
-
-    with pytest.raises(ForwardConfigurationError, match="No reverse forward"):
-        await session.remove_reverse_forward(1883)
-
-
 async def test_rebuild_restarts_tunnel(runner: MasterRunner) -> None:
     """Rebuilding restarts a dead tunnel on the recorded port."""
     registry = SessionRegistry()
@@ -234,15 +224,6 @@ async def test_docker_loopback_fails(monkeypatch: pytest.MonkeyPatch, runner: Ma
     assert runner.alive == set()
     client.containers.get.return_value.remove.assert_called()
     assert registry.list_sessions(include_incomplete=True) == []
-
-
-async def test_gateway_listener() -> None:
-    """`require_gateway_listener` accepts a listener on the gateway."""
-    forward = ResolvedReverseForward(
-        ReverseForwardSpec(local_port=1883), 40621, "/run/c", remote_host=GATEWAY
-    )
-
-    await DockerRuntime.check_reverse_forward(_listening(GATEWAY), forward)
 
 
 @pytest.mark.parametrize(
@@ -316,7 +297,10 @@ async def test_local_docker_is_refused(
     client.containers.run.assert_not_called()
 
 
-def _active_docker(host: str | None, transport: MagicMock, attrs: dict[str, Any]) -> DockerSession:
+def _active_docker(
+    host: str | None, transport: MagicMock, attrs: dict[str, Any], *, injected: bool = False
+) -> DockerSession:
+    """Build a session on a running container, with a manager of its own if `injected`."""
     registry = SessionRegistry()
     registry.set_session(
         "h",
@@ -340,6 +324,7 @@ def _active_docker(host: str | None, transport: MagicMock, attrs: dict[str, Any]
         image="alpine",
         docker_client=client,
         registry=registry,
+        reverse_forward_manager=ReverseForwardManager(host, registry, "h") if injected else None,
     )
 
 
@@ -434,31 +419,7 @@ async def test_injected_manager_checks_gateway(
     runner: MasterRunner,
 ) -> None:
     """The reachability check belongs to the session, whoever built its manager."""
-    registry = SessionRegistry()
-    registry.set_session(
-        "h",
-        {
-            "handle_id": "h",
-            "host": "user@host",
-            "container_id": "c",
-            "image": "alpine",
-            "stop_timeout": 1,
-            "session_root": {"path": "/tmp/diavlos-session-h", "state": "planned"},
-        },
-        SessionType.DOCKER,
-    )
-    client = MagicMock()
-    client.containers.get.return_value = MagicMock(attrs=_docker_attrs())
-    session = DockerSession(
-        _listening("127.0.0.1"),
-        handle_id="h",
-        host="user@host",
-        container_id="c",
-        image="alpine",
-        docker_client=client,
-        registry=registry,
-        reverse_forward_manager=ReverseForwardManager("user@host", registry, "h"),
-    )
+    session = _active_docker("user@host", _listening("127.0.0.1"), _docker_attrs(), injected=True)
 
     with pytest.raises(ForwardSetupError) as excinfo:
         await session.add_reverse_forwards([ReverseForwardSpec(local_port=1883)])

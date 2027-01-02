@@ -372,21 +372,13 @@ async def probe_sshfs_root_visible(
     return root_visible
 
 
-async def unmount(
-    transport: Transport,
-    config: SSHFSConfig,
-    mount_path: str,
-    tag: str | None = None,
-) -> None:
+async def unmount(transport: Transport, config: SSHFSConfig, mount_path: str) -> None:
     """Unmount a path through the provider, which handles the fusermount fallback."""
-    if tag is None:
-        sources = (
-            await transport.run(f"{SSHFSProvider(transport)._source_query(mount_path)} || true")
-        ).splitlines()
-        if not sources:
-            return
-        tag = sources[0]
-    await SSHFSProvider(transport, config).unmount(mount_path, tag)
+    sources = (
+        await transport.run(f"{SSHFSProvider(transport)._source_query(mount_path)} || true")
+    ).splitlines()
+    if sources:
+        await SSHFSProvider(transport, config).unmount(mount_path, sources[0])
 
 
 async def mount_is_present(transport: Transport, mount_path: str) -> bool:

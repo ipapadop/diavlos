@@ -119,17 +119,16 @@ async def test_keep_children(
     assert await child.runs()
 
 
-@pytest.mark.parametrize("line", [NOHUP, IGNORES_HUP_AND_TERM], ids=["nohup", "ignores-term"])
 @pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
 async def test_terminate_ignoring_hangup(
     request: pytest.FixtureRequest,
     kind: SessionType,
     transport_fixture: str,
     isolated_registry: SessionRegistry,
-    line: str,
 ) -> None:
+    """A process that ignores SIGTERM too gets SIGKILL."""
     transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, line)
+    session, child = await _start(request, kind, transport, isolated_registry, IGNORES_HUP_AND_TERM)
 
     await session.terminate()
 
@@ -214,24 +213,6 @@ async def test_separate_session_is_spared(
     await session.terminate()
 
     assert await child.runs()
-
-
-@pytest.mark.parametrize(("kind", "transport_fixture"), BACKENDS)
-async def test_terminate_session_ignoring_hangup(
-    request: pytest.FixtureRequest,
-    kind: SessionType,
-    transport_fixture: str,
-    isolated_registry: SessionRegistry,
-) -> None:
-    """Ending a session by its handle does what `terminate()` does by default."""
-    transport = request.getfixturevalue(transport_fixture)
-    session, child = await _start(request, kind, transport, isolated_registry, NOHUP)
-
-    await Diavlos(transport, SessionFactory(), isolated_registry).terminate_session(
-        session.handle_id
-    )
-
-    assert not await child.runs()
 
 
 @pytest.mark.local

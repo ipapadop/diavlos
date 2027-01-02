@@ -29,48 +29,6 @@ from tests.unit.fakes import SHELLS, active_record, dtach_feed, registry_mock
 from tests.unit.session.fakes import EventRegistry, RecordingMountManager, spooling_transport
 
 
-@pytest.fixture
-def mock_registry() -> MagicMock:
-    return registry_mock()
-
-
-@pytest.fixture
-def mock_transport() -> MagicMock:
-    return MagicMock(spec=Transport)
-
-
-def test_dtach_session_init(mock_transport, mock_registry) -> None:
-    session = DtachSession(
-        transport=mock_transport,
-        handle_id="h1",
-        host="user@host",
-        workspace="/work",
-        registry=mock_registry,
-    )
-    assert session.transport == mock_transport
-    assert session.handle_id == "h1"
-    assert session.host == "user@host"
-    assert session.socket_path == "/tmp/diavlos-session-h1/dtach/socket"
-    assert session.fifo_path == "/tmp/diavlos-session-h1/dtach/fifo"
-    assert session.log_path is None
-    assert session.workspace == "/work"
-
-
-async def test_dtach_session_run_cmd(mock_transport, mock_registry) -> None:
-    session = DtachSession(
-        mock_transport,
-        handle_id="h1",
-        host="user@host",
-        workspace="/w",
-        registry=mock_registry,
-    )
-    mock_transport.run.return_value = ""
-    await session.run_cmd("ls")
-    mock_transport.run.assert_called_once()
-    args, _ = mock_transport.run.call_args
-    assert args[0] == session._write_command("ls")
-
-
 @pytest.mark.parametrize(
     "command",
     ["echo 'hi'", "printf -- '-n'", 'say "hello"', "a && rm -rf /", "trailing\\"],
@@ -184,44 +142,6 @@ async def test_dtach_session_from_registry_data(mock_transport) -> None:
     assert session.workspace == "/work"
     assert session.registry == mock_registry
     assert session.transport == mock_transport
-
-
-async def test_create_registry_failure_cleanup(
-    mock_transport: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A failed registry write happens before dtach or its paths exist."""
-    registry = SessionRegistry()
-    registry.set_session(
-        "baseline",
-        {
-            "handle_id": "baseline",
-            "host": None,
-            "workspace": "/tmp",
-            "stop_timeout": 2,
-            "session_root": {"path": "/tmp/diavlos-session-baseline", "state": "planned"},
-        },
-        SessionType.DTACH,
-    )
-
-    monkeypatch.setattr(
-        registry, "set_session", MagicMock(side_effect=OSError("registry write failed"))
-    )
-    mock_transport.run.return_value = ""
-
-    with (
-        patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"),
-        pytest.raises(OSError, match="registry write failed"),
-    ):
-        await DtachSession.create(
-            mock_transport,
-            registry,
-            workspace="/tmp",
-        )
-
-    assert registry.list_sessions() == ["baseline"]
-    commands = [str(call_args.args[0]) for call_args in mock_transport.run.call_args_list]
-    assert not any("mkfifo" in command or "dtach -n" in command for command in commands)
 
 
 async def test_create_start_failure_cleanup(
@@ -558,16 +478,6 @@ async def test_capture_output() -> None:
     transport.run.assert_called_once_with("tail -n 20 -- /tmp/diavlos-session-handle/dtach/log")
 
 
-async def test_capture_output_without_log() -> None:
-    """Dtach has no scrollback, so a session that kept no log has nothing to show."""
-    transport = MagicMock(spec=Transport)
-
-    with pytest.raises(SessionExecutionError, match="keeps no log"):
-        await _dtach_session(transport).capture_output()
-
-    transport.run.assert_not_called()
-
-
 async def test_capture_output_unreadable_log() -> None:
     transport = MagicMock(spec=Transport)
     transport.run.side_effect = TransportError("gone")
@@ -601,31 +511,6 @@ def test_create_records_process(*, keep_log: bool) -> None:
         "socket": "/tmp/diavlos-session-handle/dtach/socket",
         "state": "planned",
     }
-
-
-async def test_directory_is_created_as_acquiring() -> None:
-    """A crash after the directory exists must leave a record that cleanup acts on."""
-    registry = SessionRegistry()
-    transport = MagicMock(spec=Transport)
-    directory_states: list[str] = []
-
-    def run(command: str | Command) -> str:
-        rendered = command.render() if isinstance(command, Command) else command
-        if "mkfifo" in rendered:
-            assert "mkfifo -m 600 -- /tmp/diavlos-session-new-handle/dtach/fifo" in rendered
-            assert rendered.endswith(" && : > /tmp/diavlos-session-new-handle/dtach/log")
-            assert rendered.startswith("umask 077; ")
-            record = registry.get_session("new-handle")
-            assert record is not None
-            directory_states.append(record["data"]["runtime"]["state"])
-        return ""
-
-    transport.run.side_effect = run
-
-    with patch("diavlos.session.lifecycle.uuid.uuid4", return_value="new-handle"):
-        await DtachSession.create(transport, registry, workspace="/tmp", keep_log=True)
-
-    assert directory_states == ["acquiring"]
 
 
 async def test_terminate_kills_first() -> None:

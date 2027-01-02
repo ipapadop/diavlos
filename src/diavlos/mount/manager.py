@@ -500,7 +500,10 @@ class MountManager:
         """
         if self._given_provider is not None:
             return self._given_provider
-        config = self._require_config()
+        config = self._recorded_config()
+        if config is None:
+            msg = "Recorded mounts require a serialized SSHFSConfig"
+            raise MountConfigurationError(msg)
         # Another manager of this session can have recorded a new configuration.
         if self._built_provider is None or self._built_provider[0] != config:
             self._built_provider = config, SSHFSProvider(self.transport, config)
@@ -521,22 +524,6 @@ class MountManager:
             return self._built_provider[1]
         # Not kept, so a later mount still builds its provider from the configuration.
         return SSHFSProvider(self.transport)
-
-    def _require_config(self) -> SSHFSConfig:
-        """Return the SSHFS configuration the record must hold once it names mounts.
-
-        Returns:
-            The recorded configuration.
-
-        Raises:
-            MountConfigurationError: If the record holds no configuration, or a malformed
-                one.
-        """
-        config = self._recorded_config()
-        if config is None:
-            msg = "Recorded mounts require a serialized SSHFSConfig"
-            raise MountConfigurationError(msg)
-        return config
 
     async def _add_resolved(self, mounts: Sequence[ResolvedMount]) -> list[ResolvedMount]:
         """Mount resolved sources after the ones the record already holds.

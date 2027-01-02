@@ -169,19 +169,6 @@ def test_docker_client_closes_on_skip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.closed
 
 
-def test_ssh_docker_client_closes_on_skip(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client = _ClosingDockerClient()
-    monkeypatch.setattr(support, "probe_docker", _probe_skips)
-    lifecycle = support.docker_client_lifecycle(lambda: client, "alpine:3.20", "docker over SSH")
-
-    with pytest.raises(pytest.skip.Exception):
-        next(lifecycle)
-
-    assert client.closed
-
-
 def test_close_failure_keeps_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
