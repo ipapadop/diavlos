@@ -902,10 +902,15 @@ class Runtime(ABC):
                 `_child_stop_seconds`.
 
         Raises:
+            SessionSetupError: If an ID is below 2. To `pkill`, 0 means the session that it runs in
+                itself, and 1 is that of the init process.
             TransportError: If a process survives `SIGKILL`, or a signal or probe fails.
         """
         if not session_ids:
             return
+        if min(session_ids) <= 1:
+            msg = f"Refused to kill the processes of POSIX sessions {list(session_ids)}"
+            raise SessionSetupError(msg)
         stop_seconds = cls._child_stop_seconds if stop_timeout is None else stop_timeout
         sessions = " ".join(map(str, session_ids))
         bounded = cls._bounded()

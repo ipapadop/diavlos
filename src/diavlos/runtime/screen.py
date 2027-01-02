@@ -7,6 +7,7 @@ the only socket in that directory belongs to this session.
 """
 
 import os
+import posixpath
 import re
 import shlex
 from collections.abc import Sequence
@@ -41,6 +42,9 @@ Screen has a buffer of 768 bytes for the command, and types nothing if it doesn'
 one `stuff` at once, so a line that fits can't mix with a line from another process. The lines of
 `exec_cmd()` and of jobs fit, also with the longest handle.
 """
+
+_NOT_FOUND = 3
+"""Exit status of a lookup that doesn't find the screen process."""
 
 # The socket is `<SCREENDIR>/<pid>.<name>`, and a socket address holds 107 bytes on Linux. A
 # SCREENDIR below `/tmp` takes 64 and a process ID up to 7. Screen truncates or fails on a longer
@@ -447,8 +451,12 @@ class ScreenRuntime(NamedRuntime):
             f"{{ {_read_shell_command(screen_dir)}; "
             '[ -z "$screen_shell" ] || '
             f"! command -v {shlex.quote(cls.pgrep_executable)} >/dev/null || {{ "
-            f"screen_shells=$( {cls._windows_command(screen_dir)} ) || exit $?; "
-            'case "\n$screen_shells\n" in *"\n$screen_shell\n"*) ;; *) false;; esac; }; }'
+            f"screen_shells=$( {cls._windows_command(screen_dir, not_found=_NOT_FOUND)} ); "
+            "screen_status=$?; "
+            # Nothing shows that the shell has ended, so `screen -ls` decides.
+            f'[ "$screen_status" -eq {_NOT_FOUND} ] || {{ '
+            '[ "$screen_status" -eq 0 ] || exit "$screen_status"; '
+            'case "\n$screen_shells\n" in *"\n$screen_shell\n"*) ;; *) false;; esac; }; }; }'
         )
 
     @classmethod
@@ -536,8 +544,7 @@ class ScreenRuntime(NamedRuntime):
     def _shells_command(cls, connection: ScreenConnection, locator: str) -> str:
         """Render the command that prints the process ID of the shell in each window.
 
-        The screen process is read from the name of the one socket in the private SCREENDIR, so the
-        session name isn't needed.
+        The private SCREENDIR leads to the screen process, so the session name isn't needed.
 
         Args:
             connection: The session identity.
@@ -549,24 +556,47 @@ class ScreenRuntime(NamedRuntime):
         return cls._windows_command(connection.screen_dir)
 
     @classmethod
-    def _windows_command(cls, screen_dir: str) -> str:
+    def _windows_command(cls, screen_dir: str, *, not_found: int = 0) -> str:
         """Render what `_shells_command` returns, from the private SCREENDIR alone.
+
+        A release kills what this prints. The process is therefore one of this user whose command
+        line is that of `ScreenStartCommand` with this SCREENDIR. The name of a socket proves
+        nothing: any program in the session can make a file there, such as `1.name`, and the ID of a
+        screen that was killed can belong to another process by now.
+
+        Args:
+            screen_dir: The private SCREENDIR of the session.
+            not_found: The exit status if the screen process isn't found.
+
+        Returns:
+            The shell command, which prints nothing if no window or shell is left.
+        """
+        children = f'{cls._bounded(cls.pgrep_executable, "-P")} "$screen_pid"'
+        return (
+            f"screen_pids=$( {cls.own_processes_command(cls._process_pattern(screen_dir))} ); "
+            'screen_status=$?; [ "$screen_status" -ne 1 ] || '
+            f"exit {not_found}; "
+            '[ "$screen_status" -eq 0 ] || exit "$screen_status"; '
+            "printf '%s\\n' \"$screen_pids\" | while read -r screen_pid; do "
+            f'[ "$screen_pid" -gt 1 ] || exit 125; {children} || [ "$?" -eq 1 ] || exit 125; done'
+        )
+
+    @classmethod
+    def _process_pattern(cls, screen_dir: str) -> str:
+        """Build the pattern for the command line of the screen process that Diavlos started.
+
+        Screen changes its own name there to `SCREEN`. The bracket keeps the pattern from matching
+        the `pgrep` and the shell that carry it.
 
         Args:
             screen_dir: The private SCREENDIR of the session.
 
         Returns:
-            The shell command, which prints nothing if no window or shell is left.
+            The extended regular expression.
         """
-        bounded = f"{shlex.quote(cls.timeout_executable)} {cls._runtime_timeout_seconds}"
-        return (
-            f"screen_pid=; for screen_socket in {shlex.quote(screen_dir)}/*; do "
-            "screen_socket=${screen_socket##*/}; "
-            'case "$screen_socket" in [0-9]*.*) screen_pid=${screen_socket%%.*}; break;; esac; '
-            "done; "
-            '[ -n "$screen_pid" ] || exit 0; '
-            f'{bounded} {shlex.quote(cls.pgrep_executable)} -P "$screen_pid" || [ "$?" -eq 1 ]'
-        )
+        parent, name = posixpath.split(screen_dir)
+        path = f"{re.escape(parent)}/[{name[0]}]{re.escape(name[1:])}/shell"
+        return rf"^(/.*/)?[^ /]+ -S [^ ]+ -dm .*{path}"
 
     @classmethod
     def _wait_present_command(cls, connection: ScreenConnection, locator: str, polls: int) -> str:
