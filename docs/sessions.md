@@ -89,9 +89,14 @@ The session name must meet these rules, or creation raises `SessionSetupError`:
 
 The command that creates the tmux session also tags it: it sets the tmux user option
 `@diavlos-handle` to the session handle. Every later tmux command acts only on the tmux session that
-has exactly the recorded name and that tag.
+has that tag. You can therefore rename the tmux session, and Diavlos still reaches it. Diavlos keeps
+the name from the creation in the registry, and `diavlos-cli` still uses that name.
 
-A tmux session with the same name but without that tag counts as absent. An example is one that the
+If several tmux sessions have the same tag, for example because someone copied it, every command
+fails and nothing is ended. Remove the tag from the other sessions with
+`tmux set-option -u -t NAME @diavlos-handle`.
+
+A tmux session with the recorded name but without that tag counts as absent. An example is one that the
 user started after the Diavlos session ended. Diavlos never types into it, captures it, or kills it.
 
 ### screen

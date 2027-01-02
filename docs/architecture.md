@@ -281,8 +281,8 @@ one exception to the release from the record, and has rules of its own:
   what was mounted. It removes the mount points with `rmdir`.
 - **The jobs go before their files.** Only the session root leads to a job that outlived its session,
   so Diavlos ends the jobs before it removes a root that is all that is left.
-- **Doubt stops the release.** If several things have one handle, a name cannot be targeted, or tmux
-  fails while only a session root is found, Diavlos refuses before it changes anything.
+- **Doubt stops the release.** If several things have one handle, or tmux fails while only a session
+  root is found, Diavlos refuses before it changes anything.
 
 `Runtime.find_marked()` finds the runtimes that carry a handle. dtach and screen have no mark, so
 their session roots lead to them.
@@ -315,8 +315,9 @@ apply:
 ### Runtime ownership
 
 - **tmux**: When Diavlos creates a tmux session, it tags the session with its handle in the user
-  option `@diavlos-handle`. Every command acts only on the session with the recorded name and that
-  tag. Another pane can outlive the first one. `probe()` therefore reports the session as gone if the
+  option `@diavlos-handle`. Every command finds the session by that tag, not by the recorded name,
+  because a user can rename the session. If several sessions have the tag, every command fails.
+  Another pane can outlive the first one. `probe()` therefore reports the session as gone if the
   recorded pane is closed or dead. A pane that a user moved to another tmux session is neither. A
   session that names no pane counts as running, because nothing shows that its shell has ended.
   `needs_kill()` ignores the pane, so that a release still ends the tmux session.

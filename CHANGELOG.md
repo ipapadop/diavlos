@@ -8,6 +8,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- A tmux session that a user renamed counted as vanished, and `reconcile()` then ended the programs
+  in it. Diavlos now finds a tmux session by its tag, whatever its name is.
+  `terminate_unrecorded_session()` also no longer refuses a tmux session whose name Diavlos would not
+  create. See [tmux](docs/sessions.md#tmux).
+
 ## [0.2.0] - 2027-01-01
 
 ### Added

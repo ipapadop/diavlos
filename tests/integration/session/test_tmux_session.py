@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from diavlos import Diavlos
+from diavlos import Diavlos, SessionStatus
 from diavlos.exceptions import (
     SessionExecutionError,
     SessionSetupError,
@@ -259,6 +259,37 @@ async def test_absolute_executable_path(
 
     await session.terminate()
     assert isolated_registry.get_session(session.handle_id) is None
+
+
+@pytest.mark.local
+async def test_renamed_session(
+    request: pytest.FixtureRequest,
+    local_tmux_transport: Transport,
+    isolated_registry: SessionRegistry,
+) -> None:
+    """A session that a user renamed stays active, and every operation reaches it."""
+    transport = local_tmux_transport
+    session_name, workspace = support.tmux_names(request, transport)
+    await transport.run(f"mkdir -p -- {workspace}")
+    diavlos = Diavlos(transport, SessionFactory(), isolated_registry)
+    session = await diavlos.create_session(
+        SessionType.TMUX, session_name=session_name, workspace=workspace
+    )
+    support.add_finalizer(request, session.terminate)
+    new_name = f"{session_name} renamed"
+    await transport.run(f"tmux rename-session -t ={session_name} {shlex.quote(new_name)}")
+    # A session of the user that took the old name.
+    await transport.run(f"tmux new-session -d -s {session_name}")
+
+    assert await diavlos.session_status(session.handle_id) is SessionStatus.ACTIVE
+    assert (await diavlos.reconcile()).active == [session.handle_id]
+    assert (await session.exec_cmd("echo reached", timeout=10)).stdout == "reached\n"
+    await session.capture_output()
+    await session.terminate()
+
+    names = (await transport.run("tmux list-sessions -F '#{session_name}'")).splitlines()
+    assert new_name not in names
+    assert session_name in names
 
 
 @pytest.mark.local
