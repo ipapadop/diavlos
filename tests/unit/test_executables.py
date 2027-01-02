@@ -327,7 +327,7 @@ async def test_sshfs_unmount_without_program(monkeypatch: pytest.MonkeyPatch) ->
         (
             DtachRuntime,
             "pkill_executable",
-            lambda t: DtachRuntime.kill_process_sessions(t, [1]),
+            lambda t: DtachRuntime.kill_process_sessions(t, [4242]),
         ),
         (DtachRuntime, "pgrep_executable", lambda t: DtachRuntime.probe(t, "/s.sock")),
         (DtachRuntime, "timeout_executable", lambda t: DtachRuntime.probe(t, "/s.sock")),

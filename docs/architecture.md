@@ -348,6 +348,11 @@ apply:
   session then counts as running. `needs_kill()` ignores the shell, so that a release still ends the
   screen process and its other windows.
 
+  A release kills the children of the screen process, so that process must be the right one. Diavlos
+  finds it by its owner and by its command line, which names the directory. The names of the sockets in
+  the directory prove nothing: a program in the session can make a file there, and the process ID of a
+  screen that was killed can belong to another process by now.
+
 ### Command results in tmux, screen, and dtach
 
 A tmux, screen, or dtach shell takes a line of text and reports nothing back. The spool in the

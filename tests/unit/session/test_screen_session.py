@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -30,12 +31,14 @@ from diavlos.runtime.screen import (
     STUFF_CHUNK,
     ScreenConnection,
     ScreenRuntime,
+    ScreenStartCommand,
     escape_stuff,
     stuff_chunks,
 )
 from diavlos.session.job_files import JobPaths, launch_line
 from diavlos.session.spool import SpoolPaths, _wrapper_line
 from diavlos.session_root import session_root_path
+from tests.unit.fakes import SHELLS
 from tests.waiting import wait_until
 
 needs_screen = pytest.mark.skipif(
@@ -506,9 +509,93 @@ async def test_find_process_sessions_reads_the_window_shells(mock_transport: Mag
 
     assert sessions == [4242, 5151]
     command = mock_transport.run.call_args.args[0]
-    assert "/tmp/diavlos-session-test-handle/screen/*; do" in command
+    assert ScreenRuntime._process_pattern("/tmp/diavlos-session-test-handle/screen") in command
     assert "pgrep" in command
     assert "-P" in command
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_windows_ignore_the_names_of_the_sockets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell: str
+) -> None:
+    """A file such as `1.name` must not lead to the children of init, which a release would kill.
+
+    The fake `pgrep` only prints, so no process is looked up, and nothing is signalled.
+    """
+    screen_dir = tmp_path / "screen"
+    screen_dir.mkdir()
+    for name in ("0.zero", "1.lower", "1388000.work"):
+        (screen_dir / name).touch()
+    calls = tmp_path / "calls"
+    pgrep = tmp_path / "pgrep"
+    pgrep.write_text(
+        f'#!/bin/sh\necho "$*" >> {calls}\n'
+        f'case "$1" in -P) echo 4242;; *) echo {os.getpid()};; esac\n'
+    )
+    pgrep.chmod(0o755)
+    monkeypatch.setattr(ScreenRuntime, "pgrep_executable", str(pgrep))
+    command = ScreenRuntime._windows_command(str(screen_dir))
+    assert "pkill" not in command
+
+    output = subprocess.check_output([shell, "-c", command], text=True)
+
+    assert output == "4242\n"
+    assert calls.read_text().splitlines()[1:] == [f"-P {os.getpid()}"]
+
+
+def test_process_pattern() -> None:
+    """Only the process that Diavlos started for this SCREENDIR matches."""
+    start = ScreenStartCommand("/tmp/diavlos-session-h/screen", "work", "/w")
+    [_, _, arguments] = start.render().partition(" screen ")
+    line = " ".join(shlex.split(arguments))
+    pattern = re.compile(ScreenRuntime._process_pattern("/tmp/diavlos-session-h/screen"))
+
+    assert pattern.search(f"SCREEN {line}")
+    assert pattern.search(f"/opt/bin/SCREEN {line}")
+    for other in (
+        "/sbin/init splash",
+        "/usr/lib/systemd/systemd --user",
+        "SCREEN -S work -dm /bin/bash",
+        f"SCREEN {line.replace('session-h', 'session-other')}",
+        line.partition("-dm ")[2],  # the shell of the session
+        f"/bin/sh -c pgrep -f -- {pattern.pattern}",
+    ):
+        assert not pattern.search(other), other
+
+
+@pytest.mark.parametrize("ids", [[0], [1], [4242, 1]])
+async def test_kill_refuses_the_session_of_init(mock_transport: MagicMock, ids: list[int]) -> None:
+    with pytest.raises(SessionSetupError, match="Refused to kill"):
+        await ScreenRuntime.kill_process_sessions(mock_transport, ids)
+
+    mock_transport.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("found", "windows", "lives"),
+    [
+        pytest.param(True, "4242", True, id="shell"),
+        pytest.param(True, "5151", False, id="other-window"),
+        pytest.param(True, "", False, id="no-window"),
+        pytest.param(False, "", True, id="unknown-command-line"),
+    ],
+)
+def test_shell_condition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, found: bool, windows: str, lives: bool
+) -> None:
+    """Only a screen process that was found, and doesn't run the shell, shows its end."""
+    (tmp_path / "shell").write_text("4242 0\n")
+    pgrep = tmp_path / "pgrep"
+    search = f"echo {os.getpid()}" if found else "exit 1"
+    children = f"echo {windows}" if windows else "exit 1"
+    pgrep.write_text(f'#!/bin/sh\ncase "$1" in -P) {children};; *) {search};; esac\n')
+    pgrep.chmod(0o755)
+    monkeypatch.setattr(ScreenRuntime, "pgrep_executable", str(pgrep))
+
+    condition = ScreenRuntime.shell_condition(str(tmp_path))
+
+    script = f"if {condition}; then echo True; else echo False; fi"
+    assert subprocess.check_output(["sh", "-c", script], text=True) == f"{lives}\n"
 
 
 async def test_find_process_sessions_is_empty_when_the_session_is_absent(

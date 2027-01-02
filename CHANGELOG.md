@@ -10,6 +10,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- The release of a screen session could end processes that do not belong to it. Diavlos took the process
+  ID of screen from the name of the first socket in the directory of the session. If a file such as
+  `1.name` was there, the release ended the children of process 1 that belong to the user, and with
+  them the whole login session. Diavlos now finds screen by its owner and its command line.
 - A tmux session that a user renamed counted as vanished, and `reconcile()` then ended the programs
   in it. Diavlos now finds a tmux session by its tag, whatever its name is.
   `terminate_unrecorded_session()` also no longer refuses a tmux session whose name Diavlos would not
